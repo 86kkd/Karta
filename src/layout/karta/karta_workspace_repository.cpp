@@ -236,12 +236,57 @@ void KartaWorkspaceRepository::initialize() {
         if (workspace)
             promoteWorkspace(KartaCore::HyprlandRuntime::workspaceId(workspace));
     });
+    workspaceActive_ = Event::bus()->m_events.workspace.active.listen([this](PHLWORKSPACE workspace) {
+        handleVisibleWorkspaceChange(workspace);
+    });
+    windowActive_ = Event::bus()->m_events.window.active.listen([this](PHLWINDOW window, Desktop::eFocusReason) {
+        if (!window || !window->mapped())
+            return;
+        const auto workspace = KartaCore::HyprlandRuntime::workspaceById(
+            KartaCore::HyprlandRuntime::windowWorkspaceId(window));
+        handleVisibleWorkspaceChange(workspace);
+    });
 }
 
 void KartaWorkspaceRepository::shutdown() {
     windowOpen_.reset();
     windowMove_.reset();
+    workspaceActive_.reset();
+    windowActive_.reset();
     flush();
+}
+
+KartaWorkspaceRepository::ScopedTransition KartaWorkspaceRepository::beginTransition() {
+    return ScopedTransition(this);
+}
+
+void KartaWorkspaceRepository::handleVisibleWorkspaceChange(PHLWORKSPACE workspace) {
+    if (transitionDepth_ > 0 || !workspace || KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace))
+        return;
+
+    const auto visible = currentVisibleMembers();
+    std::vector<SnapshotMember> visibleSnapshot;
+    visibleSnapshot.reserve(visible.size());
+    for (const auto& member : visible) {
+        visibleSnapshot.push_back({
+            .monitorId = member.monitorId,
+            .workspaceId = static_cast<int>(member.workspaceId),
+            .special = member.special,
+        });
+    }
+
+    std::vector<int> occupied;
+    for (const auto& karta : snapshot_.kartas) {
+        for (const auto& member : karta.members) {
+            const auto memberWorkspace = KartaCore::HyprlandRuntime::workspaceById(member.workspaceId);
+            if (memberWorkspace && memberWorkspace->getWindowCount() > 0)
+                occupied.push_back(member.workspaceId);
+        }
+    }
+
+    const auto activatedId = static_cast<int>(KartaCore::HyprlandRuntime::workspaceId(workspace));
+    if (KartaRepoSnapshot::sync_visible_karta(snapshot_, visibleSnapshot, activatedId, occupied))
+        flushToDisk();
 }
 
 void KartaWorkspaceRepository::promoteWorkspace(WORKSPACEID workspaceId) {
@@ -342,11 +387,17 @@ int KartaWorkspaceRepository::ensureCurrentVisibleKarta() {
         })->tileX + 1);
     const auto tileY = active ? active->tileY : 0;
 
+    const bool hasWindows = std::any_of(visible.begin(), visible.end(), [](const auto& member) {
+        const auto workspace = KartaCore::HyprlandRuntime::workspaceById(member.workspaceId);
+        return workspace && workspace->getWindowCount() > 0;
+    });
+
     snapshot_.kartas.push_back(to_snapshot({
         .kartaId = nextId,
         .tileX = tileX,
         .tileY = tileY,
         .members = visible,
+        .ephemeral = !records.empty() && !hasWindows,
     }));
     snapshot_.activeKartaId = nextId;
     KartaRepoSnapshot::make_members_exclusive(snapshot_, nextId,

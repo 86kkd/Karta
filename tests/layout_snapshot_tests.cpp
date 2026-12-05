@@ -309,6 +309,67 @@ void test_temporary_karta_lifecycle() {
     expect_true(!deserialize_repository("VERSION 1\nACTIVE 0\nKARTA 0 0 0 0 2\n"), "invalid temporary flag is rejected");
 }
 
+void test_temporary_karta_sync_visible_departure() {
+    using namespace KartaRepoSnapshot;
+
+    // 1. Staying on a member monitor of the temporary karta keeps it alive.
+    RepositorySnapshot repo;
+    repo.activeKartaId = 1;
+    repo.kartas = {
+        {0, 0, 0, {{0, 1, false}, {1, 2, false}}, false},
+        {1, 1, 0, {{0, 3, false}, {1, 4, false}}, true},
+    };
+    expect_true(!sync_visible_karta(repo, {{0, 3, false}, {1, 4, false}}, 4, {1}),
+                "focusing another monitor within an active temporary karta keeps it");
+    expect_eq(repo.kartas.size(), size_t{2}, "temporary karta remains while active");
+
+    // 2. Switching back to an existing karta via native workspace change removes the unused temporary karta.
+    expect_true(sync_visible_karta(repo, {{0, 1, false}, {1, 2, false}}, 1, {1}),
+                "returning to an existing karta via native workspace switch discards unused temporary karta");
+    expect_eq(repo.activeKartaId, 0, "active karta updates to matched visible karta");
+    expect_eq(repo.kartas.size(), size_t{1}, "unused temporary karta is removed on native return");
+
+    // 3. Partial-monitor departure (e.g. marks_visit) discards unused temporary karta and refocuses owner karta.
+    repo.activeKartaId = 1;
+    repo.kartas = {
+        {0, 0, 0, {{0, 1, false}, {1, 2, false}}, false},
+        {1, 1, 0, {{0, 3, false}, {1, 4, false}}, true},
+    };
+    expect_true(sync_visible_karta(repo, {{0, 1, false}, {1, 4, false}}, 1, {1}),
+                "leaving temporary karta via external window focus discards it when empty");
+    expect_eq(repo.kartas.size(), size_t{1}, "unused temporary karta is deleted after partial-monitor departure");
+    expect_eq(repo.activeKartaId, 0, "active karta tracks the karta owning the activated workspace");
+
+    // 4. Leaving temporary karta to an unmapped native workspace also deletes the unused temporary karta.
+    repo.activeKartaId = 1;
+    repo.kartas = {
+        {0, 0, 0, {{0, 1, false}}, false},
+        {1, 1, 0, {{0, 2, false}}, true},
+    };
+    expect_true(sync_visible_karta(repo, {{0, 9, false}}, 9, {1}),
+                "native jump to unmapped workspace deletes unused temporary karta");
+    expect_eq(repo.kartas.size(), size_t{1}, "permanent karta stays while unused temporary karta is deleted");
+    expect_eq(repo.activeKartaId, -1, "unmapped workspace clears active karta id");
+
+    // 5. If a window exists in the temporary karta, departure promotes and preserves it.
+    repo.activeKartaId = 1;
+    repo.kartas = {
+        {0, 0, 0, {{0, 1, false}}, false},
+        {1, 1, 0, {{0, 2, false}}, true},
+    };
+    expect_true(sync_visible_karta(repo, {{0, 1, false}}, 1, {1, 2}),
+                "occupied temporary karta is promoted before switching away");
+    expect_eq(repo.kartas.size(), size_t{2}, "occupied temporary karta is retained after promotion");
+    expect_true(!repo.kartas[1].ephemeral, "occupied temporary karta becomes permanent");
+
+    // 6. Never delete the sole remaining karta.
+    repo.activeKartaId = 0;
+    repo.kartas = {{0, 0, 0, {{0, 1, false}}, true}};
+    expect_true(!sync_visible_karta(repo, {{0, 9, false}}, 9, {}),
+                "sole karta is never deleted even if marked temporary");
+    expect_eq(repo.kartas.size(), size_t{1}, "sole karta remains in repository");
+}
+
 void test_karta_workspace_snapshot_rejects_missing_active_line() {
     const auto parsed = KartaRepoSnapshot::deserialize_repository(
         "VERSION 1\n"
@@ -328,6 +389,7 @@ void run_layout_snapshot_tests() {
     test_snapshot_rejects_malformed_stack_line();
     test_karta_workspace_snapshot_round_trip();
     test_temporary_karta_lifecycle();
+    test_temporary_karta_sync_visible_departure();
     test_legacy_karta_members_become_exclusive();
     test_karta_members_follow_monitors();
     test_special_members_are_not_exclusive_pages();

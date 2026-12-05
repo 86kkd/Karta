@@ -105,6 +105,85 @@ bool reconcile_temporary_kartas(RepositorySnapshot& snapshot, const std::vector<
 
 namespace {
 
+bool member_lists_match(std::vector<MonitorMemberSnapshot> lhs, std::vector<MonitorMemberSnapshot> rhs) {
+    const auto sortMembers = [](auto& members) {
+        std::sort(members.begin(), members.end(), [](const auto& a, const auto& b) {
+            if (a.monitorId != b.monitorId)
+                return a.monitorId < b.monitorId;
+            if (a.workspaceId != b.workspaceId)
+                return a.workspaceId < b.workspaceId;
+            return a.special < b.special;
+        });
+    };
+    sortMembers(lhs);
+    sortMembers(rhs);
+    if (lhs.size() != rhs.size())
+        return false;
+    for (size_t index = 0; index < lhs.size(); ++index) {
+        if (lhs[index].monitorId != rhs[index].monitorId ||
+            lhs[index].workspaceId != rhs[index].workspaceId ||
+            lhs[index].special != rhs[index].special)
+            return false;
+    }
+    return true;
+}
+
+bool karta_contains_workspace(const KartaWorkspaceSnapshot& karta, int workspaceId) {
+    return std::any_of(karta.members.begin(), karta.members.end(), [&](const auto& member) {
+        return !member.special && member.workspaceId == workspaceId;
+    });
+}
+
+} // namespace
+
+bool sync_visible_karta(RepositorySnapshot& snapshot,
+                        const std::vector<MonitorMemberSnapshot>& visibleMembers,
+                        std::optional<int> activatedWorkspaceId,
+                        const std::vector<int>& occupiedWorkspaceIds) {
+    bool changed = reconcile_temporary_kartas(snapshot, occupiedWorkspaceIds, false);
+
+    if (!visibleMembers.empty()) {
+        for (const auto& karta : snapshot.kartas) {
+            if (member_lists_match(karta.members, visibleMembers)) {
+                if (snapshot.activeKartaId != karta.kartaId) {
+                    snapshot.activeKartaId = karta.kartaId;
+                    changed = true;
+                }
+                return reconcile_temporary_kartas(snapshot, occupiedWorkspaceIds, true) || changed;
+            }
+        }
+    }
+
+    const auto activeIt = std::find_if(snapshot.kartas.begin(), snapshot.kartas.end(), [&](const auto& karta) {
+        return karta.kartaId == snapshot.activeKartaId;
+    });
+    if (activeIt == snapshot.kartas.end() || !activeIt->ephemeral)
+        return changed;
+
+    if (activatedWorkspaceId && karta_contains_workspace(*activeIt, *activatedWorkspaceId))
+        return changed;
+
+    if (snapshot.kartas.size() <= 1)
+        return changed;
+
+    snapshot.kartas.erase(activeIt);
+    changed = true;
+
+    int nextActiveId = -1;
+    if (activatedWorkspaceId) {
+        for (const auto& karta : snapshot.kartas) {
+            if (karta_contains_workspace(karta, *activatedWorkspaceId)) {
+                nextActiveId = karta.kartaId;
+                break;
+            }
+        }
+    }
+    snapshot.activeKartaId = nextActiveId;
+    return reconcile_temporary_kartas(snapshot, occupiedWorkspaceIds, true) || changed;
+}
+
+namespace {
+
 template <typename T>
 bool parse_token(std::string_view token, T& out);
 

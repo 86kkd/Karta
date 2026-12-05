@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <hyprland/src/SharedDefs.hpp>
+#include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/helpers/signal/Signal.hpp>
 
 #include "core/karta_workspace_snapshot.h"
@@ -36,9 +37,39 @@ struct SyntheticKartaWorkspace {
 
 class KartaWorkspaceRepository {
   public:
+    class ScopedTransition {
+      public:
+        explicit ScopedTransition(KartaWorkspaceRepository* owner) : owner_(owner) {
+            if (owner_)
+                ++owner_->transitionDepth_;
+        }
+        ~ScopedTransition() {
+            if (owner_ && owner_->transitionDepth_ > 0)
+                --owner_->transitionDepth_;
+        }
+        ScopedTransition(const ScopedTransition&) = delete;
+        ScopedTransition& operator=(const ScopedTransition&) = delete;
+        ScopedTransition(ScopedTransition&& other) noexcept : owner_(other.owner_) {
+            other.owner_ = nullptr;
+        }
+        ScopedTransition& operator=(ScopedTransition&& other) noexcept {
+            if (this != &other) {
+                if (owner_ && owner_->transitionDepth_ > 0)
+                    --owner_->transitionDepth_;
+                owner_ = other.owner_;
+                other.owner_ = nullptr;
+            }
+            return *this;
+        }
+
+      private:
+        KartaWorkspaceRepository* owner_ = nullptr;
+    };
+
     void initialize();
     void flush() const;
     void shutdown();
+    [[nodiscard]] ScopedTransition beginTransition();
     void refreshTemporaryKartas(bool dropInactive = false);
     void promoteWorkspace(WORKSPACEID workspaceId);
 
@@ -60,11 +91,15 @@ class KartaWorkspaceRepository {
 
   private:
     std::string repositoryPath() const;
+    void handleVisibleWorkspaceChange(PHLWORKSPACE workspace);
     void loadFromDisk();
     void flushToDisk() const;
 
     CHyprSignalListener windowOpen_;
     CHyprSignalListener windowMove_;
+    CHyprSignalListener workspaceActive_;
+    CHyprSignalListener windowActive_;
+    int transitionDepth_ = 0;
     bool initialized_ = false;
     KartaRepoSnapshot::RepositorySnapshot snapshot_;
 };

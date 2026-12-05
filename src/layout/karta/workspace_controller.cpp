@@ -98,6 +98,7 @@ bool KartaWorkspaceController::activateKarta(int kartaId,
     // Capture the origin before activating any member: native workspace change
     // events can update repository state while the remaining monitors switch.
     const auto sourceKarta = kartaRepo.find(kartaRepo.activeKartaId());
+    const auto transitionGuard = kartaRepo.beginTransition();
 
     std::vector<KartaWorkspaceMember> members;
     for (const auto& monitor : KartaCore::HyprlandRuntime::monitors()) {
@@ -223,8 +224,7 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
     if (!activateKarta(targetKartaId, targetMonitorId, !targetWindow, pending, context))
         return false;
 
-    if (targetWindow && !finalizeKartaTarget(targetWorkspaceId, targetWindow, true))
-        return false;
+    const bool finalized = !targetWindow || finalizeKartaTarget(targetWorkspaceId, targetWindow, true);
 
     if (!pending.empty())
         kartaRepo.commitSyntheticKartas(pending, targetKartaId);
@@ -232,7 +232,7 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
         kartaRepo.markActive(targetKartaId);
 
     Overview::Minimap::notifySwitch(previousKartaId, kartaRepo.activeKartaId());
-    return true;
+    return finalized;
 }
 
 bool KartaWorkspaceController::switchByDirection(Direction direction) {

@@ -56,6 +56,14 @@ bool make_members_exclusive(RepositorySnapshot& snapshot, int preferredKartaId, 
 // Promote occupied temporary kartas; discard empty inactive ones on departure.
 bool reconcile_temporary_kartas(RepositorySnapshot& snapshot, const std::vector<int>& occupiedWorkspaceIds, bool dropInactive);
 
+// Synchronize active karta and discard an unused temporary karta when visible
+// workspaces change outside a controlled karta switch (for example via native
+// workspace commands, marks_visit, or external window focus).
+bool sync_visible_karta(RepositorySnapshot& snapshot,
+                        const std::vector<MonitorMemberSnapshot>& visibleMembers,
+                        std::optional<int> activatedWorkspaceId,
+                        const std::vector<int>& occupiedWorkspaceIds);
+
 std::string                      serialize_repository(const RepositorySnapshot& snapshot);
 std::optional<RepositorySnapshot> deserialize_repository(std::string_view data);
 
