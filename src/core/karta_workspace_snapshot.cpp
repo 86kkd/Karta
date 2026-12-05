@@ -85,20 +85,24 @@ bool make_members_exclusive(RepositorySnapshot& snapshot, int preferredKartaId, 
 bool reconcile_temporary_kartas(RepositorySnapshot& snapshot, const std::vector<int>& occupiedWorkspaceIds, bool dropInactive) {
     bool changed = false;
     for (auto& karta : snapshot.kartas) {
-        if (!karta.ephemeral)
-            continue;
         const bool occupied = std::any_of(karta.members.begin(), karta.members.end(), [&](const auto& member) {
             return !member.special && std::find(occupiedWorkspaceIds.begin(), occupiedWorkspaceIds.end(), member.workspaceId) != occupiedWorkspaceIds.end();
         });
-        if (occupied) {
-            karta.ephemeral = false;
+        const bool shouldBeEphemeral = !occupied;
+        if (karta.ephemeral != shouldBeEphemeral) {
+            karta.ephemeral = shouldBeEphemeral;
             changed = true;
         }
     }
     if (dropInactive) {
-        changed = std::erase_if(snapshot.kartas, [&](const auto& karta) {
-            return karta.ephemeral && karta.kartaId != snapshot.activeKartaId;
-        }) > 0 || changed;
+        for (auto it = snapshot.kartas.begin(); it != snapshot.kartas.end() && snapshot.kartas.size() > 1;) {
+            if (it->ephemeral && it->kartaId != snapshot.activeKartaId) {
+                it = snapshot.kartas.erase(it);
+                changed = true;
+            } else {
+                ++it;
+            }
+        }
     }
     return changed;
 }

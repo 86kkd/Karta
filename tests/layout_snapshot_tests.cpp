@@ -292,20 +292,38 @@ void test_temporary_karta_lifecycle() {
     expect_true(restored && restored->kartas[1].ephemeral, "temporary status survives plugin reload");
     if (!restored)
         return;
-    expect_true(!reconcile_temporary_kartas(repository, {}, true), "active blank insertion page remains visible");
+    expect_true(!reconcile_temporary_kartas(repository, {1}, true), "active blank insertion page remains visible");
     repository.activeKartaId = 0;
-    expect_true(reconcile_temporary_kartas(repository, {}, true), "leaving unused temporary karta removes it");
+    expect_true(reconcile_temporary_kartas(repository, {1}, true), "leaving unused temporary karta removes it");
     expect_eq(repository.kartas.size(), size_t{1}, "no empty karta left between populated kartas");
 
     repository = *restored;
-    expect_true(reconcile_temporary_kartas(repository, {4}, false), "window on any member promotes whole karta");
-    expect_true(!repository.kartas[1].ephemeral, "promoted karta is permanent");
+    expect_true(reconcile_temporary_kartas(repository, {1, 4}, false), "window on any member promotes whole karta");
+    expect_true(!repository.kartas[1].ephemeral, "promoted karta is permanent while occupied");
+    // Closing the last window on an active karta turns it empty/ephemeral; leaving recycles it.
+    expect_true(reconcile_temporary_kartas(repository, {1}, true), "closing last window on active karta marks it empty");
+    expect_eq(repository.kartas.size(), size_t{2}, "active emptied karta remains visible until departure");
+    expect_true(repository.kartas[1].ephemeral, "emptied karta becomes recyclable");
     repository.activeKartaId = 0;
-    expect_true(!reconcile_temporary_kartas(repository, {}, true), "closing its last window does not undo promotion");
-    expect_eq(repository.kartas.size(), size_t{2}, "previously populated karta remains");
+    expect_true(reconcile_temporary_kartas(repository, {1}, true), "leaving emptied karta recycles it");
+    expect_eq(repository.kartas.size(), size_t{1}, "empty karta is removed on departure");
+
+    // Closing the last window on an inactive karta recycles it immediately.
+    repository = *restored;
+    repository.kartas[1].ephemeral = false;
+    repository.activeKartaId = 0;
+    expect_true(reconcile_temporary_kartas(repository, {1}, true), "inactive karta with no windows is recycled immediately");
+    expect_eq(repository.kartas.size(), size_t{1}, "only occupied karta remains");
+    expect_eq(repository.kartas[0].kartaId, 0, "active karta is preserved");
+
+    // Even when all kartas are empty, one karta always remains.
+    repository = *restored;
+    repository.activeKartaId = -1;
+    expect_true(reconcile_temporary_kartas(repository, {}, true), "all-empty repository prunes extra empty kartas");
+    expect_eq(repository.kartas.size(), size_t{1}, "at least one karta always remains");
 
     const auto legacy = deserialize_repository("VERSION 1\nACTIVE 0\nKARTA 0 0 0 1\nMEMBER 0 1 0\n");
-    expect_true(legacy && !legacy->kartas[0].ephemeral, "legacy kartas remain permanent");
+    expect_true(legacy && !legacy->kartas[0].ephemeral, "legacy kartas deserialize cleanly");
     expect_true(!deserialize_repository("VERSION 1\nACTIVE 0\nKARTA 0 0 0 0 2\n"), "invalid temporary flag is rejected");
 }
 

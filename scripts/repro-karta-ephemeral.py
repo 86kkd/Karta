@@ -122,8 +122,7 @@ with (run / 'hyprland.log').open('w') as log:
         check(state()[1][-1][-1] == 0, 'moving a window into temporary karta promotes it')
         lua('hl.dispatch(hl.dsp.window.close({window="class:^karta-temporary-test$"}))')
         command('switch_workspace', '1')
-        check(len(state()[1]) == 3 and all(c[-1] == 0 for c in state()[1]), 'formerly populated kartas remain after windows close')
-        check([c[1:3] for c in state()[1]] == [(0, 0), (1, 0), (2, 0)], 'no empty temporary gap remains between retained kartas')
+        check(len(state()[1]) == 1, 'closing the last window recycles emptied kartas on departure')
     finally:
         if instance:
             try:

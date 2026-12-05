@@ -91,11 +91,17 @@ class KartaWorkspaceRepository {
 
   private:
     std::string repositoryPath() const;
+    std::vector<int> occupiedWorkspaceIds(PHLWINDOW excludingWindow = nullptr,
+                                          std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt) const;
+    void reconcileEmptyKartas(bool dropInactive,
+                              PHLWINDOW excludingWindow = nullptr,
+                              std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt);
     void handleVisibleWorkspaceChange(PHLWORKSPACE workspace);
     void loadFromDisk();
     void flushToDisk() const;
 
     CHyprSignalListener windowOpen_;
+    CHyprSignalListener windowClose_;
     CHyprSignalListener windowMove_;
     CHyprSignalListener workspaceActive_;
     CHyprSignalListener windowActive_;

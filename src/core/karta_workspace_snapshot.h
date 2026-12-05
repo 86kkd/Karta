@@ -53,7 +53,8 @@ bool fill_monitor_members(KartaWorkspaceSnapshot& karta, const std::vector<int>&
 // workspace with fresh IDs. No windows or compositor workspaces are mutated.
 bool make_members_exclusive(RepositorySnapshot& snapshot, int preferredKartaId, int nextWorkspaceId);
 
-// Promote occupied temporary kartas; discard empty inactive ones on departure.
+// Mark empty kartas as ephemeral, promote occupied ones, and recycle empty
+// inactive kartas while always retaining at least one karta.
 bool reconcile_temporary_kartas(RepositorySnapshot& snapshot, const std::vector<int>& occupiedWorkspaceIds, bool dropInactive);
 
 // Synchronize active karta and discard an unused temporary karta when visible
