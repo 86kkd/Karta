@@ -51,7 +51,8 @@ KartaOverviewSnapshot KartaLayout::buildOverviewSnapshot() const {
         const auto windowBoxes = lane->capture_window_boxes();
         lane->for_each_stack([&](auto* stack) {
             for (const auto& entry : windowBoxes) {
-                if (!entry.window || !stack->has_window(entry.window))
+                if (!entry.window || !stack->has_window(entry.window) ||
+                    KartaCore::HyprlandRuntime::windowWorkspaceId(entry.window) != snapshot.workspaceId)
                     continue;
                 snapshot.windows.push_back({
                     .window = entry.window,

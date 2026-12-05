@@ -118,10 +118,12 @@ public:
         // overwrite the window it remembers. Switch in place, without synthetic
         // pointer movement; background karta members must not acquire focus.
         const bool noFocus = getFocusedMonitor() != monitor;
-        if (KartaCore::HyprlandRuntime::isSpecialWorkspace(target))
-            monitor->setSpecialWorkspace(target, noFocus);
-        else
+        if (KartaCore::HyprlandRuntime::isSpecialWorkspace(target)) {
+            if (KartaCore::HyprlandRuntime::activeSpecialWorkspaceId(monitor) != KartaCore::HyprlandRuntime::workspaceId(target))
+                monitor->setSpecialWorkspace(target, noFocus);
+        } else if (monitor->m_activeWorkspace != target) {
             monitor->changeWorkspace(target, false, true, noFocus);
+        }
 
         return isWorkspaceActiveOnMonitor(monitor, workspace, fallbackWorkspaceId);
     }

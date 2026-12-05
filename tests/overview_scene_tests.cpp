@@ -88,7 +88,7 @@ void run_overview_scene_tests() {
                 "offscreen duplicate must not overwrite visible preview coordinates");
     expect_true(Overview::isViewportKarta(2, 2), "active viewport karta is rendered and animated");
     expect_true(!Overview::isViewportKarta(0, 2), "off-screen karta is excluded from viewport render and animation");
-    expect_true(Overview::isViewportKarta(0, -1), "unset viewport karta id preserves fallback rendering");
+    expect_true(!Overview::isViewportKarta(0, -1), "unset viewport karta id does not render arbitrary kartas");
 
     test_localize_global_box_keeps_monitor_local_axes();
     test_project_boxes_to_content_preserves_order_and_fits_bounds();

@@ -460,13 +460,15 @@ void Model::rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>
     }
 
     std::unordered_map<WORKSPACEID, KartaOverviewSnapshot> workspaceSnapshots;
-    for (const auto& karta : previewKartas) {
-        for (const auto& member : karta.members) {
+    if (anchorKarta) {
+        for (const auto& member : anchorKarta->members) {
             if (member.workspaceId == INVALID_WORKSPACE_ID || workspaceSnapshots.contains(member.workspaceId))
                 continue;
 
-            if (auto* layout = KartaLayoutInternal::get_karta_for_workspace(member.workspaceId))
+            if (auto* layout = KartaLayoutInternal::get_karta_for_workspace(member.workspaceId)) {
+                layout->prepareForOverviewSnapshot();
                 workspaceSnapshots.emplace(member.workspaceId, layout->buildOverviewSnapshot());
+            }
         }
     }
 
@@ -474,7 +476,8 @@ void Model::rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>
         region.workspaces.reserve(previewKartas.size());
         for (const auto& karta : previewKartas) {
             const auto* member = find_member(karta, region.monitorId);
-            const auto snapshotIt = member ? workspaceSnapshots.find(member->workspaceId) : workspaceSnapshots.end();
+            const auto isViewport = karta.kartaId == viewportKartaId_;
+            const auto snapshotIt = (isViewport && member) ? workspaceSnapshots.find(member->workspaceId) : workspaceSnapshots.end();
             region.workspaces.push_back(build_workspace_node(karta,
                                                              region.monitorId,
                                                              member,

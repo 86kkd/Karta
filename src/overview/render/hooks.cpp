@@ -87,7 +87,6 @@ void handle_session_transition(steady_tp now) {
         // Window previews render directly from live surface textures; only
         // background/bottom backdrop layers need an upfront snapshot.
         snapshotBackdropLayers(overview.model(), state);
-        state.rebuildPreviewAnimations(overview.model());
         for (const auto& region : overview.model().monitors()) {
             state.markOpened(region.monitorId, now);
             if (region.monitor)

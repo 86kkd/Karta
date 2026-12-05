@@ -154,10 +154,12 @@ bool Session::consumeInputHandled(bool released) {
 }
 
 bool Session::selectInitialTarget() {
+    const auto fallbackKartaTarget = model_.firstTargetInKarta(originKartaId_, model_.origin().monitorId);
+    const auto firstTarget = fallbackKartaTarget ? fallbackKartaTarget : model_.firstTarget();
     const auto choice = chooseInitialSelectionChoice(!model_.targetGraph().empty(),
                                                      model_.findByWindow(model_.origin().window, originKartaId_).has_value(),
                                                      model_.findByWorkspace(model_.origin().workspaceId, originKartaId_).has_value(),
-                                                     model_.firstTarget().has_value(),
+                                                     firstTarget.has_value(),
                                                      initial_empty_region(model_) != nullptr);
 
     switch (choice) {
@@ -166,8 +168,8 @@ bool Session::selectInitialTarget() {
         case InitialSelectionChoice::OriginWorkspace:
             return try_select_origin_workspace(model_, originKartaId_);
         case InitialSelectionChoice::FirstTarget:
-            if (const auto ref = model_.firstTarget()) {
-                model_.setSelection(*ref);
+            if (firstTarget) {
+                model_.setSelection(*firstTarget);
                 return true;
             }
             return false;
@@ -211,7 +213,6 @@ void Session::open() {
     viewKartaId_ = originKartaId_;
     model_.setOrigin(origin.monitorId, origin.workspaceId, origin.window);
     pendingKartas_.clear();
-    SessionEffects::prepareSnapshots();
     model_.rebuild(pendingKartas_, viewKartaId_);
     if (!selectInitialTarget()) {
         clear();
@@ -301,11 +302,13 @@ bool Session::moveSelection(Direction direction) {
 }
 
 bool Session::switchPreviewKarta(int kartaId, int preferredMonitorId, bool keepSelectedPending) {
+    const bool kartaChanged = viewKartaId_ != kartaId;
     if (keepSelectedPending)
         std::erase_if(pendingKartas_, [&](const auto& pending) { return pending.karta.kartaId != kartaId; });
     viewKartaId_ = kartaId;
     model_.rebuild(pendingKartas_, viewKartaId_);
-    renderState().rebuildPreviewAnimations(model_);
+    if (kartaChanged)
+        renderState().rebuildPreviewAnimations(model_);
     const bool selected = selectKarta(kartaId, preferredMonitorId);
     damageMonitors();
     return selected;

@@ -124,8 +124,11 @@ std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model
         sceneWorkspace.label = workspace_label(workspaceRef, workspace.workspaceId);
 
         sceneWorkspace.targets.reserve(workspace.targets.size());
-        for (const auto& target : workspace.targets)
+        for (const auto& target : workspace.targets) {
+            if (target.type == TargetType::Window && target.workspaceId != workspace.workspaceId)
+                continue;
             sceneWorkspace.targets.push_back(build_scene_target(monitor, target, selection));
+        }
 
         // Track one selection outline box per monitor so render code can draw a
         // single highlighted border without re-walking the logical model.

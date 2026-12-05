@@ -23,7 +23,7 @@ inline PreviewKey previewKey(int kartaId, int monitorId, std::uintptr_t window) 
 // animating them from their monitor-local source boxes would fly them across
 // the active screen.
 inline bool isViewportKarta(int workspaceKartaId, int viewportKartaId) {
-    return viewportKartaId < 0 || workspaceKartaId == viewportKartaId;
+    return viewportKartaId >= 0 && workspaceKartaId == viewportKartaId;
 }
 
 using steady_tp = std::chrono::steady_clock::time_point;
