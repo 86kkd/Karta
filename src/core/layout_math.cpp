@@ -56,8 +56,8 @@ OverviewProjection compute_overview_projection(std::span<const OverviewRect> ite
     if (items.empty())
         return {};
 
-    Hyprutils::Math::Vector2D bmin(visible_box.x + visible_box.w, visible_box.y + visible_box.h);
-    Hyprutils::Math::Vector2D bmax(visible_box.x, visible_box.y);
+    Hyprutils::Math::Vector2D bmin(items.front().x0, items.front().y0);
+    Hyprutils::Math::Vector2D bmax(items.front().x1, items.front().y1);
     for (const auto &item : items) {
         if (item.x0 < bmin.x)
             bmin.x = item.x0;

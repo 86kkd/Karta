@@ -18,6 +18,14 @@ inline PreviewKey previewKey(int kartaId, int monitorId, std::uintptr_t window) 
     return {kartaId, monitorId, window};
 }
 
+// Overview only renders and animates the karta currently anchored to the
+// monitor viewport. Off-screen kartas stay in the model for navigation, but
+// animating them from their monitor-local source boxes would fly them across
+// the active screen.
+inline bool isViewportKarta(int workspaceKartaId, int viewportKartaId) {
+    return viewportKartaId < 0 || workspaceKartaId == viewportKartaId;
+}
+
 using steady_tp = std::chrono::steady_clock::time_point;
 
 inline constexpr auto kOpenDuration = std::chrono::milliseconds(180);

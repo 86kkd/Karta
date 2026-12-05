@@ -103,6 +103,7 @@ class Model {
     const std::vector<MonitorRegion>& monitors() const;
     const std::vector<TargetGraphNode>& targetGraph() const;
     const std::vector<KartaGraphNode>& kartaGraph() const;
+    int viewportKartaId() const;
 
     const std::optional<TargetRef>& selectionRef() const;
     const Target* selection() const;
@@ -132,6 +133,7 @@ class Model {
     std::vector<KartaGraphNode>  kartaGraph_;
     std::optional<TargetRef>      selectionRef_;
     std::optional<Target>         syntheticSelection_;
+    int                           viewportKartaId_ = INVALID_KARTA_ID;
 };
 
 } // namespace Overview

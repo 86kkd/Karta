@@ -19,6 +19,7 @@
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 
 #include "core/hyprland_runtime.h"
+#include "overview/render/animation.h"
 #include "overview/scene/geometry_utils.h"
 #include "overview/scene/layout.h"
 #include "overview/render/style.h"
@@ -108,8 +109,12 @@ std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model
     scene.monitorName = monitor->m_name;
     scene.box = {0.0, 0.0, monitor->m_size.x, monitor->m_size.y};
 
-    // Phase 1: convert each logical workspace into one render workspace card.
+    // Phase 1: convert only the active viewport karta into a render workspace card.
+    const auto viewportKartaId = model.viewportKartaId();
     for (const auto& workspace : region->workspaces) {
+        if (!isViewportKarta(workspace.kartaId, viewportKartaId))
+            continue;
+
         SceneWorkspace sceneWorkspace;
         sceneWorkspace.box = localize_box(monitor, workspace.box);
         sceneWorkspace.contentBox = sceneWorkspace.box;

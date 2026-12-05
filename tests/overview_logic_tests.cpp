@@ -35,6 +35,18 @@ void test_overview_projection() {
     expect_near(degenerateProjection.scale, 1.0, 1e-9, "degenerate projection keeps scale at 1");
     expect_near(degenerateProjection.offset.x, 50.0, 1e-9, "degenerate projection preserves raw x offset");
     expect_near(degenerateProjection.offset.y, 10.0, 1e-9, "degenerate projection preserves raw y offset");
+
+    for (const double shiftedX : {-2042.0, 2062.0}) {
+        const KartaCore::Box offscreenVisible(shiftedX, 40.0, 200.0, 100.0);
+        const auto shiftedProjection = KartaCore::compute_overview_projection(items, offscreenVisible);
+        expect_near(shiftedProjection.min.x, 10.0, 1e-9, "off-screen visible box does not skew minimum x");
+        expect_near(shiftedProjection.max.x, 110.0, 1e-9, "off-screen visible box does not skew maximum x");
+        expect_near(shiftedProjection.width, 100.0, 1e-9, "off-screen visible box preserves item width");
+        expect_near(shiftedProjection.height, 80.0, 1e-9, "off-screen visible box preserves item height");
+        expect_near(shiftedProjection.scale, 1.25, 1e-9, "off-screen visible box preserves projection scale");
+        expect_near(shiftedProjection.offset.x, 37.5, 1e-9, "off-screen visible box preserves x centering");
+        expect_near(shiftedProjection.offset.y, 0.0, 1e-9, "off-screen visible box preserves y centering");
+    }
 }
 
 void test_monitor_space_orientation() {

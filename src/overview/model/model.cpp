@@ -149,6 +149,7 @@ void Model::clear() {
     kartaGraph_.clear();
     selectionRef_.reset();
     syntheticSelection_.reset();
+    viewportKartaId_ = INVALID_KARTA_ID;
 }
 
 void Model::setOrigin(int monitorId, WORKSPACEID workspaceId, PHLWINDOW window) {
@@ -173,6 +174,10 @@ const std::vector<TargetGraphNode>& Model::targetGraph() const {
 
 const std::vector<KartaGraphNode>& Model::kartaGraph() const {
     return kartaGraph_;
+}
+
+int Model::viewportKartaId() const {
+    return viewportKartaId_;
 }
 
 const std::optional<TargetRef>& Model::selectionRef() const {
@@ -432,6 +437,7 @@ void Model::rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>
     syntheticSelection_.reset();
     targetGraph_.clear();
     kartaGraph_.clear();
+    viewportKartaId_ = INVALID_KARTA_ID;
 
     if (!g_pCompositor)
         return;
@@ -440,8 +446,9 @@ void Model::rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>
     kartaRepo.initialize();
     const auto activeKartaId = kartaRepo.ensureCurrentVisibleKarta();
     const auto previewKartas = kartaRepo.previewKartas(synthetics);
-    const auto* anchorKarta = find_karta_record(previewKartas,
-                                                  viewportKartaId != INVALID_KARTA_ID ? viewportKartaId : activeKartaId);
+    const auto requestedViewportKartaId = viewportKartaId != INVALID_KARTA_ID ? viewportKartaId : activeKartaId;
+    const auto* anchorKarta = find_karta_record(previewKartas, requestedViewportKartaId);
+    viewportKartaId_ = anchorKarta ? anchorKarta->kartaId : requestedViewportKartaId;
     const auto anchorTileX = anchorKarta ? anchorKarta->tileX : 0;
     const auto anchorTileY = anchorKarta ? anchorKarta->tileY : 0;
 

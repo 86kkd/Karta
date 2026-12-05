@@ -197,12 +197,16 @@ void RenderState::rebuildPreviewAnimations(const Model& model) {
     if (!config)
         return;
 
+    const auto viewportKartaId = model.viewportKartaId();
     for (const auto& region : model.monitors()) {
         auto monitor = region.monitor;
         if (!monitor)
             continue;
 
         for (const auto& workspace : region.workspaces) {
+            if (!isViewportKarta(workspace.kartaId, viewportKartaId))
+                continue;
+
             for (const auto& target : workspace.targets) {
                 if (target.type != TargetType::Window || !target.window)
                     continue;

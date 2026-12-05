@@ -47,6 +47,19 @@ void test_project_global_boxes_to_content_tracks_workspace_card_position() {
                 "global projection respects the workspace card's global x position");
     expect_true(rightProjected[1].x + rightProjected[1].w <= rightContent.x + rightContent.w,
                 "global projection stays inside the destination content box");
+    expect_near(leftProjected[0].w, rightProjected[0].w, 1e-9,
+                "off-screen workspace card projection preserves window width");
+    expect_near(leftProjected[0].h, rightProjected[0].h, 1e-9,
+                "off-screen workspace card projection preserves window height");
+
+    const auto farLeftContent = Overview::buildWorkspaceContentBox({-2042.0, 0.0, 220.0, 180.0});
+    const auto farLeftProjected = Overview::projectGlobalBoxesToContent(source, farLeftContent, 0.0, 0.0);
+    expect_near(farLeftProjected[0].w, leftProjected[0].w, 1e-9,
+                "negative off-screen workspace card projection preserves window width");
+    expect_near(farLeftProjected[0].h, leftProjected[0].h, 1e-9,
+                "negative off-screen workspace card projection preserves window height");
+    expect_near(farLeftProjected[0].x - farLeftContent.x, leftProjected[0].x - leftContent.x, 1e-9,
+                "negative off-screen workspace card projection preserves relative x offset");
 }
 
 void test_empty_workspace_preview_box_is_inset() {
@@ -73,6 +86,9 @@ void run_overview_scene_tests() {
     expect_eq(previews.size(), size_t{3}, "preview identity includes karta and monitor");
     expect_near(previews.at(Overview::previewKey(0, 1, 42)), 100.0, 1e-9,
                 "offscreen duplicate must not overwrite visible preview coordinates");
+    expect_true(Overview::isViewportKarta(2, 2), "active viewport karta is rendered and animated");
+    expect_true(!Overview::isViewportKarta(0, 2), "off-screen karta is excluded from viewport render and animation");
+    expect_true(Overview::isViewportKarta(0, -1), "unset viewport karta id preserves fallback rendering");
 
     test_localize_global_box_keeps_monitor_local_axes();
     test_project_boxes_to_content_preserves_order_and_fits_bounds();
