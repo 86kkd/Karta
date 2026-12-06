@@ -12,7 +12,7 @@ Keep windows in stacks. Navigate with the keyboard. Switch your whole desktop ac
 
 <img src="videos/karta-showcase.gif" alt="Karta dual-monitor showcase" width="100%">
 
-<sub>Landscape (<code>auto row</code>) + Portrait (<code>auto col</code>) dual-monitor demo: scrolling lanes, overlapping card stacks, in-place swap &amp; expand, cross-monitor transfer, synchronized 2D karta workspaces with Karta Map, and interactive Overview. Full 1080p60 recording: <a href="videos/karta-showcase.mp4"><code>videos/karta-showcase.mp4</code></a>.</sub>
+<sub>Landscape (<code>auto row</code>) + Portrait (<code>auto col</code>) dual-monitor demo: scrolling lanes, overlapping card stacks, in-place swap &amp; expand, cross-monitor transfer, synchronized 2D karta workspaces with live-thumbnail Karta Map HUD, and interactive Overview with sliding focus outlines &amp; monitor-following compact minimap. Full 1080p60 recording: <a href="videos/karta-showcase.mp4"><code>videos/karta-showcase.mp4</code></a>.</sub>
 
 </div>
 

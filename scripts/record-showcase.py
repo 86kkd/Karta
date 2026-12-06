@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Studio karta layout (1920x1080)
+# Studio canvas layout (1920x1080)
 FRAME_W, FRAME_H = 1920, 1080
 MON_L_W, MON_L_H = 1280, 720
 MON_P_W, MON_P_H = 492, 800
@@ -104,7 +104,13 @@ def generate_studio_backdrop(path: Path) -> None:
     # Accent dot + title
     draw.rounded_rectangle((56, 30, 66, 62), radius=5, fill=(137, 180, 250, 255))
     draw.text((80, 28), "Karta", font=f_title, fill=(241, 245, 249, 255))
-    draw.text((284, 38), "Scrolling Lanes · Card Stacks · Multi-Monitor Karta · Overview", font=f_sub, fill=(148, 163, 184, 230))
+    title_w = draw.textbbox((0, 0), "Karta", font=f_title)[2]
+    draw.text(
+        (80 + title_w + 24, 38),
+        "Scrolling Lanes · Card Stacks · 2D Live Karta Map · Overview",
+        font=f_sub,
+        fill=(148, 163, 184, 230),
+    )
 
     # Monitor drop shadows & sleek frames
     def draw_monitor_frame(x: int, y: int, w: int, h: int, label: str, accent: tuple[int, int, int]) -> None:
@@ -216,7 +222,7 @@ def generate_hud_overlay(
 
 
 PANEL_SCRIPT = r'''#!/usr/bin/env python3
-import os, sys, time, math
+import os, sys, time, math, signal
 
 kind = sys.argv[1]
 ESC = "\033["
@@ -229,13 +235,15 @@ def bg(r, g, b): return f"\033[48;2;{r};{g};{b}m"
 
 PALETTES = {
     "editor":       ((137, 180, 250), " NEOVIM ", "src/layout/karta/core.cpp",   "C++23"),
-    "metrics":      ((148, 226, 213), " SYSTEM ", "Karta Telemetry",         "60 Hz"),
-    "fetch":        ((203, 166, 247), " SHELL  ", "karta · Arch Linux",      "fish"),
-    "git":          ((250, 179, 135), "  GIT   ", "karta · main",            "HEAD"),
+    "metrics":      ((148, 226, 213), " SYSTEM ", "Karta Telemetry",             "60 Hz"),
+    "fetch":        ((203, 166, 247), " SHELL  ", "karta · Arch Linux",          "fish"),
+    "git":          ((250, 179, 135), "  GIT   ", "karta · main",                "HEAD"),
     "docs":         ((245, 194, 231), "  DOCS  ", "Karta Model",                 "md"),
-    "logs":         ((116, 199, 236), "  IPC   ", "Event Stream",                 "sock2"),
-    "karta2_code": ((166, 227, 161), "KARTA 2", "overview/render/draw.cpp",     "GL"),
-    "karta2_test": ((249, 226, 175), " TESTS  ", "Regression Suite",             "ctest"),
+    "logs":         ((116, 199, 236), "  IPC   ", "Event Stream",                "sock2"),
+    "karta2_code":  ((166, 227, 161), "KARTA 2",  "overview/render/draw.cpp",    "GL"),
+    "karta2_test":  ((249, 226, 175), " TESTS  ", "Regression Suite",            "ctest"),
+    "karta3_ops":   ((243, 139, 168), "KARTA 3",  "Release & Hyprpm Pipeline",   "v0.57"),
+    "karta3_notes": ((250, 179, 135), " NOTES  ", "2D Karta Roadmap",            "org"),
 }
 
 accent, badge, title, right = PALETTES[kind]
@@ -264,7 +272,7 @@ def make_header(cols):
 def render_editor(cols, rows):
     out = make_header(cols) + [""]
     code_lines = [
-        (142, "namespace karta::karta {", "kw"),
+        (142, "namespace KartaLayout {", "kw"),
         (143, "", ""),
         (144, "void KartaController::activate(KartaId id) {", "fn"),
         (145, "  auto* karta = repo_.findKarta(id);", "code"),
@@ -338,7 +346,7 @@ def render_fetch(cols, rows):
         " █ │ C1 ││ C2 │ █ ",
         " █ └────┘└────┘ █ ",
         " █ ┌──────────┐ █ ",
-        " █ │Karta│ █ ",
+        " █ │  Karta   │ █ ",
         " █ └──────────┘ █ ",
         "  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ",
     ]
@@ -358,19 +366,19 @@ def render_fetch(cols, rows):
     swatches = [(243,139,168),(250,179,135),(249,226,175),(166,227,161),(148,226,213),(137,180,250),(203,166,247)]
     out.append("  " + " ".join(f"{bg(r,g,b)}   {RESET}" for r,g,b in swatches))
     out.append("")
-    out.append(f"  {fg(166,227,161)}❯{RESET} {fg(205,214,244)}hsctl overview{RESET}")
-    out.append(f"  {fg(166,227,161)}❯{RESET} {fg(205,214,244)}hsctl move-workspace r{RESET}")
+    out.append(f"  {fg(166,227,161)}❯{RESET} {fg(205,214,244)}hl.plugin.karta.toggle_overview(){RESET}")
+    out.append(f"  {fg(166,227,161)}❯{RESET} {fg(205,214,244)}hl.plugin.karta.switch_workspace('r'){RESET}")
     return out
 
 def render_git(cols, rows):
     out = make_header(cols) + [""]
     commits = [
-        ("5e1254d", "prioritize karta shortcuts"),
-        ("128c786", "move workspace keys to lower row"),
-        ("126b03b", "move windows between kartas"),
-        ("845f64d", "ergonomic karta keybindings"),
-        ("00a4f47", "restore source window memory"),
-        ("b88a769", "render live overview cards"),
+        ("a000d54", "follow focused monitor for minimap"),
+        ("9849313", "slide selection outline on moves"),
+        ("bdb23c1", "live thumbnail cards in karta map"),
+        ("8415493", "snapshot only active workspace"),
+        ("6201960", "recycle empty karta workspaces"),
+        ("df80a39", "rename plugin & APIs to karta"),
         ("9c4e21a", "overlapping card deck layout"),
     ]
     out.append(f"  {fg(250,179,135)}{BOLD}RECENT COMMITS{RESET}")
@@ -494,8 +502,52 @@ def render_karta2_test(cols, rows):
     out.append(f"  {bg(166,227,161)}{fg(17,17,27)}{BOLD} ALL CHECKS PASSING {RESET}")
     return out
 
+def render_karta3_ops(cols, rows):
+    out = make_header(cols) + [""]
+    out.append(f"  {fg(243,139,168)}{BOLD}KARTA 3 · WORKSPACE (0, 1){RESET}")
+    out.append("")
+    steps = [
+        ("hyprpm.toml",      "READY", "plugin = karta · Hyprland 0.57.2"),
+        ("Live Thumbnails",  "LIVE",  "Desktop center HUD + Overview map"),
+        ("Focus Transition", "60FPS", "Sliding golden outline (easeOutCubic)"),
+        ("Monitor Minimap",  "SYNC",  "Follows focused target monitor"),
+        ("Empty Recycling",  "AUTO",  "Discard unused kartas on departure"),
+    ]
+    max_desc = max(8, cols - 28)
+    for label, state, desc in steps:
+        out.append(
+            f"  {fg(243,139,168)}●{RESET} {fg(205,214,244)}{BOLD}{label:<16}{RESET} "
+            f"{bg(69,71,90)}{fg(243,139,168)} {state:<5} {RESET} {fg(166,173,200)}{trunc(desc, max_desc)}{RESET}"
+        )
+    out.append("")
+    out.append(f"  {bg(243,139,168)}{fg(17,17,27)}{BOLD} 2D KARTA GRID · ROW 2 {RESET}")
+    return out
+
+def render_karta3_notes(cols, rows):
+    out = make_header(cols) + [""]
+    out.append(f"  {fg(250,179,135)}{BOLD}WHAT'S NEW IN KARTA{RESET}")
+    out.append("")
+    notes = [
+        ("Live Karta Map",  "Centered large thumbnail cards on direct desktop switch"),
+        ("Sliding Focus",   "Smooth directional outline glide in Overview & Karta Map"),
+        ("Smart Minimap",   "Bottom-center compact map follows active monitor focus"),
+        ("Clean Overview",  "Active-workspace snapshot with zero stray move animations"),
+        ("Auto Recycle",    "Empty karta workspaces clean up automatically"),
+    ]
+    for title_n, body in notes:
+        out.append(f"  {fg(250,179,135)}▸ {BOLD}{trunc(title_n, max(8, cols - 5))}{RESET}")
+        out.append(f"    {fg(186,194,222)}{trunc(body, max(8, cols - 5))}{RESET}")
+    return out
+
+resized = False
+def on_winch(signum, frame):
+    global resized
+    resized = True
+signal.signal(signal.SIGWINCH, on_winch)
+
 tick = 0.0
 while True:
+    resized = False
     sz = os.get_terminal_size()
     cols, rows = max(20, sz.columns), max(8, sz.lines)
     if kind == "editor": lines_out = render_editor(cols, rows)
@@ -506,10 +558,15 @@ while True:
     elif kind == "logs": lines_out = render_logs(cols, rows, tick)
     elif kind == "karta2_code": lines_out = render_karta2_code(cols, rows)
     elif kind == "karta2_test": lines_out = render_karta2_test(cols, rows)
+    elif kind == "karta3_ops": lines_out = render_karta3_ops(cols, rows)
+    elif kind == "karta3_notes": lines_out = render_karta3_notes(cols, rows)
     else: lines_out = make_header(cols)
     render_screen(lines_out, rows)
-    time.sleep(1.2 if kind in ("metrics", "logs") else 2.0)
-    tick += 1.0
+    deadline = time.monotonic() + (1.2 if kind in ("metrics", "logs") else 2.0)
+    while time.monotonic() < deadline and not resized:
+        time.sleep(0.08)
+    if not resized:
+        tick += 1.0
 '''
 
 
@@ -633,6 +690,8 @@ def main() -> None:
         "logs": "IPC Event Stream",
         "karta2_code": "Overview Renderer",
         "karta2_test": "Test Suite",
+        "karta3_ops": "Release Pipeline",
+        "karta3_notes": "2D Karta Notes",
     }
 
     def launch(cls: str, kind: str) -> str:
@@ -694,31 +753,41 @@ def main() -> None:
         subprocess.run(["awww", "img", "-o", "DEMO-P", str(wp_p), "--transition-type", "none"], env=nested_env, check=False)
         time.sleep(0.5)
 
-        # Pre-populate Karta 2 (to the right) first so Karta 2 is rich & ready
-        lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-L"}))')
-        karta("switch_workspace", "r", wait=0.45)
-        launch("demo-c2-code", "karta2_code")
+        # Populate Karta 1 (0, 0) first so it is never empty/recycled during setup
         lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-P"}))')
-        launch("demo-c2-test", "karta2_test")
-        time.sleep(0.3)
-
-        # Return to Karta 1 and populate Landscape (3 stacks) + Portrait (2 stacks)
-        lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-L"}))')
-        karta("switch_workspace", "l", wait=0.45)
-        lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-P"}))')
-        w_docs = launch("demo-docs", "docs")
-        w_logs = launch("demo-logs", "logs")
+        w_docs = launch("docs", "docs")
+        w_logs = launch("logs", "logs")
         focus_win(w_docs, wait=0.2)
 
         lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-L"}))')
-        w_editor = launch("demo-editor", "editor")
-        w_metrics = launch("demo-metrics", "metrics")
-        w_fetch = launch("demo-fetch", "fetch")
-        w_git = launch("demo-git", "git")
-        focus_win(w_editor, wait=0.4)
-        # Clear any Hyprland startup banner notifications before recording begins
+        w_editor = launch("nvim", "editor")
+        w_metrics = launch("btop", "metrics")
+        w_fetch = launch("shell", "fetch")
+        w_git = launch("lazygit", "git")
+        focus_win(w_editor, wait=0.3)
+
+        # Populate Karta 2 (1, 0) to the right so live thumbnails are warm & ready
+        karta("switch_workspace", "r", wait=0.45)
+        launch("renderer", "karta2_code")
+        lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-P"}))')
+        launch("ctest", "karta2_test")
+        time.sleep(0.75)
+
+        # Return to Karta 1 (0, 0), then populate Karta 3 (0, 1) below for a true 2D grid
+        lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-L"}))')
+        karta("switch_workspace", "l", wait=0.45)
+        karta("switch_workspace", "d", wait=0.45)
+        launch("release", "karta3_ops")
+        lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-P"}))')
+        launch("notes", "karta3_notes")
+        time.sleep(0.75)
+
+        # Return to Karta 1 (0, 0) and let the setup Karta Map HUD fade out cleanly before recording
+        lua('hl.dispatch(hl.dsp.focus({monitor="DEMO-L"}))')
+        karta("switch_workspace", "u", wait=0.45)
+        focus_win(w_editor, wait=0.35)
         ctl("dismissnotify", "-1")
-        time.sleep(0.3)
+        time.sleep(1.5)
 
         # Start synchronized dual-output recording
         raw_l = run / "raw_l.mp4"
@@ -745,66 +814,73 @@ def main() -> None:
 
         # ---- CHAPTER 1: Auto Orientation & Scrolling Lanes ----
         beat(1, "Auto Orientation & Scrolling Lanes", "Win + H / L", "Scroll horizontally across stacks on Landscape (auto row)")
-        time.sleep(0.8)
-        karta("move_focus", "r", wait=0.8)
-        karta("move_focus", "r", wait=0.8)
-        karta("move_focus", "r", wait=0.8)
+        time.sleep(0.65)
+        karta("move_focus", "r", wait=0.65)
+        karta("move_focus", "r", wait=0.65)
+        karta("move_focus", "r", wait=0.65)
 
         beat(1, "Auto Orientation & Scrolling Lanes", "Ctrl + Win + L  ·  Win + J / K", "Jump to Portrait (auto col) and scroll vertically")
-        karta("focus_monitor", "r", wait=0.75)
-        karta("move_focus", "d", wait=0.8)
-        karta("move_focus", "u", wait=0.75)
-        karta("focus_monitor", "l", wait=0.65)
+        karta("focus_monitor", "r", wait=0.65)
+        karta("move_focus", "d", wait=0.65)
+        karta("move_focus", "u", wait=0.65)
+        karta("focus_monitor", "l", wait=0.55)
 
         # ---- CHAPTER 2: Overlapping Card Stacks ----
         beat(2, "Overlapping Card Stacks", "Win + Alt + H", "Merge 3+ windows into a fanned overlapping card stack")
-        focus_win(w_metrics, wait=0.35)
-        karta("move_window", "l", wait=0.85)  # merge metrics into editor stack (2)
-        focus_win(w_fetch, wait=0.35)
-        karta("move_window", "l", wait=1.05)  # merge fetch into stack -> 3-card overlapping deck!
+        focus_win(w_metrics, wait=0.30)
+        karta("move_window", "l", wait=0.75)  # merge metrics into editor stack (2)
+        focus_win(w_fetch, wait=0.30)
+        karta("move_window", "l", wait=0.95)  # merge fetch into stack -> 3-card overlapping deck!
 
         beat(2, "Overlapping Card Stacks", "Win + J / K", "Cycle cards inside the stack — focused window pops to front")
-        karta("move_focus", "u", wait=0.9)
-        karta("move_focus", "u", wait=0.9)
-        karta("move_focus", "d", wait=0.9)
-        karta("move_focus", "d", wait=0.9)
+        karta("move_focus", "u", wait=0.80)
+        karta("move_focus", "u", wait=0.80)
+        karta("move_focus", "d", wait=0.80)
 
         # ---- CHAPTER 3: Swap & Expand Stack ----
         beat(3, "Swap & Expand Stack", "Win + Shift + L", "Swap active windows across adjacent stacks in place")
-        karta("swap_window", "r", wait=1.2)
-        karta("swap_window", "l", wait=1.0)
+        karta("swap_window", "r", wait=1.05)
+        karta("swap_window", "l", wait=0.85)
 
         beat(3, "Swap & Expand Stack", "Win + F", "Expand the focused stack to fill the monitor, press again to restore")
-        karta("toggle_fullscreen", wait=1.45)
-        karta("toggle_fullscreen", wait=1.05)
+        karta("toggle_fullscreen", wait=1.25)
+        karta("toggle_fullscreen", wait=0.90)
 
         # ---- CHAPTER 4: Cross-Monitor Direct Transfer ----
         beat(4, "Cross-Monitor Transfer", "Ctrl + Win + Alt + L", "Send focused window straight to Portrait — auto-adapts to col")
-        karta("move_focus", "r", wait=0.45)
-        karta("move_window_to_monitor", "r", wait=1.5)
+        karta("move_focus", "r", wait=0.40)
+        karta("move_window_to_monitor", "r", wait=1.25)
 
         beat(4, "Cross-Monitor Transfer", "Ctrl + Win + Alt + H", "Bring the window back to Landscape while keeping focus")
-        karta("move_window_to_monitor", "l", wait=1.2)
+        karta("move_window_to_monitor", "l", wait=1.05)
 
-        # ---- CHAPTER 5: Synchronized 2D Karta Workspaces ----
-        beat(5, "Synchronized 2D Karta Workspaces", "Win + . / N", "Switch ALL monitors together as one 2D karta (with live Karta Map)")
-        karta("switch_workspace", "r", wait=1.55)
-        karta("switch_workspace", "l", wait=1.35)
+        # ---- CHAPTER 5: 2D Karta Workspaces & Live Map ----
+        beat(5, "2D Karta Workspaces & Live Map", "Win + N / M / , / .", "Switch all monitors in 2D — live thumbnail HUD & sliding focus outline")
+        karta("switch_workspace", "r", wait=1.30)
+        karta("switch_workspace", "l", wait=1.05)
+        karta("switch_workspace", "d", wait=1.30)
+        karta("switch_workspace", "u", wait=1.10)
 
-        beat(5, "Synchronized 2D Karta Workspaces", "Win + Alt + .", "Carry focused window into an adjacent karta — all monitors follow")
-        karta("move_window_to_workspace", "r", wait=1.7)
+        beat(5, "2D Karta Workspaces & Live Map", "Win + Alt + .", "Carry focused window into an adjacent karta — all monitors follow")
+        karta("move_window_to_workspace", "r", wait=1.80)
 
-        # ---- CHAPTER 6: Interactive 2D Karta Overview ----
-        beat(6, "Interactive 2D Overview", "Win + I", "Open live Karta Overview without disturbing tiled geometry")
-        karta("toggle_overview", wait=1.6)
+        # ---- CHAPTER 6: Interactive Overview & Smart Minimap ----
+        beat(6, "Interactive Overview & Minimap", "Win + I", "Open active-workspace Overview with compact live-thumbnail minimap")
+        karta("toggle_overview", wait=1.35)
 
-        beat(6, "Interactive 2D Overview", "Win + H / L  ·  Ctrl + Win + H", "Preview kartas & select stacks across monitors")
-        karta("focus_monitor", "l", wait=1.35)
-        karta("move_focus", "l", wait=1.15)
-        karta("move_focus", "r", wait=1.15)
+        beat(6, "Interactive Overview & Minimap", "Win + H / L", "Slide selection across stacks — minimap follows focus across monitors")
+        karta("move_focus", "l", wait=0.95)
+        karta("move_focus", "r", wait=0.95)
+        karta("move_focus", "r", wait=1.40)
+        karta("move_focus", "l", wait=1.05)
 
-        beat(6, "Interactive 2D Overview", "Win + I", "Accept selection to land directly on the target karta & window")
-        karta("toggle_overview", wait=1.8)
+        beat(6, "Interactive Overview & Minimap", "Win + N / , / M", "Switch kartas in Overview — sliding minimap outline & live preview")
+        karta("switch_workspace", "l", wait=1.20)
+        karta("switch_workspace", "d", wait=1.20)
+        karta("switch_workspace", "u", wait=1.05)
+
+        beat(6, "Interactive Overview & Minimap", "Win + I", "Accept selection to land directly on the target karta & window")
+        karta("toggle_overview", wait=1.60)
 
         total_dur = time.monotonic() - t0
         print(f"Recorded choreography duration: {total_dur:.2f}s ({len(beats)} beats)", flush=True)
@@ -914,19 +990,15 @@ def main() -> None:
         str(args.gif),
     ])
 
-    # Extract 6 review keyframes (1 per chapter) so the result can be visually inspected
+    # Extract review keyframes (1 per beat) so every chapter & new feature can be visually inspected
     frames_dir = run / "review_frames"
     frames_dir.mkdir(exist_ok=True)
-    seen_chaps = set()
-    for (t1, t2), (_, chap_idx, chap_title, _, _) in zip(hud_windows, beats):
-        if chap_idx in seen_chaps:
-            continue
-        seen_chaps.add(chap_idx)
-        mid = min(clip_dur - 0.2, t1 + min(1.0, (t2 - t1) * 0.65))
+    for beat_idx, ((t1, t2), (_, chap_idx, chap_title, _, _)) in enumerate(zip(hud_windows, beats)):
+        sample_t = min(clip_dur - 0.2, t1 + min(1.0, (t2 - t1) * 0.55))
         subprocess.check_call([
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-ss", f"{mid:.3f}", "-i", str(args.mp4),
-            "-frames:v", "1", str(frames_dir / f"chap{chap_idx}.png"),
+            "-ss", f"{sample_t:.3f}", "-i", str(args.mp4),
+            "-frames:v", "1", str(frames_dir / f"beat{beat_idx:02d}_chap{chap_idx}.png"),
         ])
 
     mp4_mb = args.mp4.stat().st_size / (1024 * 1024)
