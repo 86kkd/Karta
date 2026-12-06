@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include "core/types.h"
 
@@ -41,6 +42,10 @@ std::string shortAppName(const std::string& appId);
 std::string summarizeApps(const std::vector<std::string>& appIds, size_t maxNames = 2);
 Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore::Box& workarea,
            MapMode mode = MapMode::OverviewCompact);
+KartaCore::Box resolveSelectionStartBox(const Map& map,
+                                        int fromKartaId,
+                                        std::optional<std::pair<int, int>> fromTile,
+                                        const Cell& targetCell);
 std::optional<Cell> hit(const Map& map, double x, double y);
 // Overview is persistent; the desktop HUD holds for 1.3s then fades for 0.2s.
 double opacity(bool overview, double elapsedMs);

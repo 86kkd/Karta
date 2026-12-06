@@ -17,14 +17,16 @@ struct RenderCell {
     std::vector<ThumbnailWindow> windows;
 };
 struct RenderMap {
-    Map                     map;
-    std::vector<RenderCell> cells;
+    Map                           map;
+    std::vector<RenderCell>       cells;
+    std::optional<KartaCore::Box> selectionOutlineBox;
 };
-void notifySwitch(int fromKarta, int toKarta);
+void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile = std::nullopt);
 void reset();
 bool visible(PHLMONITOR monitor, steady_tp now);
+bool animating(PHLMONITOR monitor, steady_tp now);
 double alpha(steady_tp now);
 Map mapForMonitor(PHLMONITOR monitor);
-RenderMap renderMapForMonitor(PHLMONITOR monitor);
+RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now = std::chrono::steady_clock::now());
 void click(double globalX, double globalY);
 } // namespace Overview::Minimap

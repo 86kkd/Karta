@@ -163,9 +163,23 @@ void RenderState::updateSelectionPulse(const SceneMonitor& scene, steady_tp now)
     }
 
     const auto it = selectionPulses_.find(scene.monitorId);
-    if (it == selectionPulses_.end() || !boxesMatch(it->second.box, *scene.selectionBox)) {
+    if (it == selectionPulses_.end() || it->second.kartaId != scene.kartaId) {
         selectionPulses_[scene.monitorId] = SelectionPulse{
-            .box = *scene.selectionBox,
+            .kartaId = scene.kartaId,
+            .transition = {
+                .from = *scene.selectionBox,
+                .to = *scene.selectionBox,
+                .startedAt = now,
+            },
+        };
+        return;
+    }
+
+    if (!boxesMatch(it->second.transition.to, *scene.selectionBox)) {
+        const auto currentBox = evaluateBoxTransition(it->second.transition, now, kSelectionDuration);
+        it->second.transition = {
+            .from = currentBox,
+            .to = *scene.selectionBox,
             .startedAt = now,
         };
     }
@@ -173,7 +187,7 @@ void RenderState::updateSelectionPulse(const SceneMonitor& scene, steady_tp now)
 
 bool RenderState::selectionAnimationActive(int monitorId, steady_tp now) const {
     const auto it = selectionPulses_.find(monitorId);
-    return it != selectionPulses_.end() && now - it->second.startedAt < kSelectionDuration;
+    return it != selectionPulses_.end() && boxTransitionActive(it->second.transition, now, kSelectionDuration);
 }
 
 KartaCore::Box RenderState::animatedSelectionBox(const KartaCore::Box& selectionBox, int monitorId, steady_tp now) const {
@@ -181,10 +195,12 @@ KartaCore::Box RenderState::animatedSelectionBox(const KartaCore::Box& selection
     if (it == selectionPulses_.end())
         return selectionBox;
 
-    const auto elapsed = std::chrono::duration<double>(now - it->second.startedAt).count();
+    const auto elapsed = std::chrono::duration<double>(now - it->second.transition.startedAt).count();
     const auto t = clamp01(elapsed / std::chrono::duration<double>(kSelectionDuration).count());
-    const auto pulse = 1.0 + 0.05 * (1.0 - easeOutCubic(t));
-    return centerScaleBox(selectionBox, pulse);
+    const auto eased = easeOutCubic(t);
+    const auto sliding = lerpBox(it->second.transition.from, selectionBox, eased);
+    const auto pulse = 1.0 + 0.03 * (1.0 - eased);
+    return centerScaleBox(sliding, pulse);
 }
 
 void RenderState::rebuildPreviewAnimations(const Model& model) {

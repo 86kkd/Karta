@@ -195,6 +195,42 @@ std::optional<Cell> hit(const Map& map, double x, double y) {
             return cell;
     return std::nullopt;
 }
+KartaCore::Box resolveSelectionStartBox(const Map& map,
+                                        int fromKartaId,
+                                        std::optional<std::pair<int, int>> fromTile,
+                                        const Cell& targetCell) {
+    if (fromKartaId >= 0) {
+        for (const auto& cell : map.cells) {
+            if (!cell.create && cell.karta.id == fromKartaId)
+                return cell.box;
+        }
+    }
+
+    if (fromTile) {
+        for (const auto& cell : map.cells) {
+            if (cell.karta.x == fromTile->first && cell.karta.y == fromTile->second)
+                return cell.box;
+        }
+
+        const int dx = fromTile->first - targetCell.karta.x;
+        const int dy = fromTile->second - targetCell.karta.y;
+        if (dx != 0 || dy != 0) {
+            const double gap = map.mode == MapMode::DesktopCenter ? 14.0 : 8.0;
+            const double stepX = targetCell.box.w + gap;
+            const double stepY = targetCell.box.h + gap;
+            const double dirX = static_cast<double>(std::clamp(dx, -1, 1));
+            const double dirY = static_cast<double>(std::clamp(dy, -1, 1));
+            return {
+                targetCell.box.x + dirX * stepX,
+                targetCell.box.y + dirY * stepY,
+                targetCell.box.w,
+                targetCell.box.h,
+            };
+        }
+    }
+
+    return targetCell.box;
+}
 double opacity(bool overview, double elapsedMs) {
     if (overview)
         return 1.0;

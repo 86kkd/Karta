@@ -106,6 +106,7 @@ std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model
     const auto* selection = model.selection();
     SceneMonitor scene;
     scene.monitorId = monitor->m_id;
+    scene.kartaId = model.viewportKartaId();
     scene.monitorName = monitor->m_name;
     scene.box = {0.0, 0.0, monitor->m_size.x, monitor->m_size.y};
 

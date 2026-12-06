@@ -71,7 +71,12 @@ void damage_monitor_if_animating(PHLMONITOR monitor, steady_tp now) {
         return;
     }
 
-    if (state.selectionAnimationActive(monitor->m_id, now))
+    if (state.selectionAnimationActive(monitor->m_id, now)) {
+        g_pHyprRenderer->damageMonitor(monitor);
+        return;
+    }
+
+    if (Minimap::animating(monitor, now))
         g_pHyprRenderer->damageMonitor(monitor);
 }
 
@@ -83,6 +88,7 @@ void handle_session_transition(steady_tp now) {
         return;
 
     if (overviewActive) {
+        Minimap::reset();
         state.clearSessionState();
         // Window previews render directly from live surface textures; only
         // background/bottom backdrop layers need an upfront snapshot.

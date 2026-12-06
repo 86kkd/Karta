@@ -36,6 +36,7 @@ struct SceneWorkspace {
 
 struct SceneMonitor {
     int                      monitorId = INVALID_MONITOR_ID;
+    int                      kartaId = INVALID_KARTA_ID;
     std::string              monitorName;
     KartaCore::Box        box;
     std::vector<SceneWorkspace> workspaces;

@@ -90,6 +90,25 @@ void run_overview_scene_tests() {
     expect_true(!Overview::isViewportKarta(0, 2), "off-screen karta is excluded from viewport render and animation");
     expect_true(!Overview::isViewportKarta(0, -1), "unset viewport karta id does not render arbitrary kartas");
 
+    const auto start = Overview::steady_tp{};
+    const Overview::BoxTransition slide{
+        .from = {100.0, 40.0, 200.0, 300.0},
+        .to = {400.0, 40.0, 260.0, 300.0},
+        .startedAt = start,
+    };
+    const auto atStart = Overview::evaluateBoxTransition(slide, start, Overview::kSelectionDuration);
+    const auto mid = Overview::evaluateBoxTransition(slide, start + Overview::kSelectionDuration / 2, Overview::kSelectionDuration);
+    const auto atEnd = Overview::evaluateBoxTransition(slide, start + Overview::kSelectionDuration, Overview::kSelectionDuration);
+    expect_near(atStart.x, 100.0, 1e-9, "selection slide begins at previous box");
+    expect_true(mid.x > 100.0 && mid.x < 400.0 && mid.w > 200.0 && mid.w < 260.0,
+                "selection slide interpolates position and size smoothly mid-flight");
+    expect_near(atEnd.x, 400.0, 1e-9, "selection slide lands on target x");
+    expect_near(atEnd.w, 260.0, 1e-9, "selection slide lands on target width");
+    expect_true(Overview::boxTransitionActive(slide, start + Overview::kSelectionDuration / 2, Overview::kSelectionDuration),
+                "selection slide reports active while in progress");
+    expect_true(!Overview::boxTransitionActive(slide, start + Overview::kSelectionDuration, Overview::kSelectionDuration),
+                "selection slide completes at duration boundary");
+
     test_localize_global_box_keeps_monitor_local_axes();
     test_project_boxes_to_content_preserves_order_and_fits_bounds();
     test_project_global_boxes_to_content_tracks_workspace_card_position();

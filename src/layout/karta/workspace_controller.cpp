@@ -221,6 +221,11 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
         ? preferred_window_for_workspace(targetWorkspaceId)
         : nullptr;
 
+    const auto previousKarta = kartaRepo.find(previousKartaId);
+    const auto previousTile = previousKarta
+        ? std::optional<std::pair<int, int>>{{previousKarta->tileX, previousKarta->tileY}}
+        : std::nullopt;
+
     if (!activateKarta(targetKartaId, targetMonitorId, !targetWindow, pending, context))
         return false;
 
@@ -231,7 +236,7 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
     else
         kartaRepo.markActive(targetKartaId);
 
-    Overview::Minimap::notifySwitch(previousKartaId, kartaRepo.activeKartaId());
+    Overview::Minimap::notifySwitch(previousKartaId, kartaRepo.activeKartaId(), previousTile);
     return finalized;
 }
 
@@ -361,12 +366,17 @@ bool KartaWorkspaceController::moveFocusedWindowToKarta(Direction direction) {
         return false;
     }
 
+    const auto previousKarta = kartaRepo.find(previousKartaId);
+    const auto previousTile = previousKarta
+        ? std::optional<std::pair<int, int>>{{previousKarta->tileX, previousKarta->tileY}}
+        : std::nullopt;
+
     if (!pending.empty())
         kartaRepo.commitSyntheticKartas(pending, targetKartaId);
     else
         kartaRepo.markActive(targetKartaId);
 
-    Overview::Minimap::notifySwitch(previousKartaId, targetKartaId);
+    Overview::Minimap::notifySwitch(previousKartaId, targetKartaId, previousTile);
     return true;
 }
 

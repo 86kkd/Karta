@@ -140,10 +140,6 @@ Box scaled_target_box(const Box& box, double overlayAlpha) {
     return centerScaleBox(box, Style::kTargetScaleBase + Style::kTargetScaleRange * overlayAlpha);
 }
 
-Box animated_window_draw_box(const RenderState& state, int monitorId, const SceneTarget& target, double overlayAlpha) {
-    return scaled_target_box(state.animatedPreviewBox(target.kartaId, monitorId, target.window, target.box), overlayAlpha);
-}
-
 // Snapshot previews try to mimic the live window's rounded-corner style after
 // the preview has been scaled down into overview space.
 PreviewShape preview_shape_for_window(const SceneTarget& target, const Box& box) {
@@ -446,18 +442,20 @@ void drawSceneMonitor(Render::CRenderContext& ctx, const SceneMonitor& scene, st
         for (const auto& target : workspace.targets) {
             if (target.type != TargetType::Window)
                 continue;
-            const auto drawBox = animated_window_draw_box(state, scene.monitorId, target, progress);
+            const auto previewBox = state.animatedPreviewBox(target.kartaId, scene.monitorId, target.window, target.box);
+            const auto drawBox = scaled_target_box(previewBox, progress);
             draw_window_preview(ctx, state, target, drawBox, scene.box, progress);
             if (target.selected)
-                selectionBox = selectionBox ? unionBox(*selectionBox, drawBox) : drawBox;
+                selectionBox = selectionBox ? unionBox(*selectionBox, previewBox) : previewBox;
         }
     }
 
     if (!selectionBox && scene.selectionBox)
-        selectionBox = scaled_target_box(*scene.selectionBox, progress);
+        selectionBox = *scene.selectionBox;
 
     if (selectionBox) {
-        const auto animatedSelectionBox = state.animatedSelectionBox(*selectionBox, scene.monitorId, now);
+        const auto animatedSelectionBox = scaled_target_box(
+            state.animatedSelectionBox(*selectionBox, scene.monitorId, now), progress);
         draw_outline_panel(ctx, centerScaleBox(animatedSelectionBox, Style::kSelectionOutlineScale),
                            scene.box,
                            Style::selectionOutline(static_cast<float>(0.96 * progress)),
@@ -538,8 +536,6 @@ void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderM
             text(ctx, state, "+",
                  {b.x + (b.w - plusSize) * 0.5, b.y + (b.h - plusSize) * 0.5, plusSize, plusSize},
                  bounds, Style::titleText(0.90F * a), desktopCenter ? 20 : 14, 600);
-            if (cell.selected)
-                outline(ctx, b, bounds, Style::selectionOutline(a), cardRound, desktopCenter ? 2.5 : 2.0);
             continue;
         }
 
@@ -605,8 +601,19 @@ void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderM
             const double dot = desktopCenter ? 6.0 : 4.0;
             rect(ctx, {b.x + b.w - dot - 5.0, b.y + 5.0, dot, dot}, bounds, Style::titleText(a), iround(dot * 0.5));
         }
-        if (cell.selected)
-            outline(ctx, b, bounds, Style::selectionOutline(a), cardRound, desktopCenter ? 2.5 : 2.0);
+    }
+
+    std::optional<Box> selectionOutline = renderMap.selectionOutlineBox;
+    if (!selectionOutline) {
+        for (const auto& rc : renderMap.cells) {
+            if (rc.cell.selected) {
+                selectionOutline = rc.cell.box;
+                break;
+            }
+        }
+    }
+    if (selectionOutline) {
+        outline(ctx, *selectionOutline, bounds, Style::selectionOutline(a), cardRound, desktopCenter ? 2.5 : 2.0);
     }
 
     std::string footer;

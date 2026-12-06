@@ -21,8 +21,8 @@
 namespace Overview {
 
 struct SelectionPulse {
-    KartaCore::Box box;
-    steady_tp         startedAt;
+    int           kartaId = INVALID_KARTA_ID;
+    BoxTransition transition;
 };
 
 struct PreviewAnimation {

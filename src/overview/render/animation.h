@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <tuple>
 
+#include "core/types.h"
+
 namespace Overview {
 
 // One window can occur in multiple legacy karta combinations. Its previews
@@ -29,7 +31,8 @@ inline bool isViewportKarta(int workspaceKartaId, int viewportKartaId) {
 using steady_tp = std::chrono::steady_clock::time_point;
 
 inline constexpr auto kOpenDuration = std::chrono::milliseconds(180);
-inline constexpr auto kSelectionDuration = std::chrono::milliseconds(120);
+inline constexpr auto kSelectionDuration = std::chrono::milliseconds(160);
+inline constexpr auto kMapSelectionDuration = std::chrono::milliseconds(200);
 
 inline double clamp01(double value) {
     return std::clamp(value, 0.0, 1.0);
@@ -39,6 +42,34 @@ inline double easeOutCubic(double t) {
     const auto clamped = clamp01(t);
     const auto inverse = 1.0 - clamped;
     return 1.0 - inverse * inverse * inverse;
+}
+
+inline KartaCore::Box lerpBox(const KartaCore::Box& from, const KartaCore::Box& to, double t) {
+    const auto s = clamp01(t);
+    return {
+        from.x + (to.x - from.x) * s,
+        from.y + (to.y - from.y) * s,
+        from.w + (to.w - from.w) * s,
+        from.h + (to.h - from.h) * s,
+    };
+}
+
+struct BoxTransition {
+    KartaCore::Box from;
+    KartaCore::Box to;
+    steady_tp      startedAt{};
+};
+
+inline bool boxTransitionActive(const BoxTransition& transition, steady_tp now, std::chrono::milliseconds duration) {
+    return now >= transition.startedAt && now - transition.startedAt < duration;
+}
+
+inline KartaCore::Box evaluateBoxTransition(const BoxTransition& transition, steady_tp now, std::chrono::milliseconds duration) {
+    if (duration.count() <= 0)
+        return transition.to;
+    const auto elapsed = std::chrono::duration<double>(now - transition.startedAt).count();
+    const auto total = std::chrono::duration<double>(duration).count();
+    return lerpBox(transition.from, transition.to, easeOutCubic(elapsed / total));
 }
 
 } // namespace Overview

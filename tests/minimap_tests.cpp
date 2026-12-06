@@ -43,6 +43,20 @@ void run_minimap_tests() {
     expect_true(desktopFirst.previewBox.y + desktopFirst.previewBox.h < desktopFirst.box.y + desktopFirst.box.h - 10.0,
                 "desktop HUD card reserves a dedicated label strip below the thumbnail");
 
+    const auto desktopSecond = find(desktop, 20);
+    const auto fromExisting = resolveSelectionStartBox(desktop, 10, std::pair<int, int>{0, 0}, desktopSecond);
+    expect_near(fromExisting.x, desktopFirst.box.x, 1e-9, "map selection slide starts from previous karta card");
+    expect_near(fromExisting.y, desktopFirst.box.y, 1e-9, "map selection slide preserves previous card y");
+
+    const auto singleMap = layout({makeKarta(10, 0, 0)}, 10, 10, area, MapMode::DesktopCenter);
+    const auto singleCell = find(singleMap, 10);
+    const auto fromRecycledRight = resolveSelectionStartBox(singleMap, 99, std::pair<int, int>{1, 0}, singleCell);
+    expect_true(fromRecycledRight.x > singleCell.box.x,
+                "leaving a recycled right-side karta still slides selection from right to left");
+    const auto fromOffscreenUp = resolveSelectionStartBox(singleMap, 99, std::pair<int, int>{0, -10}, singleCell);
+    expect_true(fromOffscreenUp.y < singleCell.box.y,
+                "jumping from an off-map upper karta slides selection in from above");
+
     expect_eq(shortAppName("org.mozilla.firefox"), std::string("firefox"), "shortAppName strips reverse-DNS prefix");
     expect_eq(summarizeApps({"kitty", "org.mozilla.firefox", "KITTY", "com.mitchellh.ghostty"}, 2),
               std::string("kitty · firefox +1"),

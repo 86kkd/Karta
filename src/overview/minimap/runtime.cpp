@@ -25,14 +25,31 @@ namespace Overview::Minimap {
 namespace {
 std::optional<steady_tp> switchedAt;
 int hudMonitor = -1;
+int desktopFromKarta = -1;
+std::optional<std::pair<int, int>> desktopFromTile;
 SP<CEventLoopTimer> hudTimer;
+
+struct OverviewSelectionAnim {
+    bool                 hasState = false;
+    int                  kartaId = -1;
+    std::pair<int, int>  tile{0, 0};
+    KartaCore::Box       panel{};
+    BoxTransition        transition{};
+};
+OverviewSelectionAnim overviewSelection;
+
+bool boxes_close(const KartaCore::Box& lhs, const KartaCore::Box& rhs) {
+    return std::abs(lhs.x - rhs.x) <= 0.5 && std::abs(lhs.y - rhs.y) <= 0.5 &&
+           std::abs(lhs.w - rhs.w) <= 0.5 && std::abs(lhs.h - rhs.h) <= 0.5;
+}
+
 int displayMonitor() {
     if (session().active())
         return session().model().origin().monitorId;
     return hudMonitor;
 }
 }
-void notifySwitch(int fromKarta, int toKarta) {
+void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile) {
     if (fromKarta == toKarta || fromKarta < 0 || toKarta < 0)
         return;
     const auto monitor = KartaCore::monitorForKeyboardAction();
@@ -41,10 +58,12 @@ void notifySwitch(int fromKarta, int toKarta) {
     if (const auto old = KartaCore::HyprlandRuntime::monitorById(hudMonitor))
         g_pHyprRenderer->damageMonitor(old);
     hudMonitor = monitor->m_id;
+    desktopFromKarta = fromKarta;
+    desktopFromTile = fromTile;
     switchedAt = std::chrono::steady_clock::now();
     // A quiet Wayland output may stop producing frames. A render.pre callback
-    // cannot wake that output to expire its own HUD; own the deadline in the
-    // compositor event loop, and request frames only for the short fade tail.
+    // cannot wake that output to animate or expire its own HUD; own the
+    // deadline in the compositor event loop and tick during the slide and fade.
     if (!hudTimer) {
         hudTimer = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer> timer, void*) {
             if (!switchedAt) {
@@ -52,13 +71,20 @@ void notifySwitch(int fromKarta, int toKarta) {
                 return;
             }
             const auto elapsed = std::chrono::steady_clock::now() - *switchedAt;
-            const bool expired = elapsed >= std::chrono::milliseconds(1500);
-            if (expired) {
+            const auto slideEnd = kMapSelectionDuration + std::chrono::milliseconds(16);
+            const auto fadeStart = std::chrono::milliseconds(1300);
+            const auto expireAt = std::chrono::milliseconds(1500);
+            if (elapsed >= expireAt) {
                 switchedAt.reset();
+                desktopFromKarta = -1;
+                desktopFromTile.reset();
                 timer->updateTimeout(std::nullopt);
                 spdlog::debug("karta_minimap: expired monitor={}", hudMonitor);
-            } else {
+            } else if (elapsed < slideEnd || elapsed >= fadeStart) {
                 timer->updateTimeout(std::chrono::milliseconds(16));
+            } else {
+                const auto sleepMs = std::chrono::duration_cast<std::chrono::milliseconds>(fadeStart - elapsed);
+                timer->updateTimeout(std::max(std::chrono::milliseconds(16), sleepMs));
             }
             if (const auto output = KartaCore::HyprlandRuntime::monitorById(hudMonitor)) {
                 g_pHyprRenderer->damageMonitor(output);
@@ -67,7 +93,7 @@ void notifySwitch(int fromKarta, int toKarta) {
         }, nullptr);
         g_pEventLoopManager->addTimer(hudTimer);
     }
-    hudTimer->updateTimeout(std::chrono::milliseconds(1300));
+    hudTimer->updateTimeout(std::chrono::milliseconds(16));
     g_pHyprRenderer->damageMonitor(monitor);
     monitor->scheduleFrame();
     spdlog::debug("karta_minimap: switch from={} to={} monitor={}", fromKarta, toKarta, hudMonitor);
@@ -77,6 +103,9 @@ void reset() {
         g_pHyprRenderer->damageMonitor(monitor);
     switchedAt.reset();
     hudMonitor = -1;
+    desktopFromKarta = -1;
+    desktopFromTile.reset();
+    overviewSelection = {};
     if (hudTimer) {
         g_pEventLoopManager->removeTimer(hudTimer);
         hudTimer.reset();
@@ -91,6 +120,17 @@ bool visible(PHLMONITOR monitor, steady_tp now) {
         && (!g_pSessionLockManager || !g_pSessionLockManager->isSessionLocked())
         && karta::plugin_config::kartaMap()
         && monitor && monitor->m_id == displayMonitor() && alpha(now) > 0;
+}
+bool animating(PHLMONITOR monitor, steady_tp now) {
+    if (!visible(monitor, now))
+        return false;
+    if (session().active())
+        return overviewSelection.hasState && boxTransitionActive(overviewSelection.transition, now, kMapSelectionDuration);
+    if (!switchedAt)
+        return false;
+    const auto elapsed = now - *switchedAt;
+    return elapsed < kMapSelectionDuration ||
+           (elapsed >= std::chrono::milliseconds(1300) && elapsed < std::chrono::milliseconds(1500));
 }
 namespace {
 
@@ -216,7 +256,7 @@ std::vector<ThumbnailWindow> project_thumbnails(const std::vector<CollectedWindo
 
 } // namespace
 
-RenderMap renderMapForMonitor(PHLMONITOR monitor) {
+RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
     RenderMap renderMap;
     if (!monitor)
         return renderMap;
@@ -267,8 +307,11 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor) {
     area.y -= monitor->m_position.y;
     renderMap.map = layout(std::move(kartas), repository.activeKartaId(), selected, area, mode);
 
+    const Cell* selectedCell = nullptr;
     renderMap.cells.reserve(renderMap.map.cells.size());
     for (const auto& cell : renderMap.map.cells) {
+        if (cell.selected)
+            selectedCell = &cell;
         RenderCell renderCell{.cell = cell, .windows = {}};
         if (!cell.create && !cell.karta.synthetic) {
             if (const auto it = windowsByKarta.find(cell.karta.id); it != windowsByKarta.end())
@@ -276,11 +319,49 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor) {
         }
         renderMap.cells.push_back(std::move(renderCell));
     }
+
+    if (selectedCell) {
+        if (!inOverview) {
+            if (switchedAt) {
+                const auto startBox = resolveSelectionStartBox(renderMap.map, desktopFromKarta, desktopFromTile, *selectedCell);
+                renderMap.selectionOutlineBox = evaluateBoxTransition({startBox, selectedCell->box, *switchedAt}, now, kMapSelectionDuration);
+            } else {
+                renderMap.selectionOutlineBox = selectedCell->box;
+            }
+        } else {
+            const std::pair<int, int> currentTile{selectedCell->karta.x, selectedCell->karta.y};
+            if (!overviewSelection.hasState) {
+                overviewSelection = {
+                    .hasState = true,
+                    .kartaId = selectedCell->karta.id,
+                    .tile = currentTile,
+                    .panel = renderMap.map.panel,
+                    .transition = {selectedCell->box, selectedCell->box, now - kMapSelectionDuration},
+                };
+            } else if (overviewSelection.kartaId != selectedCell->karta.id || overviewSelection.tile != currentTile) {
+                const auto startBox = boxes_close(overviewSelection.panel, renderMap.map.panel)
+                    ? evaluateBoxTransition(overviewSelection.transition, now, kMapSelectionDuration)
+                    : resolveSelectionStartBox(renderMap.map, overviewSelection.kartaId, overviewSelection.tile, *selectedCell);
+                overviewSelection = {
+                    .hasState = true,
+                    .kartaId = selectedCell->karta.id,
+                    .tile = currentTile,
+                    .panel = renderMap.map.panel,
+                    .transition = {startBox, selectedCell->box, now},
+                };
+            } else if (!boxes_close(overviewSelection.transition.to, selectedCell->box)) {
+                overviewSelection.panel = renderMap.map.panel;
+                overviewSelection.transition.to = selectedCell->box;
+            }
+            renderMap.selectionOutlineBox = evaluateBoxTransition(overviewSelection.transition, now, kMapSelectionDuration);
+        }
+    }
+
     return renderMap;
 }
 
 Map mapForMonitor(PHLMONITOR monitor) {
-    return renderMapForMonitor(monitor).map;
+    return renderMapForMonitor(monitor, std::chrono::steady_clock::now()).map;
 }
 void click(double globalX, double globalY) {
     const auto monitor = KartaCore::HyprlandRuntime::monitorById(displayMonitor());
