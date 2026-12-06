@@ -26,6 +26,7 @@ struct DispatcherRuntime : DispatcherRegistryRuntime {
     virtual MONITORID windowMonitorID(PHLWINDOW window) const = 0;
     virtual WORKSPACEID windowWorkspaceID(PHLWINDOW window) const = 0;
     virtual void warpCursorToWindow(PHLWINDOW window) const = 0;
+    virtual void warpCursorToMonitor(PHLMONITOR monitor) const = 0;
 };
 
 // Replace the dispatcher runtime for in-process tests.
@@ -37,7 +38,8 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
                              PHLWORKSPACE workspace,
                              WORKSPACEID fallback_workspace_id,
                              bool require_monitor_focus = true,
-                             const char* context = nullptr);
+                             const char* context = nullptr,
+                             bool warp_cursor = false);
 void focus_window_monitor(const DispatcherRuntime& runtime, PHLWINDOW window);
 bool switch_to_window(const DispatcherRuntime& runtime, PHLWINDOW window, bool warp_cursor = false);
 

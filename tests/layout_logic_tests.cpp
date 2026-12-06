@@ -41,6 +41,7 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         std::string name;
         WORKSPACEID activeWorkspaceId = INVALID_WORKSPACE_ID;
         WORKSPACEID activeSpecialWorkspaceId = INVALID_WORKSPACE_ID;
+        mutable bool warpCursorCalled = false;
     };
 
     struct WorkspaceState {
@@ -213,6 +214,11 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         state.warpCursorCalled = true;
     }
 
+    void warpCursorToMonitor(PHLMONITOR monitor) const override {
+        auto &state = monitors[monitor.get()];
+        state.warpCursorCalled = true;
+    }
+
     PHLMONITOR addMonitor(int id, std::string name, WORKSPACEID activeWorkspaceId = INVALID_WORKSPACE_ID) {
         auto monitor = make_opaque_handle<Monitor::CMonitor>();
         monitors.emplace(monitor.get(), MonitorState{std::move(name), activeWorkspaceId, INVALID_WORKSPACE_ID});
@@ -344,6 +350,27 @@ void test_focus_monitor_workspace_logic() {
               "successful direct switch only focuses the destination monitor");
     expect_eq(runtime.invocations.front().first, std::string("focusmonitor"),
               "successful direct switch does not replay workspace dispatch");
+    expect_true(!runtime.monitors[targetMonitor.get()].warpCursorCalled,
+                "focus_monitor_workspace does not warp cursor when warp_cursor is false");
+
+    runtime.focusedMonitor = primaryMonitor;
+    expect_true(focus_monitor_workspace(runtime, targetMonitor, targetWorkspace, INVALID_WORKSPACE_ID, true, "layout_test", true),
+                "focus_monitor_workspace focuses target monitor when warp_cursor is requested");
+    expect_true(runtime.monitors[targetMonitor.get()].warpCursorCalled,
+                "focus_monitor_workspace warps cursor to target monitor after successful focus");
+
+    FakeDispatcherRuntime fallbackWarpRuntime;
+    fallbackWarpRuntime.knownDispatchers = {"focusmonitor", "workspace"};
+    fallbackWarpRuntime.directWorkspaceActivationSucceeds = false;
+    const auto fallbackSource = fallbackWarpRuntime.addMonitor(1, "HDMI-A-1", 1);
+    const auto fallbackTarget = fallbackWarpRuntime.addMonitor(2, "DP-1", 3);
+    const auto fallbackWorkspace = fallbackWarpRuntime.addWorkspace(6, "6");
+    fallbackWarpRuntime.focusedMonitor = fallbackSource;
+
+    expect_true(focus_monitor_workspace(fallbackWarpRuntime, fallbackTarget, fallbackWorkspace, INVALID_WORKSPACE_ID, true, "layout_test", true),
+                "focus_monitor_workspace succeeds via fallback dispatch path");
+    expect_true(fallbackWarpRuntime.monitors[fallbackTarget.get()].warpCursorCalled,
+                "focus_monitor_workspace warps cursor on fallback dispatch path when requested");
 
     FakeDispatcherRuntime missingFocusRuntime;
     missingFocusRuntime.knownDispatchers = {"focusmonitor", "workspace"};
@@ -354,8 +381,10 @@ void test_focus_monitor_workspace_logic() {
     const auto otherWorkspace = missingFocusRuntime.addWorkspace(7, "7");
     missingFocusRuntime.focusedMonitor = sourceMonitor;
 
-    expect_true(!focus_monitor_workspace(missingFocusRuntime, otherMonitor, otherWorkspace, INVALID_WORKSPACE_ID, true, "layout_test"),
+    expect_true(!focus_monitor_workspace(missingFocusRuntime, otherMonitor, otherWorkspace, INVALID_WORKSPACE_ID, true, "layout_test", true),
                 "focus_monitor_workspace fails when monitor focus never lands on the target");
+    expect_true(!missingFocusRuntime.monitors[otherMonitor.get()].warpCursorCalled,
+                "focus_monitor_workspace does not warp cursor when monitor focus fails");
 
     FakeDispatcherRuntime workspaceOnlyRuntime;
     workspaceOnlyRuntime.knownDispatchers = {"focusmonitor", "workspace"};
@@ -365,7 +394,7 @@ void test_focus_monitor_workspace_logic() {
     workspaceOnlyRuntime.focusedMonitor = sourceMonitorForWindow;
 
     expect_true(focus_monitor_workspace(workspaceOnlyRuntime, targetMonitorForWindow, targetWorkspaceForWindow,
-                                        INVALID_WORKSPACE_ID, false, "layout_test"),
+                                        INVALID_WORKSPACE_ID, false, "layout_test", true),
                 "window handoff only requires the destination workspace to become active");
     expect_eq(workspaceOnlyRuntime.getFocusedMonitor(), sourceMonitorForWindow,
               "relaxed window handoff does not require focused monitor movement");
@@ -373,6 +402,8 @@ void test_focus_monitor_workspace_logic() {
                 "relaxed window handoff still activates the destination workspace");
     expect_true(workspaceOnlyRuntime.invocations.empty(),
                 "background workspace activation never refocuses the outgoing workspace");
+    expect_true(!workspaceOnlyRuntime.monitors[targetMonitorForWindow.get()].warpCursorCalled,
+                "background workspace activation never warps cursor even if warp_cursor is set");
 
     FakeDispatcherRuntime missingWorkspaceRuntime;
     missingWorkspaceRuntime.knownDispatchers = {"focusmonitor", "workspace"};

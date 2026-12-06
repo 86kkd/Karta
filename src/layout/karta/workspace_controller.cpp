@@ -180,7 +180,8 @@ bool KartaWorkspaceController::activateKarta(int kartaId,
                                                          fallbackWorkspace,
                                                          fallbackMember.workspaceId,
                                                          true,
-                                                         context);
+                                                         context,
+                                                         true);
 }
 
 bool KartaWorkspaceController::finalizeKartaTarget(WORKSPACEID workspaceId, const PHLWINDOW& window, bool warpCursor) const {

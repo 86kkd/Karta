@@ -44,7 +44,8 @@ void                            dispatch_directional_builtin(const char* dispatc
 void                            dispatch_builtin_movefocus(Direction direction);
 // Focus a monitor, and optionally re-activate its visible normal workspace.
 bool                            focus_monitor_workspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallback_workspace_id,
-                                                        bool require_monitor_focus = true, const char* context = nullptr);
+                                                        bool require_monitor_focus = true, const char* context = nullptr,
+                                                        bool warp_cursor = false);
 // Focus the monitor hosting a target window before focusing the window itself.
 void                            focus_window_monitor(PHLWINDOW window);
 // Focus a target window and optionally warp the cursor to it.

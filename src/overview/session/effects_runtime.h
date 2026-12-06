@@ -32,7 +32,7 @@ struct Runtime {
     virtual void                    syncKartaTargetWindow(PHLWORKSPACE workspace, PHLWINDOW window, MONITORID monitorId) const = 0;
     virtual void                    prepareWorkspaceSnapshot(PHLWORKSPACE workspace) const = 0;
     virtual bool                    focusMonitorWorkspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId,
-                                                          bool requireMonitorFocus, const char* context) const = 0;
+                                                          bool requireMonitorFocus, const char* context, bool warpCursor = false) const = 0;
     virtual bool                    switchToWindow(PHLWINDOW window, bool warpCursor) const = 0;
 };
 

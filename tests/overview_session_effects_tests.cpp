@@ -54,6 +54,7 @@ struct FakeSessionEffectsRuntime final : Overview::SessionEffects::Runtime {
     mutable WORKSPACEID lastFocusedWorkspaceId = INVALID_WORKSPACE_ID;
     mutable WORKSPACEID lastFallbackWorkspaceId = INVALID_WORKSPACE_ID;
     mutable bool lastRequireMonitorFocus = true;
+    mutable bool lastFocusWarpCursor = false;
     mutable const char* lastFocusContext = nullptr;
     mutable const void* lastSyncedWindow = nullptr;
     mutable MONITORID lastSyncedMonitorId = INVALID_MONITOR_ID;
@@ -135,12 +136,13 @@ struct FakeSessionEffectsRuntime final : Overview::SessionEffects::Runtime {
     }
 
     bool focusMonitorWorkspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId,
-                               bool requireMonitorFocus, const char* context) const override {
+                               bool requireMonitorFocus, const char* context, bool warpCursor) const override {
         callLog.emplace_back("focus_monitor_workspace");
         lastFocusedMonitorId = monitorId(monitor);
         lastFocusedWorkspaceId = workspaceId(workspace);
         lastFallbackWorkspaceId = fallbackWorkspaceId;
         lastRequireMonitorFocus = requireMonitorFocus;
+        lastFocusWarpCursor = warpCursor;
         lastFocusContext = context;
         return focusMonitorWorkspaceResult;
     }
@@ -277,6 +279,8 @@ void test_accept_empty_workspace_target_only_focuses_workspace() {
               "empty workspace accept forwards the synthetic workspace id as fallback");
     expect_true(runtime.lastRequireMonitorFocus,
                 "empty workspace accept still requires the target monitor to become active");
+    expect_true(runtime.lastFocusWarpCursor,
+                "empty workspace accept warps the cursor to the target monitor");
     expect_call_sequence(runtime.callLog,
                          {"focus_monitor_workspace"},
                          "empty workspace accept does not sync or switch windows");
@@ -335,6 +339,8 @@ void test_restore_origin_falls_back_to_workspace_when_window_is_unmapped() {
               "restoreOrigin fallback focuses the original workspace");
     expect_true(runtime.lastRequireMonitorFocus,
                 "workspace-only restore still requires the target monitor to become active");
+    expect_true(!runtime.lastFocusWarpCursor,
+                "workspace-only restore does not warp the cursor when restoring origin");
     expect_call_sequence(runtime.callLog,
                          {"focus_monitor_workspace"},
                          "restoreOrigin does not sync or switch a vanished window");

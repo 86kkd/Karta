@@ -108,8 +108,9 @@ class HyprlandSessionEffectsRuntime final : public Runtime {
     }
 
     bool focusMonitorWorkspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId,
-                               bool requireMonitorFocus, const char* context) const override {
-        return KartaLayoutInternal::focus_monitor_workspace(monitor, workspace, fallbackWorkspaceId, requireMonitorFocus, context);
+                               bool requireMonitorFocus, const char* context, bool warpCursor) const override {
+        return KartaLayoutInternal::focus_monitor_workspace(monitor, workspace, fallbackWorkspaceId,
+                                                            requireMonitorFocus, context, warpCursor);
     }
 
     bool switchToWindow(PHLWINDOW window, bool warpCursor) const override {

@@ -30,7 +30,8 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
                              PHLWORKSPACE workspace,
                              WORKSPACEID fallback_workspace_id,
                              bool require_monitor_focus,
-                             const char* context) {
+                             const char* context,
+                             bool warp_cursor) {
     const auto *ctx = context ? context : "focus_monitor_workspace";
     if (!monitor)
         return false;
@@ -70,8 +71,11 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
             return runtime.isWorkspaceActiveOnMonitor(monitor, workspace, fallback_workspace_id);
         if (!is_focused_monitor(runtime, monitor))
             (void)invoke_dispatcher(runtime, "focusmonitor", targetMonitorName, ctx);
-        return is_focused_monitor(runtime, monitor) &&
+        const auto focused = is_focused_monitor(runtime, monitor) &&
             runtime.isWorkspaceActiveOnMonitor(monitor, workspace, fallback_workspace_id);
+        if (focused && warp_cursor)
+            runtime.warpCursorToMonitor(monitor);
+        return focused;
     }
 
     if (!is_focused_monitor(runtime, monitor))
@@ -102,8 +106,11 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
 
     const auto monitorFocused = focusedMonitor == monitor;
     const auto workspaceActive = runtime.isWorkspaceActiveOnMonitor(monitor, workspace, fallback_workspace_id);
-    if (workspaceActive && (!require_monitor_focus || monitorFocused))
+    if (workspaceActive && (!require_monitor_focus || monitorFocused)) {
+        if (require_monitor_focus && warp_cursor)
+            runtime.warpCursorToMonitor(monitor);
         return true;
+    }
 
     if (workspace && !specialWorkspace && !selector.empty()) {
         spdlog::warn("{}: monitor {} still not focused after attempts workspace={} target={}",
@@ -124,8 +131,11 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
     }
 
     const auto finalFocusedMonitor = runtime.getFocusedMonitor();
-    return runtime.isWorkspaceActiveOnMonitor(monitor, workspace, fallback_workspace_id)
+    const auto focused = runtime.isWorkspaceActiveOnMonitor(monitor, workspace, fallback_workspace_id)
         && (!require_monitor_focus || finalFocusedMonitor == monitor);
+    if (focused && require_monitor_focus && warp_cursor)
+        runtime.warpCursorToMonitor(monitor);
+    return focused;
 }
 
 void focus_window_monitor(const DispatcherRuntime& runtime, PHLWINDOW window) {

@@ -31,12 +31,12 @@ MONITORID resolved_monitor_id(const Runtime& runtime, PHLWORKSPACE workspace, PH
 }
 
 bool focus_workspace_target(const Runtime& runtime, PHLWORKSPACE workspace, WORKSPACEID workspaceId, MONITORID monitorId,
-                            bool requireMonitorFocus, const char* context) {
+                            bool requireMonitorFocus, const char* context, bool warpCursor = false) {
     const auto monitor = runtime.getMonitorFromID(monitorId);
     if (!monitor)
         return false;
 
-    return runtime.focusMonitorWorkspace(monitor, workspace, workspaceId, requireMonitorFocus, context);
+    return runtime.focusMonitorWorkspace(monitor, workspace, workspaceId, requireMonitorFocus, context, warpCursor);
 }
 
 bool focus_window_target(const Runtime& runtime, PHLWORKSPACE workspace, PHLWINDOW window, MONITORID monitorId, bool warpCursor, const char* context) {
@@ -101,7 +101,7 @@ bool acceptTarget(const Runtime& runtime, const Target& selection) {
     const auto monitorId = resolved_monitor_id(runtime, workspace, selection.window, selection.monitorId);
 
     if (selection.type == TargetType::EmptyWorkspace) {
-        const auto focused = focus_workspace_target(runtime, workspace, selection.workspaceId, monitorId, true, "overview_accept_empty");
+        const auto focused = focus_workspace_target(runtime, workspace, selection.workspaceId, monitorId, true, "overview_accept_empty", true);
         if (!focused) {
             spdlog::warn("overview_accept_empty: failed workspace={} monitor={} synthetic={}",
                          selection.workspaceId,

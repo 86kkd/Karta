@@ -289,7 +289,8 @@ void KartaLayout::handoffFocusAcrossMonitor(int workspace, Direction direction, 
                                                       targetWorkspace,
                                                       workspaceId,
                                                       true,
-                                                      "move_focus_cross_monitor_empty_target");
+                                                      "move_focus_cross_monitor_empty_target",
+                                                      true);
         return;
     }
 

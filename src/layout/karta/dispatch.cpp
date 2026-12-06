@@ -155,6 +155,10 @@ public:
     void warpCursorToWindow(PHLWINDOW window) const override {
         KartaCore::FocusPointerSync::request(window, KartaCore::FocusPointerSync::Policy::Navigation);
     }
+
+    void warpCursorToMonitor(PHLMONITOR monitor) const override {
+        KartaCore::FocusPointerSync::requestMonitor(monitor, KartaCore::FocusPointerSync::Policy::Navigation);
+    }
 };
 
 KartaLayoutInternal::DispatcherRuntime *g_dispatcherRuntimeOverride = nullptr;
@@ -204,8 +208,11 @@ void dispatch_builtin_movefocus(Direction direction) {
 
 // Focus a monitor even when no concrete target window exists yet.
 bool focus_monitor_workspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallback_workspace_id,
-                             bool require_monitor_focus, const char* context) {
-    return focus_monitor_workspace(dispatcher_runtime(), monitor, workspace, fallback_workspace_id, require_monitor_focus, context);
+                             bool require_monitor_focus, const char* context, bool warp_cursor) {
+    if (require_monitor_focus)
+        KartaCore::FocusPointerSync::request(nullptr, KartaCore::FocusPointerSync::Policy::Preserve);
+    return focus_monitor_workspace(dispatcher_runtime(), monitor, workspace, fallback_workspace_id,
+                                   require_monitor_focus, context, warp_cursor);
 }
 
 // Focus the monitor hosting a target window before focusing the window itself.

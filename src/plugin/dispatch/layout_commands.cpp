@@ -91,7 +91,8 @@ void dispatch_focusmonitor(std::string arg) {
                                                        targetWorkspace,
                                                        targetWorkspaceId,
                                                        true,
-                                                       "dispatch_focusmonitor")) {
+                                                       "dispatch_focusmonitor",
+                                                       true)) {
         spdlog::warn("dispatch_focusmonitor: failed direction={} target_monitor={} workspace={}",
                      KartaCore::direction_name(*direction),
                      targetMonitor->m_id,
