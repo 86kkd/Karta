@@ -93,4 +93,7 @@ void run_minimap_tests() {
     expect_near(opacity(false, 1400), .5, 1e-9, "HUD fades before deadline");
     expect_near(opacity(false, 1500), 0, 1e-9, "HUD expires");
     expect_near(opacity(true, 9000), 1, 1e-9, "overview map stays visible");
+    expect_eq(resolveDisplayMonitorId(true, 2, 0, 1), 2, "overview minimap follows focused target monitor");
+    expect_eq(resolveDisplayMonitorId(true, -1, 0, 1), 0, "overview minimap falls back to origin monitor when selection lacks one");
+    expect_eq(resolveDisplayMonitorId(false, 2, 0, 1), 1, "desktop HUD uses action monitor outside overview");
 }

@@ -31,6 +31,7 @@ SP<CEventLoopTimer> hudTimer;
 
 struct OverviewSelectionAnim {
     bool                 hasState = false;
+    int                  monitorId = -1;
     int                  kartaId = -1;
     std::pair<int, int>  tile{0, 0};
     KartaCore::Box       panel{};
@@ -42,12 +43,13 @@ bool boxes_close(const KartaCore::Box& lhs, const KartaCore::Box& rhs) {
     return std::abs(lhs.x - rhs.x) <= 0.5 && std::abs(lhs.y - rhs.y) <= 0.5 &&
            std::abs(lhs.w - rhs.w) <= 0.5 && std::abs(lhs.h - rhs.h) <= 0.5;
 }
-
-int displayMonitor() {
-    if (session().active())
-        return session().model().origin().monitorId;
-    return hudMonitor;
 }
+int displayMonitorId() {
+    const auto active = session().active();
+    const auto* selection = active ? session().model().selection() : nullptr;
+    const int selectedMonitorId = selection ? selection->monitorId : INVALID_MONITOR_ID;
+    const int originMonitorId = active ? session().model().origin().monitorId : INVALID_MONITOR_ID;
+    return resolveDisplayMonitorId(active, selectedMonitorId, originMonitorId, hudMonitor);
 }
 void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile) {
     if (fromKarta == toKarta || fromKarta < 0 || toKarta < 0)
@@ -119,7 +121,7 @@ bool visible(PHLMONITOR monitor, steady_tp now) {
     return *layoutName == "karta"
         && (!g_pSessionLockManager || !g_pSessionLockManager->isSessionLocked())
         && karta::plugin_config::kartaMap()
-        && monitor && monitor->m_id == displayMonitor() && alpha(now) > 0;
+        && monitor && monitor->m_id == displayMonitorId() && alpha(now) > 0;
 }
 bool animating(PHLMONITOR monitor, steady_tp now) {
     if (!visible(monitor, now))
@@ -330,9 +332,10 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
             }
         } else {
             const std::pair<int, int> currentTile{selectedCell->karta.x, selectedCell->karta.y};
-            if (!overviewSelection.hasState) {
+            if (!overviewSelection.hasState || overviewSelection.monitorId != static_cast<int>(monitor->m_id)) {
                 overviewSelection = {
                     .hasState = true,
+                    .monitorId = static_cast<int>(monitor->m_id),
                     .kartaId = selectedCell->karta.id,
                     .tile = currentTile,
                     .panel = renderMap.map.panel,
@@ -344,6 +347,7 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
                     : resolveSelectionStartBox(renderMap.map, overviewSelection.kartaId, overviewSelection.tile, *selectedCell);
                 overviewSelection = {
                     .hasState = true,
+                    .monitorId = static_cast<int>(monitor->m_id),
                     .kartaId = selectedCell->karta.id,
                     .tile = currentTile,
                     .panel = renderMap.map.panel,
@@ -364,7 +368,7 @@ Map mapForMonitor(PHLMONITOR monitor) {
     return renderMapForMonitor(monitor, std::chrono::steady_clock::now()).map;
 }
 void click(double globalX, double globalY) {
-    const auto monitor = KartaCore::HyprlandRuntime::monitorById(displayMonitor());
+    const auto monitor = KartaCore::HyprlandRuntime::monitorById(displayMonitorId());
     if (!session().active() || !visible(monitor, std::chrono::steady_clock::now()))
         return;
     const auto cell = hit(mapForMonitor(monitor), globalX - monitor->m_position.x, globalY - monitor->m_position.y);

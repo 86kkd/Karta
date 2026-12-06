@@ -23,6 +23,7 @@ struct RenderMap {
 };
 void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile = std::nullopt);
 void reset();
+int displayMonitorId();
 bool visible(PHLMONITOR monitor, steady_tp now);
 bool animating(PHLMONITOR monitor, steady_tp now);
 double alpha(steady_tp now);

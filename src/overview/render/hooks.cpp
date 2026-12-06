@@ -179,7 +179,7 @@ bool initializeRendererHooksImpl(HANDLE handle) {
             }
             if (!session().active() || event.state != WL_POINTER_BUTTON_STATE_PRESSED)
                 return;
-            const auto monitor = KartaCore::HyprlandRuntime::monitorById(session().model().origin().monitorId);
+            const auto monitor = KartaCore::HyprlandRuntime::monitorById(Minimap::displayMonitorId());
             if (!Minimap::visible(monitor, std::chrono::steady_clock::now()))
                 return;
             const auto pointer = Pointer::mgr()->position();

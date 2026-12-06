@@ -49,4 +49,9 @@ KartaCore::Box resolveSelectionStartBox(const Map& map,
 std::optional<Cell> hit(const Map& map, double x, double y);
 // Overview is persistent; the desktop HUD holds for 1.3s then fades for 0.2s.
 double opacity(bool overview, double elapsedMs);
+inline int resolveDisplayMonitorId(bool overviewActive, int selectedMonitorId, int originMonitorId, int hudMonitorId) {
+    if (!overviewActive)
+        return hudMonitorId;
+    return selectedMonitorId >= 0 ? selectedMonitorId : originMonitorId;
+}
 } // namespace Overview::Minimap
