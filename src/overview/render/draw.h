@@ -5,7 +5,7 @@
 #pragma once
 
 #include "overview/model/model.h"
-#include "overview/minimap/logic.h"
+#include "overview/minimap/runtime.h"
 #include "overview/render/state.h"
 #include "overview/scene/scene.h"
 
@@ -15,7 +15,7 @@ class CRenderContext;
 
 namespace Overview {
 
-void drawKartaMap(Render::CRenderContext& ctx, const Minimap::Map& map, double alpha, double scale, RenderState& state);
+void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderMap, double alpha, double scale, RenderState& state);
 void snapshotBackdropLayers(const Model& model, RenderState& state);
 void enqueueMonitorBackdrop(Render::CRenderContext& ctx, PHLMONITOR monitor, const RenderState& state);
 void drawSceneMonitor(Render::CRenderContext& ctx, const SceneMonitor& scene, steady_tp now, RenderState& state);

@@ -61,7 +61,7 @@ std::optional<CBox> KartaMapPassElement::boundingBox(Render::CRenderContext&) {
 std::vector<UP<IPassElement>> KartaMapPassElement::draw(Render::CRenderContext& ctx) {
     const auto now = std::chrono::steady_clock::now();
     if (Minimap::visible(monitor_, now))
-        drawKartaMap(ctx, Minimap::mapForMonitor(monitor_), Minimap::alpha(now), monitor_->m_scale, renderState());
+        drawKartaMap(ctx, Minimap::renderMapForMonitor(monitor_), Minimap::alpha(now), monitor_->m_scale, renderState());
     return {};
 }
 

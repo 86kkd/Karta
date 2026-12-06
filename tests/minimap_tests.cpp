@@ -5,32 +5,73 @@
 
 void run_minimap_tests() {
     using namespace Overview::Minimap;
+    const auto makeKarta = [](int id, int x, int y, bool temporary = false, bool synthetic = false) {
+        Karta k;
+        k.id = id;
+        k.x = x;
+        k.y = y;
+        k.temporary = temporary;
+        k.synthetic = synthetic;
+        return k;
+    };
     const KartaCore::Box area{10, 20, 1000, 700};
-    const auto map = layout({{20, 2, 0}, {10, 0, 0}, {30, 2, -1, true}}, 10, 20, area);
-    auto find = [&](int id) { return *std::find_if(map.cells.begin(), map.cells.end(), [&](const auto& c) { return c.karta.id == id; }); };
-    const auto first = find(10), second = find(20), third = find(30);
+    const auto map = layout({makeKarta(20, 2, 0), makeKarta(10, 0, 0), makeKarta(30, 2, -1, true)}, 10, 20, area, MapMode::OverviewCompact);
+    auto find = [&](const Map& m, int id) {
+        return *std::find_if(m.cells.begin(), m.cells.end(), [&](const auto& c) { return c.karta.id == id; });
+    };
+    const auto first = find(map, 10), second = find(map, 20), third = find(map, 30);
     expect_eq(first.number, 1, "map numbers follow karta creation order, not input order or native workspace");
     expect_true(first.current && !first.selected && second.selected && !second.current, "current and preview remain distinct");
-    expect_near(second.box.x - first.box.x, 88, 1e-9, "sparse map preserves empty coordinate between kartas");
+    expect_true(second.box.x - first.box.x > first.box.w * 2.0, "sparse map preserves empty coordinate between kartas");
     expect_true(third.box.y < second.box.y && third.karta.temporary, "negative coordinates and temporary status survive projection");
-    expect_true(map.panel.x >= area.x && map.panel.y >= area.y && map.panel.x + map.panel.w <= area.x + area.w && map.panel.y + map.panel.h <= area.y + area.h, "map fits offset workarea");
+    expect_true(map.panel.x >= area.x && map.panel.y >= area.y && map.panel.x + map.panel.w <= area.x + area.w && map.panel.y + map.panel.h <= area.y + area.h, "overview map fits offset workarea");
+    expect_near(map.panel.x + map.panel.w * 0.5, area.x + area.w * 0.5, 1e-9, "overview compact map is horizontally centered");
+    expect_near(map.panel.y + map.panel.h, area.y + area.h - 16.0, 1e-9, "overview compact map anchors near bottom edge");
+    expect_true(first.previewBox.x > first.box.x && first.previewBox.y > first.box.y &&
+                first.previewBox.x + first.previewBox.w < first.box.x + first.box.w &&
+                first.previewBox.y + first.previewBox.h < first.box.y + first.box.h,
+                "overview compact cell reserves an inner preview box for thumbnails");
     expect_eq(hit(map, second.box.x + 2, second.box.y + 2)->karta.id, 20, "map click uses the rendered cell");
     expect_true(!hit(map, -1, -1), "outside click has no destination");
-    const auto temporary = layout({{1, 0, 0, true}}, 1, 1, area);
+
+    const auto desktop = layout({makeKarta(20, 2, 0), makeKarta(10, 0, 0), makeKarta(30, 2, -1, true)}, 10, 20, area, MapMode::DesktopCenter);
+    const auto desktopFirst = find(desktop, 10);
+    expect_near(desktop.panel.x + desktop.panel.w * 0.5, area.x + area.w * 0.5, 1e-9, "desktop HUD centers horizontally");
+    expect_near(desktop.panel.y + desktop.panel.h * 0.5, area.y + area.h * 0.5, 1e-9, "desktop HUD centers vertically");
+    expect_true(desktopFirst.box.w > first.box.w && desktopFirst.box.h > first.box.h,
+                "desktop HUD renders larger thumbnail cards than overview compact minimap");
+    expect_true(desktopFirst.previewBox.y + desktopFirst.previewBox.h < desktopFirst.box.y + desktopFirst.box.h - 10.0,
+                "desktop HUD card reserves a dedicated label strip below the thumbnail");
+
+    expect_eq(shortAppName("org.mozilla.firefox"), std::string("firefox"), "shortAppName strips reverse-DNS prefix");
+    expect_eq(summarizeApps({"kitty", "org.mozilla.firefox", "KITTY", "com.mitchellh.ghostty"}, 2),
+              std::string("kitty · firefox +1"),
+              "summarizeApps deduplicates apps and appends overflow count");
+
+    const auto temporary = layout({makeKarta(1, 0, 0, true)}, 1, 1, area);
     expect_eq(temporary.cells.size(), size_t(1), "temporary karta cannot advertise further creation");
-    const auto synthetic = layout({{1, 0, 0}, {2, 1, 0, false, true}}, 1, 2, area);
+    const auto synthetic = layout({makeKarta(1, 0, 0), makeKarta(2, 1, 0, false, true)}, 1, 2, area);
     expect_eq(synthetic.cells.size(), size_t(2), "uncommitted preview cannot advertise further creation");
-    const auto gap = layout({{1, 0, 0}, {2, 3, 0}}, 1, 1, area);
+    const auto gap = layout({makeKarta(1, 0, 0), makeKarta(2, 3, 0)}, 1, 1, area);
     expect_true(std::none_of(gap.cells.begin(), gap.cells.end(), [](const auto& cell) { return cell.create && cell.karta.x == 1; }),
                 "a gap toward an existing destination is not a new-page action");
-    const auto distant = layout({{1, 0, 0}, {2, 100, -100}}, 1, 1, area);
+    const auto distant = layout({makeKarta(1, 0, 0), makeKarta(2, 100, -100)}, 1, 1, area);
     expect_true(distant.right && distant.up && !distant.left && !distant.down, "off-map kartas indicate their real directions");
-    const auto extreme = layout({{1, INT_MIN, INT_MIN}, {2, INT_MAX, INT_MAX}}, 1, 1, area);
+    const auto extreme = layout({makeKarta(1, INT_MIN, INT_MIN), makeKarta(2, INT_MAX, INT_MAX)}, 1, 1, area);
     expect_true(extreme.right && extreme.down, "extreme sparse coordinates do not overflow");
-    for (const auto& bounds : std::vector<KartaCore::Box>{{0, 0, 180, 180}, {0, 0, 600, 1000}}) {
-        const auto small = layout({{1, 0, 0}, {2, 2, 2}}, 1, 1, bounds);
-        for (const auto& cell : small.cells)
-            expect_true(cell.box.x >= 0 && cell.box.y >= 0 && cell.box.x + cell.box.w <= bounds.w && cell.box.y + cell.box.h <= bounds.h, "cells fit small and portrait outputs");
+    for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewCompact}) {
+        for (const auto& bounds : std::vector<KartaCore::Box>{{0, 0, 180, 180}, {0, 0, 600, 1000}}) {
+            const auto small = layout({makeKarta(1, 0, 0), makeKarta(2, 2, 2)}, 1, 1, bounds, mode);
+            expect_true(small.panel.x >= 0 && small.panel.y >= 0 &&
+                        small.panel.x + small.panel.w <= bounds.w + 1e-9 &&
+                        small.panel.y + small.panel.h <= bounds.h + 1e-9,
+                        "panel fits small and portrait outputs in both modes");
+            for (const auto& cell : small.cells)
+                expect_true(cell.box.x >= 0 && cell.box.y >= 0 &&
+                            cell.box.x + cell.box.w <= bounds.w + 1e-9 &&
+                            cell.box.y + cell.box.h <= bounds.h + 1e-9,
+                            "cells fit small and portrait outputs in both modes");
+        }
     }
     expect_true(layout({}, 1, 1, area).cells.empty(), "empty repository produces no map");
     expect_near(opacity(false, -1), 0, 1e-9, "HUD hidden before a switch");

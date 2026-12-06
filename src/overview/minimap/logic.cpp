@@ -5,11 +5,67 @@
 #include "overview/navigation/logic.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdint>
+#include <string>
 
 namespace Overview::Minimap {
-Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore::Box& area) {
+namespace {
+
+std::string lowercase_copy(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (unsigned char ch : text)
+        out.push_back(static_cast<char>(std::tolower(ch)));
+    return out;
+}
+
+} // namespace
+
+std::string shortAppName(const std::string& appId) {
+    if (appId.empty())
+        return {};
+    std::string name = appId;
+    if (const auto dot = name.rfind('.'); dot != std::string::npos && dot + 1 < name.size())
+        name = name.substr(dot + 1);
+    if (const auto slash = name.rfind('/'); slash != std::string::npos && slash + 1 < name.size())
+        name = name.substr(slash + 1);
+    if (name.size() > 14)
+        name.resize(14);
+    return name;
+}
+
+std::string summarizeApps(const std::vector<std::string>& appIds, size_t maxNames) {
+    std::vector<std::string> unique;
+    std::vector<std::string> seenLower;
+    for (const auto& raw : appIds) {
+        const auto shortName = shortAppName(raw);
+        if (shortName.empty())
+            continue;
+        const auto lower = lowercase_copy(shortName);
+        if (std::find(seenLower.begin(), seenLower.end(), lower) != seenLower.end())
+            continue;
+        seenLower.push_back(lower);
+        unique.push_back(shortName);
+    }
+    if (unique.empty())
+        return {};
+
+    const auto shown = std::min(unique.size(), std::max<size_t>(1, maxNames));
+    std::string result;
+    for (size_t i = 0; i < shown; ++i) {
+        if (i > 0)
+            result += " · ";
+        result += unique[i];
+    }
+    if (unique.size() > shown)
+        result += " +" + std::to_string(unique.size() - shown);
+    return result;
+}
+
+Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore::Box& area, MapMode mode) {
     Map map;
+    map.mode = mode;
     if (kartas.empty() || area.w < 180 || area.h < 180)
         return map;
     std::sort(kartas.begin(), kartas.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
@@ -23,7 +79,7 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
     cells.reserve(kartas.size() + 4);
     for (size_t i = 0; i < kartas.size(); ++i) {
         const auto& c = kartas[i];
-        cells.push_back({.karta = c, .number = static_cast<int>(i + 1), .box = {},
+        cells.push_back({.karta = c, .number = static_cast<int>(i + 1), .box = {}, .previewBox = {},
                          .current = c.id == current, .selected = c.id == selected});
     }
     // Only advertise immediate creation slots. Empty temporary/synthetic pages
@@ -46,8 +102,12 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
             const int64_t y = static_cast<int64_t>(center.y) + delta.second;
             if (x < INT32_MIN || x > INT32_MAX || y < INT32_MIN || y > INT32_MAX)
                 continue;
-            if (std::none_of(kartas.begin(), kartas.end(), [&](const auto& c) { return c.x == x && c.y == y; }))
-                cells.push_back({.karta = {.x = static_cast<int>(x), .y = static_cast<int>(y)}, .box = {}, .create = true});
+            if (std::none_of(kartas.begin(), kartas.end(), [&](const auto& c) { return c.x == x && c.y == y; })) {
+                Karta slot;
+                slot.x = static_cast<int>(x);
+                slot.y = static_cast<int>(y);
+                cells.push_back({.karta = std::move(slot), .box = {}, .previewBox = {}, .create = true});
+            }
         }
     }
     int64_t minX = center.x, maxX = center.x, minY = center.y, maxY = center.y;
@@ -58,12 +118,53 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
     // Keep readable cells instead of shrinking a sparse world into tiny dots.
     if (maxX - minX > 4) { minX = int64_t(center.x) - 2; maxX = int64_t(center.x) + 2; }
     if (maxY - minY > 4) { minY = int64_t(center.y) - 2; maxY = int64_t(center.y) + 2; }
-    const double columns = maxX - minX + 1, rows = maxY - minY + 1;
-    const double step = std::min({44.0, (area.w - 48.0) / columns, (area.h - 94.0) / rows});
-    const double panelWidth = std::max(156.0, columns * step + 24);
-    map.panel = {area.x + area.w - panelWidth - 16, area.y + 16,
-                 panelWidth, rows * step + 70};
-    const double gridInset = (panelWidth - columns * step) * 0.5;
+    const double columns = static_cast<double>(maxX - minX + 1);
+    const double rows = static_cast<double>(maxY - minY + 1);
+
+    const bool desktopCenter = mode == MapMode::DesktopCenter;
+    const double baseCardW = desktopCenter ? 220.0 : 112.0;
+    const double baseCardH = desktopCenter ? 138.0 : 72.0;
+    const double baseGap = desktopCenter ? 14.0 : 8.0;
+    const double padX = desktopCenter ? 20.0 : 12.0;
+    const double headerH = desktopCenter ? 36.0 : 26.0;
+    const double footerH = desktopCenter ? 34.0 : 24.0;
+    const double margin = desktopCenter ? 24.0 : 16.0;
+    const double maxPanelW = desktopCenter
+        ? std::max(148.0, std::min(area.w - margin * 2.0, area.w * 0.86))
+        : std::max(148.0, std::min(area.w - margin * 2.0, std::max(area.w * 0.56, 420.0)));
+    const double maxPanelH = desktopCenter
+        ? std::max(148.0, std::min(area.h - margin * 2.0, area.h * 0.78))
+        : std::max(148.0, std::min(area.h - margin * 2.0, std::max(area.h * 0.42, 240.0)));
+
+    const double availGridW = std::max(32.0, maxPanelW - padX * 2.0);
+    const double availGridH = std::max(32.0, maxPanelH - headerH - footerH);
+    const double idealGridW = columns * baseCardW + std::max(0.0, columns - 1.0) * baseGap;
+    const double idealGridH = rows * baseCardH + std::max(0.0, rows - 1.0) * baseGap;
+    const double prelimScale = std::min({1.0, availGridW / std::max(1.0, idealGridW), availGridH / std::max(1.0, idealGridH)});
+    const double gap = std::max(2.0, baseGap * prelimScale);
+    const double maxCardW = std::max(1.0, (availGridW - std::max(0.0, columns - 1.0) * gap) / columns);
+    const double maxCardH = std::max(1.0, (availGridH - std::max(0.0, rows - 1.0) * gap) / rows);
+    const double scale = std::min({1.0, maxCardW / baseCardW, maxCardH / baseCardH});
+
+    const double cardW = std::max(1.0, baseCardW * scale);
+    const double cardH = std::max(1.0, baseCardH * scale);
+    const double gridW = columns * cardW + std::max(0.0, columns - 1.0) * gap;
+    const double gridH = rows * cardH + std::max(0.0, rows - 1.0) * gap;
+
+    const double minPanelW = std::min(maxPanelW, desktopCenter ? 240.0 : 164.0);
+    const double panelW = std::min(maxPanelW, std::max(minPanelW, gridW + padX * 2.0));
+    const double panelH = std::min(maxPanelH, gridH + headerH + footerH);
+    const double panelX = area.x + (area.w - panelW) * 0.5;
+    const double panelY = desktopCenter
+        ? area.y + (area.h - panelH) * 0.5
+        : area.y + area.h - panelH - margin;
+    map.panel = {panelX, panelY, panelW, panelH};
+
+    const double gridOriginX = map.panel.x + (map.panel.w - gridW) * 0.5;
+    const double gridOriginY = map.panel.y + headerH + (map.panel.h - headerH - footerH - gridH) * 0.5;
+    const double previewInset = desktopCenter ? std::max(3.0, 5.0 * scale) : std::max(2.0, 3.0 * scale);
+    const double labelStripH = desktopCenter ? std::max(16.0, 24.0 * scale) : 0.0;
+
     for (auto cell : cells) {
         if (cell.karta.x < minX || cell.karta.x > maxX || cell.karta.y < minY || cell.karta.y > maxY) {
             if (!cell.create) {
@@ -72,8 +173,18 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
             }
             continue;
         }
-        cell.box = {map.panel.x + gridInset + (int64_t(cell.karta.x) - minX) * step,
-                    map.panel.y + 34 + (int64_t(cell.karta.y) - minY) * step, step - 5, step - 5};
+        cell.box = {
+            gridOriginX + static_cast<double>(int64_t(cell.karta.x) - minX) * (cardW + gap),
+            gridOriginY + static_cast<double>(int64_t(cell.karta.y) - minY) * (cardH + gap),
+            cardW,
+            cardH,
+        };
+        cell.previewBox = {
+            cell.box.x + previewInset,
+            cell.box.y + previewInset,
+            std::max(1.0, cell.box.w - previewInset * 2.0),
+            std::max(1.0, cell.box.h - previewInset * 2.0 - labelStripH),
+        };
         map.cells.push_back(cell);
     }
     return map;

@@ -202,22 +202,27 @@ Vector2D surface_uv_bottom_right(SP<CWLSurfaceResource> surface) {
 // Overview draws directly from the window's live wl_surface tree. This avoids
 // depending on Hyprland's private snapshot framebuffer cache, which is no
 // longer exposed through the current render API.
-bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& target, const Box& box, const Box& bounds) {
-    if (!target.window)
+bool draw_live_window_surface_tree(Render::CRenderContext& ctx, PHLWINDOW window, const Box& box, const Box& bounds,
+                                   float alpha, bool requireSameMonitor, std::optional<int> roundOverride = std::nullopt) {
+    if (!window || alpha <= 0.0F)
         return false;
 
     const auto clipped = intersectBox(box, bounds);
-    if (!clipped || clipped->w <= 4.0 || clipped->h <= 4.0)
+    if (!clipped || clipped->w <= 3.0 || clipped->h <= 3.0)
         return false;
 
     const auto monitor = ctx.m_data.pMonitor.lock();
-    const auto sourceMonitor = target.window->m_monitor.lock();
-    if (!monitor || !sourceMonitor || sourceMonitor->m_id != monitor->m_id)
+    if (!monitor)
         return false;
+    if (requireSameMonitor) {
+        const auto sourceMonitor = window->m_monitor.lock();
+        if (!sourceMonitor || sourceMonitor->m_id != monitor->m_id)
+            return false;
+    }
 
-    const auto rootSurface = target.window->wlSurface();
+    const auto rootSurface = window->wlSurface();
     const auto rootResource = rootSurface ? rootSurface->resource() : nullptr;
-    const auto mainSurface = resolve_window_main_surface(target.window);
+    const auto mainSurface = resolve_window_main_surface(window);
     if (!rootResource || !mainSurface)
         return false;
 
@@ -225,7 +230,7 @@ bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& ta
     if (!texture)
         return false;
 
-    const auto sourceBox = preview_surface_source_box(target.window);
+    const auto sourceBox = preview_surface_source_box(window);
     if (sourceBox.width <= 1.0 || sourceBox.height <= 1.0)
         return false;
 
@@ -253,9 +258,18 @@ bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& ta
     ctx.m_data.primarySurfaceUVBottomRight = surfaceUVBR;
     ctx.m_data.currentWindow = nullptr;
 
-    const auto shape = preview_shape_for_window(target, {centeredTarget.x, centeredTarget.y, centeredTarget.width, centeredTarget.height});
+    PreviewShape shape;
+    if (roundOverride) {
+        shape.round = std::clamp(*roundOverride, 0, std::max(0, iround(std::min(centeredTarget.width, centeredTarget.height) * 0.5)));
+        shape.roundingPower = 2.0F;
+    } else {
+        SceneTarget targetStub;
+        targetStub.window = window;
+        shape = preview_shape_for_window(targetStub, {centeredTarget.x, centeredTarget.y, centeredTarget.width, centeredTarget.height});
+    }
+
     CHyprOpenGLImpl::STextureRenderData data;
-    data.a = 1.0F;
+    data.a = alpha;
     data.round = shape.round;
     data.roundingPower = shape.roundingPower;
     data.allowCustomUV = surfaceUVTL.x >= 0.0 && surfaceUVBR.x >= 0.0;
@@ -288,7 +302,7 @@ bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& ta
             ctx.m_data.currentWindow = nullptr;
 
             CHyprOpenGLImpl::STextureRenderData subsurfaceData;
-            subsurfaceData.a = 1.0F;
+            subsurfaceData.a = alpha;
             subsurfaceData.allowCustomUV = subUVTL.x >= 0.0 && subUVBR.x >= 0.0;
             subsurfaceData.blockBlurOptimization = true;
             g_pHyprOpenGL->renderTexture(ctx, subsurfaceTexture, to_cbox(*clippedDrawBox), subsurfaceData);
@@ -296,6 +310,10 @@ bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& ta
         nullptr);
 
     return true;
+}
+
+bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& target, const Box& box, const Box& bounds) {
+    return draw_live_window_surface_tree(ctx, target.window, box, bounds, 1.0F, true);
 }
 
 void draw_window_preview(Render::CRenderContext& ctx, RenderState& state, const SceneTarget& target, const Box& drawBox, const Box& bounds, double overlayAlpha) {
@@ -448,11 +466,14 @@ void drawSceneMonitor(Render::CRenderContext& ctx, const SceneMonitor& scene, st
     }
 }
 
-// Both the transient desktop HUD and persistent overview map use these same
-// boxes and styles. Hit-testing consumes the unmodified logical boxes.
-void drawKartaMap(Render::CRenderContext& ctx, const Minimap::Map& map, double alpha, double scale, RenderState& state) {
-    if (map.cells.empty() || alpha <= 0)
+// Both the centered desktop HUD and compact overview map share this thumbnail
+// card renderer. Hit-testing consumes the unmodified logical boxes from `map`.
+void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderMap, double alpha, double scale, RenderState& state) {
+    const auto& map = renderMap.map;
+    if (renderMap.cells.empty() || alpha <= 0)
         return;
+
+    const bool desktopCenter = map.mode == Minimap::MapMode::DesktopCenter;
     // OpenGL consumes monitor pixel coordinates, while map geometry and input
     // use logical workarea coordinates. Scale exactly once, at this boundary.
     const auto pixels = [scale](const Box& b) { return Box{b.x * scale, b.y * scale, b.w * scale, b.h * scale}; };
@@ -463,51 +484,156 @@ void drawKartaMap(Render::CRenderContext& ctx, const Minimap::Map& map, double a
                           const Box& clip, const CHyprColor& color, int pt, int weight = 400) {
         draw_text(context, cache, label, pixels(b), pixels(clip), color, iround(pt * scale), weight);
     };
-    const auto outline = [&](Render::CRenderContext& context, const Box& b, const Box& clip, const CHyprColor& color, int round) {
-        draw_outline_panel(context, pixels(b), pixels(clip), color, iround(round * scale), 2.0F, 2 * scale);
+    const auto outline = [&](Render::CRenderContext& context, const Box& b, const Box& clip, const CHyprColor& color, int round, double borderWidth = 2.0) {
+        draw_outline_panel(context, pixels(b), pixels(clip), color, iround(round * scale), 2.0F, borderWidth * scale);
     };
+
     const auto& bounds = map.panel;
     const float a = static_cast<float>(alpha);
-    rect(ctx, bounds, bounds, Style::titleBackdrop(0.96F * a), 12);
-    text(ctx, state, "KARTA MAP", {bounds.x + 12, bounds.y + 7, bounds.w - 24, 18}, bounds, Style::titleText(a), 14, 600);
-    for (const auto& cell : map.cells) {
+    const int panelRound = desktopCenter ? 16 : 12;
+    const int cardRound = desktopCenter ? 10 : 7;
+
+    {
+        const Config::CGradientValueData shadowGradient(Style::previewShadow((desktopCenter ? 0.42F : 0.30F) * a));
+        g_pHyprOpenGL->renderRoundedShadow(ctx, to_cbox(pixels(bounds)), iround(panelRound * scale), 2.0F,
+                                           std::max(1, iround((desktopCenter ? 24 : 16) * scale)),
+                                           shadowGradient, 1.0F, Render::SWindowRenderPresentation{});
+    }
+
+    rect(ctx, bounds, bounds, Style::titleBackdrop((desktopCenter ? 0.94F : 0.92F) * a), panelRound);
+    outline(ctx, bounds, bounds, Style::previewBorder(false, 0.72F * a), panelRound, 1.25);
+
+    const std::string header = desktopCenter ? "KARTA WORKSPACES" : "KARTA MAP";
+    text(ctx, state, header,
+         {bounds.x + (desktopCenter ? 18.0 : 12.0), bounds.y + (desktopCenter ? 10.0 : 7.0),
+          bounds.w - (desktopCenter ? 36.0 : 24.0), desktopCenter ? 18.0 : 15.0},
+         bounds, Style::titleText(a), desktopCenter ? 14 : 12, 600);
+
+    for (const auto& renderCell : renderMap.cells) {
+        const auto& cell = renderCell.cell;
         const auto& b = cell.box;
-        if (cell.create || cell.karta.synthetic || cell.karta.temporary) {
+        const bool dashed = cell.create || cell.karta.synthetic || cell.karta.temporary;
+
+        if (dashed) {
+            rect(ctx, b, bounds, Style::previewFallbackFill(false, 0.34F * a), cardRound);
             // Dashed edges distinguish temporary/possible destinations from
             // retained kartas even without color perception.
-            for (double x = b.x; x < b.x + b.w; x += 8) {
-                const double w = std::min(4.0, b.x + b.w - x);
-                rect(ctx, {x, b.y, w, 1}, bounds, Style::previewBorder(false, a), 0);
-                rect(ctx, {x, b.y + b.h - 1, w, 1}, bounds, Style::previewBorder(false, a), 0);
+            for (double x = b.x + 2.0; x < b.x + b.w - 2.0; x += 8.0) {
+                const double w = std::min(4.0, b.x + b.w - 2.0 - x);
+                rect(ctx, {x, b.y, w, 1.0}, bounds, Style::previewBorder(false, 0.90F * a), 0);
+                rect(ctx, {x, b.y + b.h - 1.0, w, 1.0}, bounds, Style::previewBorder(false, 0.90F * a), 0);
             }
-            for (double y = b.y; y < b.y + b.h; y += 8) {
-                const double h = std::min(4.0, b.y + b.h - y);
-                rect(ctx, {b.x, y, 1, h}, bounds, Style::previewBorder(false, a), 0);
-                rect(ctx, {b.x + b.w - 1, y, 1, h}, bounds, Style::previewBorder(false, a), 0);
+            for (double y = b.y + 2.0; y < b.y + b.h - 2.0; y += 8.0) {
+                const double h = std::min(4.0, b.y + b.h - 2.0 - y);
+                rect(ctx, {b.x, y, 1.0, h}, bounds, Style::previewBorder(false, 0.90F * a), 0);
+                rect(ctx, {b.x + b.w - 1.0, y, 1.0, h}, bounds, Style::previewBorder(false, 0.90F * a), 0);
             }
         } else {
-            rect(ctx, b, bounds, Style::previewFallbackFill(cell.current, a), 5);
+            rect(ctx, b, bounds, Style::previewFallbackFill(cell.current, 0.90F * a), cardRound);
+            outline(ctx, b, bounds, Style::previewBorder(cell.current, 0.80F * a), cardRound, 1.0);
         }
+
+        if (cell.create) {
+            const double plusSize = std::clamp(std::min(b.w, b.h) * 0.42, 12.0, desktopCenter ? 26.0 : 18.0);
+            text(ctx, state, "+",
+                 {b.x + (b.w - plusSize) * 0.5, b.y + (b.h - plusSize) * 0.5, plusSize, plusSize},
+                 bounds, Style::titleText(0.90F * a), desktopCenter ? 20 : 14, 600);
+            if (cell.selected)
+                outline(ctx, b, bounds, Style::selectionOutline(a), cardRound, desktopCenter ? 2.5 : 2.0);
+            continue;
+        }
+
+        const auto& preview = cell.previewBox;
+        if (preview.w > 6.0 && preview.h > 6.0) {
+            auto wellColor = Style::matteBackground();
+            wellColor.a = 0.62F * a;
+            rect(ctx, preview, bounds, wellColor, std::max(2, cardRound - 3));
+
+            const auto previewPixels = pixels(preview);
+            const int thumbRound = std::max(2, iround((desktopCenter ? 4.0 : 2.5) * scale));
+            for (const auto& thumb : renderCell.windows) {
+                const auto thumbPixels = pixels(thumb.box);
+                if (!draw_live_window_surface_tree(ctx, thumb.window, thumbPixels, previewPixels, a, false, thumbRound)) {
+                    rect(ctx, thumb.box, preview, Style::previewFallbackFill(true, 0.82F * a), desktopCenter ? 4 : 2);
+                }
+                outline(ctx, thumb.box, preview, Style::previewBorder(false, 0.55F * a), desktopCenter ? 4 : 2, 1.0);
+            }
+
+            if (renderCell.windows.empty() && desktopCenter && preview.w > 48.0 && preview.h > 22.0) {
+                text(ctx, state, "Empty",
+                     {preview.x + (preview.w - 48.0) * 0.5, preview.y + (preview.h - 16.0) * 0.5, 48.0, 16.0},
+                     preview, Style::titleText(0.45F * a), 12, 400);
+            }
+        }
+
+        const std::string badge = std::to_string(cell.number) + (cell.karta.synthetic || cell.karta.temporary ? "*" : "");
+        if (desktopCenter) {
+            const double stripTop = preview.y + preview.h + 3.0;
+            const double stripH = std::max(12.0, b.y + b.h - stripTop - 3.0);
+            const double pillW = std::min(b.w - 10.0, std::max(20.0, badge.size() * 9.0 + 10.0));
+            const Box pill{b.x + 5.0, stripTop, pillW, stripH};
+            rect(ctx, pill, b,
+                 cell.current || cell.selected ? Style::previewFallbackFill(true, 0.96F * a) : Style::titleBackdrop(0.86F * a),
+                 4);
+            text(ctx, state, badge,
+                 {pill.x + 4.0, pill.y + 1.0, std::max(8.0, pill.w - 8.0), std::max(8.0, pill.h - 2.0)},
+                 b, Style::titleText(a), 12, 600);
+
+            const std::string caption = !cell.karta.summary.empty()
+                ? cell.karta.summary
+                : (cell.karta.windowCount == 0 ? "Empty" : std::to_string(cell.karta.windowCount) + "w");
+            const double captionX = pill.x + pill.w + 6.0;
+            const double captionW = b.x + b.w - 6.0 - captionX;
+            if (captionW > 18.0) {
+                text(ctx, state, caption, {captionX, stripTop + 1.0, captionW, std::max(10.0, stripH - 2.0)},
+                     b, Style::titleText(0.92F * a), 12, 500);
+            }
+        } else {
+            const std::string compactLabel = !cell.karta.summary.empty() && b.w >= 72.0
+                ? badge + " " + cell.karta.summary
+                : badge;
+            const double pillW = std::min(b.w - 10.0, std::max(20.0, compactLabel.size() * 6.8 + 10.0));
+            const double pillH = std::min(b.h - 6.0, 17.0);
+            const Box pill{b.x + 4.0, b.y + 4.0, pillW, pillH};
+            rect(ctx, pill, b, Style::titleBackdrop(0.84F * a), 4);
+            text(ctx, state, compactLabel,
+                 {pill.x + 4.0, pill.y + 1.0, std::max(8.0, pill.w - 8.0), std::max(8.0, pill.h - 2.0)},
+                 b, Style::titleText(a), 11, 600);
+        }
+
         if (cell.current) {
-            rect(ctx, {b.x + 3, b.y + 3, b.w - 6, b.h - 6}, bounds, Style::previewFallbackFill(true, a), 3);
-            rect(ctx, {b.x + b.w - 8, b.y + 4, 4, 4}, bounds, Style::titleText(a), 2);
+            const double dot = desktopCenter ? 6.0 : 4.0;
+            rect(ctx, {b.x + b.w - dot - 5.0, b.y + 5.0, dot, dot}, bounds, Style::titleText(a), iround(dot * 0.5));
         }
         if (cell.selected)
-            outline(ctx, b, bounds, Style::selectionOutline(a), 5);
-        const auto label = cell.create ? "+" : std::to_string(cell.number) + (cell.karta.synthetic || cell.karta.temporary ? "*" : "");
-        text(ctx, state, label, {b.x + 8, b.y + 9, b.w - 14, b.h - 15}, bounds, Style::titleText(a), 14, 600);
+            outline(ctx, b, bounds, Style::selectionOutline(a), cardRound, desktopCenter ? 2.5 : 2.0);
     }
-    std::string footer = "";
-    for (const auto& cell : map.cells)
-        if (cell.current) footer = "Now " + std::to_string(cell.number);
-    for (const auto& cell : map.cells)
-        if (cell.selected && !cell.current) footer += " / View " + std::to_string(cell.number);
-    if (footer.empty()) footer = "Karta map";
+
+    std::string footer;
+    for (const auto& rc : renderMap.cells) {
+        if (rc.cell.current) {
+            footer = "Now " + std::to_string(rc.cell.number);
+            if (!rc.cell.karta.summary.empty())
+                footer += ": " + rc.cell.karta.summary;
+        }
+    }
+    for (const auto& rc : renderMap.cells) {
+        if (rc.cell.selected && !rc.cell.current) {
+            footer += "  /  View " + std::to_string(rc.cell.number);
+            if (!rc.cell.karta.summary.empty())
+                footer += ": " + rc.cell.karta.summary;
+        }
+    }
+    if (footer.empty())
+        footer = "Karta map";
     if (map.left) footer += " <";
     if (map.up) footer += " ^";
     if (map.down) footer += " v";
     if (map.right) footer += " >";
-    text(ctx, state, footer, {bounds.x + 12, bounds.y + bounds.h - 26, bounds.w - 24, 18}, bounds, Style::titleText(a), 12);
+    text(ctx, state, footer,
+         {bounds.x + (desktopCenter ? 18.0 : 12.0), bounds.y + bounds.h - (desktopCenter ? 26.0 : 20.0),
+          bounds.w - (desktopCenter ? 36.0 : 24.0), desktopCenter ? 18.0 : 15.0},
+         bounds, Style::titleText(0.92F * a), desktopCenter ? 13 : 11, 500);
 }
 
 } // namespace Overview

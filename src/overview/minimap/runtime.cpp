@@ -3,15 +3,22 @@
  */
 #include "runtime.h"
 #include "core/core.h"
+#include "core/hyprland_runtime.h"
+#include "core/layout_math.h"
 #include "core/monitor_geometry_runtime.h"
+#include "layout/karta/internal.h"
 #include "layout/karta/karta_workspace_repository.h"
 #include "overview/session/session.h"
 #include "plugin/config.h"
+#include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
 #include <spdlog/spdlog.h>
 
 namespace Overview::Minimap {
@@ -85,28 +92,195 @@ bool visible(PHLMONITOR monitor, steady_tp now) {
         && karta::plugin_config::kartaMap()
         && monitor && monitor->m_id == displayMonitor() && alpha(now) > 0;
 }
-Map mapForMonitor(PHLMONITOR monitor) {
+namespace {
+
+struct CollectedWindow {
+    PHLWINDOW      window;
+    KartaCore::Box box;
+    bool           floating = false;
+    bool           active = false;
+};
+
+struct KartaWindowSet {
+    std::vector<CollectedWindow> windows;
+    std::string                  summary;
+};
+
+KartaWindowSet collect_karta_windows(const KartaLayoutState::KartaWorkspaceRecord& record, size_t maxSummaryNames) {
+    KartaWindowSet result;
+    std::unordered_set<WORKSPACEID> memberWorkspaces;
+    std::unordered_set<const void*> activeWindows;
+    std::unordered_map<const void*, KartaCore::Box> logicalBoxes;
+
+    for (const auto& member : record.members) {
+        if (member.special || member.workspaceId == WORKSPACE_INVALID)
+            continue;
+        memberWorkspaces.insert(member.workspaceId);
+        if (const auto workspace = KartaCore::HyprlandRuntime::workspaceById(member.workspaceId)) {
+            if (const auto lastFocused = workspace->getLastFocusedWindow())
+                activeWindows.insert(lastFocused.get());
+        }
+        if (const auto* layout = KartaLayoutInternal::get_karta_for_workspace(member.workspaceId)) {
+            const auto snapshot = layout->buildOverviewSnapshot();
+            for (const auto& entry : snapshot.windows) {
+                if (entry.window && entry.box.w > 1.0 && entry.box.h > 1.0)
+                    logicalBoxes.emplace(entry.window.get(), entry.box);
+            }
+        }
+    }
+
+    if (memberWorkspaces.empty())
+        return result;
+
+    std::vector<std::string> activeAppIds;
+    std::vector<std::string> otherAppIds;
+    for (const auto& window : KartaCore::HyprlandRuntime::windows()) {
+        if (!window || !window->mapped() || window->isHidden())
+            continue;
+        const auto workspaceId = KartaCore::HyprlandRuntime::windowWorkspaceId(window);
+        if (!memberWorkspaces.contains(workspaceId))
+            continue;
+
+        KartaCore::Box box;
+        if (const auto it = logicalBoxes.find(window.get()); !window->isFloating() && it != logicalBoxes.end()) {
+            box = it->second;
+        } else {
+            const auto surfaceBox = window->getWindowMainSurfaceBox();
+            box = {surfaceBox.x, surfaceBox.y, surfaceBox.w, surfaceBox.h};
+        }
+        if (box.w <= 1.0 || box.h <= 1.0)
+            continue;
+
+        const bool isActive = activeWindows.contains(window.get());
+        result.windows.push_back({
+            .window = window,
+            .box = box,
+            .floating = window->isFloating(),
+            .active = isActive,
+        });
+
+        auto label = window->metadata().appID();
+        if (label.empty())
+            label = window->metadata().title();
+        if (isActive)
+            activeAppIds.push_back(std::move(label));
+        else
+            otherAppIds.push_back(std::move(label));
+    }
+
+    std::stable_sort(result.windows.begin(), result.windows.end(), [](const CollectedWindow& lhs, const CollectedWindow& rhs) {
+        if (lhs.floating != rhs.floating)
+            return !lhs.floating && rhs.floating;
+        return !lhs.active && rhs.active;
+    });
+
+    activeAppIds.insert(activeAppIds.end(), otherAppIds.begin(), otherAppIds.end());
+    result.summary = summarizeApps(activeAppIds, maxSummaryNames);
+    return result;
+}
+
+std::vector<ThumbnailWindow> project_thumbnails(const std::vector<CollectedWindow>& windows, const KartaCore::Box& previewBox) {
+    std::vector<ThumbnailWindow> projected;
+    if (windows.empty() || previewBox.w <= 4.0 || previewBox.h <= 4.0)
+        return projected;
+
+    std::vector<KartaCore::OverviewRect> rects;
+    rects.reserve(windows.size());
+    for (const auto& entry : windows) {
+        rects.push_back({
+            .x0 = entry.box.x,
+            .x1 = entry.box.x + entry.box.w,
+            .y0 = entry.box.y,
+            .y1 = entry.box.y + entry.box.h,
+        });
+    }
+
+    const auto projection = KartaCore::compute_overview_projection(rects, previewBox);
+    if (projection.width <= 0.0 || projection.height <= 0.0)
+        return projected;
+
+    projected.reserve(windows.size());
+    for (const auto& entry : windows) {
+        projected.push_back({
+            .window = entry.window,
+            .box = {
+                previewBox.x + projection.offset.x + (entry.box.x - projection.min.x) * projection.scale,
+                previewBox.y + projection.offset.y + (entry.box.y - projection.min.y) * projection.scale,
+                std::max(4.0, entry.box.w * projection.scale),
+                std::max(4.0, entry.box.h * projection.scale),
+            },
+        });
+    }
+    return projected;
+}
+
+} // namespace
+
+RenderMap renderMapForMonitor(PHLMONITOR monitor) {
+    RenderMap renderMap;
+    if (!monitor)
+        return renderMap;
+
+    const bool inOverview = session().active();
+    const auto mode = inOverview ? MapMode::OverviewCompact : MapMode::DesktopCenter;
+    const size_t maxSummaryNames = inOverview ? 1 : 2;
+
     std::vector<Karta> kartas;
+    std::unordered_map<int, KartaWindowSet> windowsByKarta;
     auto& repository = KartaLayoutState::kartaRepository();
-    for (const auto& karta : repository.kartas())
-        kartas.push_back({karta.kartaId, karta.tileX, karta.tileY, karta.ephemeral, false});
+    for (const auto& record : repository.kartas()) {
+        auto collected = collect_karta_windows(record, maxSummaryNames);
+        kartas.push_back({
+            .id = record.kartaId,
+            .x = record.tileX,
+            .y = record.tileY,
+            .temporary = record.ephemeral,
+            .synthetic = false,
+            .summary = collected.summary,
+            .windowCount = static_cast<int>(collected.windows.size()),
+        });
+        windowsByKarta.emplace(record.kartaId, std::move(collected));
+    }
+
     int selected = repository.activeKartaId();
-    if (session().active()) {
+    if (inOverview) {
         selected = session().model().selectionKartaId().value_or(selected);
         for (const auto& node : session().model().kartaGraph()) {
             const auto existing = std::find_if(kartas.begin(), kartas.end(), [&](const auto& c) { return c.id == node.kartaId; });
-            if (existing == kartas.end())
-                kartas.push_back({node.kartaId, node.tileX, node.tileY, false, node.synthetic});
-            else {
+            if (existing == kartas.end()) {
+                kartas.push_back({
+                    .id = node.kartaId,
+                    .x = node.tileX,
+                    .y = node.tileY,
+                    .temporary = false,
+                    .synthetic = node.synthetic,
+                });
+            } else {
                 existing->x = node.tileX;
                 existing->y = node.tileY;
             }
         }
     }
+
     auto area = KartaCore::logical_workarea_box(monitor, 0);
     area.x -= monitor->m_position.x;
     area.y -= monitor->m_position.y;
-    return layout(std::move(kartas), repository.activeKartaId(), selected, area);
+    renderMap.map = layout(std::move(kartas), repository.activeKartaId(), selected, area, mode);
+
+    renderMap.cells.reserve(renderMap.map.cells.size());
+    for (const auto& cell : renderMap.map.cells) {
+        RenderCell renderCell{.cell = cell, .windows = {}};
+        if (!cell.create && !cell.karta.synthetic) {
+            if (const auto it = windowsByKarta.find(cell.karta.id); it != windowsByKarta.end())
+                renderCell.windows = project_thumbnails(it->second.windows, cell.previewBox);
+        }
+        renderMap.cells.push_back(std::move(renderCell));
+    }
+    return renderMap;
+}
+
+Map mapForMonitor(PHLMONITOR monitor) {
+    return renderMapForMonitor(monitor).map;
 }
 void click(double globalX, double globalY) {
     const auto monitor = KartaCore::HyprlandRuntime::monitorById(displayMonitor());
