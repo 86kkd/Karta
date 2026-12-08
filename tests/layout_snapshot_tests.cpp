@@ -388,6 +388,179 @@ void test_temporary_karta_sync_visible_departure() {
     expect_eq(repo.kartas.size(), size_t{1}, "sole karta remains in repository");
 }
 
+void test_karta_tile_compaction_on_removal() {
+    using namespace KartaRepoSnapshot;
+
+    const auto tileOf = [](const RepositorySnapshot& repo, int id) -> std::pair<int, int> {
+        for (const auto& karta : repo.kartas) {
+            if (karta.kartaId == id)
+                return {karta.tileX, karta.tileY};
+        }
+        return {-999, -999};
+    };
+
+    // 1. Vertical column: deleting middle karta closes vertical gap, keeping active karta anchored.
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 0;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, false},
+            {1, 0, 1, {{0, 2, false}}, true},
+            {2, 0, 2, {{0, 3, false}}, false},
+        };
+        expect_true(reconcile_temporary_kartas(repo, {1, 3}, true),
+                    "recycling middle vertical karta compacts column");
+        expect_eq(repo.kartas.size(), size_t{2}, "middle vertical karta is removed");
+        expect_eq(tileOf(repo, 0).first, 0, "upper anchor stays at x=0");
+        expect_eq(tileOf(repo, 0).second, 0, "upper anchor stays at y=0");
+        expect_eq(tileOf(repo, 2).first, 0, "lower karta stays in column x=0");
+        expect_eq(tileOf(repo, 2).second, 1, "lower karta closes vertical gap to y=1");
+        expect_true(!compact_karta_tiles(repo), "compacted vertical column is idempotent");
+    }
+
+    // 2. Vertical column with lower karta active: lower karta stays anchored and upper pulls down.
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 2;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, false},
+            {1, 0, 1, {{0, 2, false}}, true},
+            {2, 0, 2, {{0, 3, false}}, false},
+        };
+        expect_true(reconcile_temporary_kartas(repo, {1, 3}, true),
+                    "recycling middle karta keeps lower active karta anchored");
+        expect_eq(tileOf(repo, 2).second, 2, "active lower karta retains y=2");
+        expect_eq(tileOf(repo, 0).second, 1, "upper karta shifts down to y=1 directly above active");
+    }
+
+    // 3. Horizontal row: deleting middle karta closes horizontal gap.
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 0;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, false},
+            {1, 1, 0, {{0, 2, false}}, true},
+            {2, 2, 0, {{0, 3, false}}, false},
+        };
+        expect_true(reconcile_temporary_kartas(repo, {1, 3}, true),
+                    "recycling middle horizontal karta compacts row");
+        expect_eq(tileOf(repo, 0).first, 0, "left anchor stays at x=0");
+        expect_eq(tileOf(repo, 2).first, 1, "right karta shifts left to x=1");
+        expect_eq(tileOf(repo, 2).second, 0, "right karta stays on y=0");
+    }
+
+    // 4. Multi-column interior vertical gap (adjacent column still occupies that row).
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 0;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, false},
+            {1, 1, 0, {{0, 2, false}}, false},
+            {2, 0, 1, {{0, 3, false}}, true},
+            {3, 1, 1, {{0, 4, false}}, false},
+            {4, 0, 2, {{0, 5, false}}, false},
+        };
+        expect_true(reconcile_temporary_kartas(repo, {1, 2, 4, 5}, true),
+                    "deleting middle cell of one column closes column gap without shifting peer column");
+        expect_eq(tileOf(repo, 0).second, 0, "top-left stays at (0,0)");
+        expect_eq(tileOf(repo, 4).first, 0, "bottom-left stays in col 0");
+        expect_eq(tileOf(repo, 4).second, 1, "bottom-left shifts up into vacated (0,1)");
+        expect_eq(tileOf(repo, 1).first, 1, "top-right stays at x=1");
+        expect_eq(tileOf(repo, 1).second, 0, "top-right stays at y=0");
+        expect_eq(tileOf(repo, 3).first, 1, "mid-right stays at x=1");
+        expect_eq(tileOf(repo, 3).second, 1, "mid-right stays at y=1");
+    }
+
+    // 5. Multi-row interior horizontal gap (adjacent row still occupies that column).
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 0;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, false},
+            {1, 1, 0, {{0, 2, false}}, true},
+            {2, 2, 0, {{0, 3, false}}, false},
+            {3, 1, 1, {{0, 4, false}}, false},
+        };
+        expect_true(reconcile_temporary_kartas(repo, {1, 3, 4}, true),
+                    "deleting middle cell of top row closes row gap while preserving lower alignment");
+        expect_eq(tileOf(repo, 0).first, 0, "left cell stays at (0,0)");
+        expect_eq(tileOf(repo, 2).first, 1, "right cell shifts left to (1,0)");
+        expect_eq(tileOf(repo, 2).second, 0, "right cell stays on row 0");
+        expect_eq(tileOf(repo, 3).first, 1, "lower cell stays aligned at (1,1)");
+        expect_eq(tileOf(repo, 3).second, 1, "lower cell stays on row 1");
+    }
+
+    // 6. L-corner deletion leaving diagonal tiles reconnects them vertically around the active karta.
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 1;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, true},
+            {1, 1, 0, {{0, 2, false}}, false},
+            {2, 0, 1, {{0, 3, false}}, false},
+        };
+        expect_true(reconcile_temporary_kartas(repo, {2, 3}, true),
+                    "deleting L-corner reconnects remaining diagonal kartas");
+        expect_eq(tileOf(repo, 1).first, 1, "active karta 1 remains anchored at x=1");
+        expect_eq(tileOf(repo, 1).second, 0, "active karta 1 remains anchored at y=0");
+        expect_eq(tileOf(repo, 2).first, 1, "lower karta aligns under active karta at x=1");
+        expect_eq(tileOf(repo, 2).second, 1, "lower karta stays below active karta at y=1");
+    }
+
+    // 7. L-corner deletion when navigating down to the lower karta keeps lower anchored and aligns upper above it.
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 2;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, true},
+            {1, 1, 0, {{0, 2, false}}, false},
+            {2, 0, 1, {{0, 3, false}}, false},
+        };
+        expect_true(reconcile_temporary_kartas(repo, {2, 3}, true),
+                    "deleting L-corner reconnects upper karta above lower active karta");
+        expect_eq(tileOf(repo, 2).first, 0, "active lower karta remains anchored at x=0");
+        expect_eq(tileOf(repo, 2).second, 1, "active lower karta remains anchored at y=1");
+        expect_eq(tileOf(repo, 1).first, 0, "upper karta shifts left to x=0 directly above lower karta");
+        expect_eq(tileOf(repo, 1).second, 0, "upper karta stays on y=0");
+    }
+
+    // 8. Valid connected 2D L-shape with no holes is untouched (idempotent).
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 2;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, false},
+            {1, 1, 0, {{0, 2, false}}, false},
+            {2, 1, 1, {{0, 3, false}}, false},
+        };
+        expect_true(!compact_karta_tiles(repo),
+                    "connected 2D L-shape with no holes is preserved unchanged");
+        expect_eq(tileOf(repo, 0).first, 0, "karta 0 stays at x=0");
+        expect_eq(tileOf(repo, 1).first, 1, "karta 1 stays at x=1");
+        expect_eq(tileOf(repo, 2).first, 1, "karta 2 stays directly under karta 1");
+        expect_eq(tileOf(repo, 2).second, 1, "karta 2 stays on row 1");
+    }
+
+    // 9. U-shape empty middle column collapses into a solid 2x2 grid.
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 0;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}}, false},
+            {1, 1, 0, {{0, 2, false}}, true},
+            {2, 2, 0, {{0, 3, false}}, false},
+            {3, 0, 1, {{0, 4, false}}, false},
+            {4, 2, 1, {{0, 5, false}}, false},
+        };
+        expect_true(reconcile_temporary_kartas(repo, {1, 3, 4, 5}, true),
+                    "removing bridge karta collapses empty middle column into 2x2 grid");
+        expect_eq(tileOf(repo, 0).first, 0, "top-left stays at x=0");
+        expect_eq(tileOf(repo, 3).first, 0, "bottom-left stays at x=0");
+        expect_eq(tileOf(repo, 2).first, 1, "top-right shifts left to x=1");
+        expect_eq(tileOf(repo, 4).first, 1, "bottom-right shifts left to x=1");
+    }
+}
+
 void test_karta_workspace_snapshot_rejects_missing_active_line() {
     const auto parsed = KartaRepoSnapshot::deserialize_repository(
         "VERSION 1\n"
@@ -408,6 +581,7 @@ void run_layout_snapshot_tests() {
     test_karta_workspace_snapshot_round_trip();
     test_temporary_karta_lifecycle();
     test_temporary_karta_sync_visible_departure();
+    test_karta_tile_compaction_on_removal();
     test_legacy_karta_members_become_exclusive();
     test_karta_members_follow_monitors();
     test_special_members_are_not_exclusive_pages();

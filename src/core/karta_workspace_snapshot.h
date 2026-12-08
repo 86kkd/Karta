@@ -53,6 +53,11 @@ bool fill_monitor_members(KartaWorkspaceSnapshot& karta, const std::vector<int>&
 // workspace with fresh IDs. No windows or compositor workspaces are mutated.
 bool make_members_exclusive(RepositorySnapshot& snapshot, int preferredKartaId, int nextWorkspaceId);
 
+// Compact relative (tileX, tileY) coordinates after removals so rows, columns,
+// and connected components remain contiguous without holes while keeping the
+// active karta anchored in place.
+bool compact_karta_tiles(RepositorySnapshot& snapshot);
+
 // Mark empty kartas as ephemeral, promote occupied ones, and recycle empty
 // inactive kartas while always retaining at least one karta.
 bool reconcile_temporary_kartas(RepositorySnapshot& snapshot, const std::vector<int>& occupiedWorkspaceIds, bool dropInactive);

@@ -1,12 +1,17 @@
 #include "karta_workspace_snapshot.h"
 
-#include <charconv>
 #include <algorithm>
-#include <unordered_set>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <queue>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace KartaRepoSnapshot {
@@ -82,6 +87,299 @@ bool make_members_exclusive(RepositorySnapshot& snapshot, int preferredKartaId, 
     return changed;
 }
 
+namespace {
+
+bool compress_empty_axes(std::vector<KartaWorkspaceSnapshot>& kartas) {
+    bool changed = false;
+
+    std::vector<int> xs;
+    std::vector<int> ys;
+    xs.reserve(kartas.size());
+    ys.reserve(kartas.size());
+    for (const auto& karta : kartas) {
+        xs.push_back(karta.tileX);
+        ys.push_back(karta.tileY);
+    }
+
+    std::sort(xs.begin(), xs.end());
+    xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
+    if (!xs.empty() && static_cast<int64_t>(xs.back()) - static_cast<int64_t>(xs.front()) + 1 != static_cast<int64_t>(xs.size())) {
+        for (auto& karta : kartas) {
+            const auto idx = static_cast<int>(std::lower_bound(xs.begin(), xs.end(), karta.tileX) - xs.begin());
+            if (karta.tileX != idx) {
+                karta.tileX = idx;
+                changed = true;
+            }
+        }
+    }
+
+    std::sort(ys.begin(), ys.end());
+    ys.erase(std::unique(ys.begin(), ys.end()), ys.end());
+    if (!ys.empty() && static_cast<int64_t>(ys.back()) - static_cast<int64_t>(ys.front()) + 1 != static_cast<int64_t>(ys.size())) {
+        for (auto& karta : kartas) {
+            const auto idx = static_cast<int>(std::lower_bound(ys.begin(), ys.end(), karta.tileY) - ys.begin());
+            if (karta.tileY != idx) {
+                karta.tileY = idx;
+                changed = true;
+            }
+        }
+    }
+
+    return changed;
+}
+
+bool close_line_gaps(std::vector<KartaWorkspaceSnapshot>& kartas, size_t anchorIndex, bool vertical) {
+    bool changed = false;
+    const auto primary = [&](size_t idx) -> int& {
+        return vertical ? kartas[idx].tileY : kartas[idx].tileX;
+    };
+    const auto secondary = [&](size_t idx) -> int {
+        return vertical ? kartas[idx].tileX : kartas[idx].tileY;
+    };
+
+    std::vector<int> lines;
+    lines.reserve(kartas.size());
+    for (size_t i = 0; i < kartas.size(); ++i)
+        lines.push_back(secondary(i));
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+
+    for (const int lineCoord : lines) {
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < kartas.size(); ++i) {
+            if (secondary(i) == lineCoord)
+                indices.push_back(i);
+        }
+        if (indices.size() <= 1)
+            continue;
+
+        std::sort(indices.begin(), indices.end(), [&](size_t lhs, size_t rhs) {
+            if (primary(lhs) != primary(rhs))
+                return primary(lhs) < primary(rhs);
+            return kartas[lhs].kartaId < kartas[rhs].kartaId;
+        });
+
+        for (size_t i = 0; i + 1 < indices.size(); ++i) {
+            const int64_t diff = static_cast<int64_t>(primary(indices[i + 1])) - static_cast<int64_t>(primary(indices[i]));
+            if (diff <= 1)
+                continue;
+
+            const int gap = static_cast<int>(diff - 1);
+            bool anchorAfterGap = false;
+            for (size_t j = i + 1; j < indices.size(); ++j) {
+                if (indices[j] == anchorIndex) {
+                    anchorAfterGap = true;
+                    break;
+                }
+            }
+
+            if (anchorAfterGap) {
+                for (size_t j = 0; j <= i; ++j)
+                    primary(indices[j]) += gap;
+            } else {
+                for (size_t j = i + 1; j < indices.size(); ++j)
+                    primary(indices[j]) -= gap;
+            }
+            changed = true;
+        }
+    }
+
+    return changed;
+}
+
+bool reconnect_components(std::vector<KartaWorkspaceSnapshot>& kartas, size_t anchorIndex) {
+    const size_t count = kartas.size();
+    if (count <= 1)
+        return false;
+
+    std::vector<int> component(count, -1);
+    int componentCount = 0;
+    for (size_t start = 0; start < count; ++start) {
+        if (component[start] != -1)
+            continue;
+        std::queue<size_t> q;
+        q.push(start);
+        component[start] = componentCount;
+        while (!q.empty()) {
+            const size_t cur = q.front();
+            q.pop();
+            for (size_t next = 0; next < count; ++next) {
+                if (component[next] != -1)
+                    continue;
+                const int64_t dist = std::llabs(static_cast<int64_t>(kartas[cur].tileX) - static_cast<int64_t>(kartas[next].tileX)) +
+                                     std::llabs(static_cast<int64_t>(kartas[cur].tileY) - static_cast<int64_t>(kartas[next].tileY));
+                if (dist <= 1) {
+                    component[next] = componentCount;
+                    q.push(next);
+                }
+            }
+        }
+        ++componentCount;
+    }
+
+    if (componentCount <= 1)
+        return false;
+
+    const int mainComp = component[anchorIndex];
+    size_t bestMain = count;
+    size_t bestOther = count;
+    int64_t bestDist = std::numeric_limits<int64_t>::max();
+    int64_t bestAbsDy = std::numeric_limits<int64_t>::max();
+
+    for (size_t m = 0; m < count; ++m) {
+        if (component[m] != mainComp)
+            continue;
+        for (size_t o = 0; o < count; ++o) {
+            if (component[o] == mainComp)
+                continue;
+            const int64_t absDx = std::llabs(static_cast<int64_t>(kartas[m].tileX) - static_cast<int64_t>(kartas[o].tileX));
+            const int64_t absDy = std::llabs(static_cast<int64_t>(kartas[m].tileY) - static_cast<int64_t>(kartas[o].tileY));
+            const int64_t dist = absDx + absDy;
+            const bool better = dist < bestDist ||
+                (dist == bestDist && absDy < bestAbsDy) ||
+                (dist == bestDist && absDy == bestAbsDy && bestOther < count &&
+                 (kartas[o].kartaId < kartas[bestOther].kartaId ||
+                  (kartas[o].kartaId == kartas[bestOther].kartaId && kartas[m].kartaId < kartas[bestMain].kartaId)));
+            if (better) {
+                bestDist = dist;
+                bestAbsDy = absDy;
+                bestMain = m;
+                bestOther = o;
+            }
+        }
+    }
+
+    if (bestMain >= count || bestOther >= count)
+        return false;
+
+    const int otherComp = component[bestOther];
+    std::vector<size_t> otherIndices;
+    for (size_t i = 0; i < count; ++i) {
+        if (component[i] == otherComp)
+            otherIndices.push_back(i);
+    }
+
+    const auto canShift = [&](int dx, int dy) {
+        for (const size_t idx : otherIndices) {
+            const int64_t nx = static_cast<int64_t>(kartas[idx].tileX) + dx;
+            const int64_t ny = static_cast<int64_t>(kartas[idx].tileY) + dy;
+            for (size_t other = 0; other < count; ++other) {
+                if (component[other] == otherComp)
+                    continue;
+                if (kartas[other].tileX == nx && kartas[other].tileY == ny)
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    const auto applyShift = [&](int dx, int dy) {
+        for (const size_t idx : otherIndices) {
+            kartas[idx].tileX += dx;
+            kartas[idx].tileY += dy;
+        }
+    };
+
+    const int64_t deltaX = static_cast<int64_t>(kartas[bestMain].tileX) - static_cast<int64_t>(kartas[bestOther].tileX);
+    const int64_t deltaY = static_cast<int64_t>(kartas[bestMain].tileY) - static_cast<int64_t>(kartas[bestOther].tileY);
+    const int stepX = deltaX > 0 ? 1 : (deltaX < 0 ? -1 : 0);
+    const int stepY = deltaY > 0 ? 1 : (deltaY < 0 ? -1 : 0);
+
+    // Prefer horizontal shifts first so vertical row relationships stay intact
+    // when reconnecting diagonally separated tiles after a corner removal.
+    if (stepX != 0 && canShift(stepX, 0)) {
+        applyShift(stepX, 0);
+        return true;
+    }
+    if (stepY != 0 && canShift(0, stepY)) {
+        applyShift(0, stepY);
+        return true;
+    }
+
+    // Fallback for blocked multi-tile components: find the nearest valid shift
+    // that makes otherComp orthogonally adjacent to mainComp without overlap.
+    const auto touchesMain = [&](int dx, int dy) {
+        for (const size_t idx : otherIndices) {
+            const int64_t nx = static_cast<int64_t>(kartas[idx].tileX) + dx;
+            const int64_t ny = static_cast<int64_t>(kartas[idx].tileY) + dy;
+            for (size_t m = 0; m < count; ++m) {
+                if (component[m] != mainComp)
+                    continue;
+                const int64_t dist = std::llabs(nx - kartas[m].tileX) + std::llabs(ny - kartas[m].tileY);
+                if (dist == 1)
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    const int maxRadius = static_cast<int>(count) * 2 + 2;
+    for (int radius = 1; radius <= maxRadius; ++radius) {
+        for (int absTy = 0; absTy <= radius; ++absTy) {
+            const int absTx = radius - absTy;
+            const int sxCandidates[2] = {absTx, -absTx};
+            const int syCandidates[2] = {absTy, -absTy};
+            for (int si = 0; si < (absTx == 0 ? 1 : 2); ++si) {
+                for (int sj = 0; sj < (absTy == 0 ? 1 : 2); ++sj) {
+                    const int tx = sxCandidates[si];
+                    const int ty = syCandidates[sj];
+                    if (canShift(tx, ty) && touchesMain(tx, ty)) {
+                        applyShift(tx, ty);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+} // namespace
+
+bool compact_karta_tiles(RepositorySnapshot& snapshot) {
+    if (snapshot.kartas.size() <= 1)
+        return false;
+
+    std::vector<std::pair<int, int>> original;
+    original.reserve(snapshot.kartas.size());
+    size_t anchorIndex = 0;
+    for (size_t i = 0; i < snapshot.kartas.size(); ++i) {
+        original.emplace_back(snapshot.kartas[i].tileX, snapshot.kartas[i].tileY);
+        if (snapshot.kartas[i].kartaId == snapshot.activeKartaId)
+            anchorIndex = i;
+    }
+
+    const int anchorX0 = snapshot.kartas[anchorIndex].tileX;
+    const int anchorY0 = snapshot.kartas[anchorIndex].tileY;
+
+    const size_t maxIterations = snapshot.kartas.size() * 4 + 4;
+    for (size_t iter = 0; iter < maxIterations; ++iter) {
+        bool stepChanged = false;
+        stepChanged = compress_empty_axes(snapshot.kartas) || stepChanged;
+        stepChanged = close_line_gaps(snapshot.kartas, anchorIndex, true) || stepChanged;
+        stepChanged = close_line_gaps(snapshot.kartas, anchorIndex, false) || stepChanged;
+        stepChanged = reconnect_components(snapshot.kartas, anchorIndex) || stepChanged;
+        if (!stepChanged)
+            break;
+    }
+
+    const int shiftX = anchorX0 - snapshot.kartas[anchorIndex].tileX;
+    const int shiftY = anchorY0 - snapshot.kartas[anchorIndex].tileY;
+    if (shiftX != 0 || shiftY != 0) {
+        for (auto& karta : snapshot.kartas) {
+            karta.tileX += shiftX;
+            karta.tileY += shiftY;
+        }
+    }
+
+    for (size_t i = 0; i < snapshot.kartas.size(); ++i) {
+        if (snapshot.kartas[i].tileX != original[i].first || snapshot.kartas[i].tileY != original[i].second)
+            return true;
+    }
+    return false;
+}
+
 bool reconcile_temporary_kartas(RepositorySnapshot& snapshot, const std::vector<int>& occupiedWorkspaceIds, bool dropInactive) {
     bool changed = false;
     for (auto& karta : snapshot.kartas) {
@@ -103,6 +401,8 @@ bool reconcile_temporary_kartas(RepositorySnapshot& snapshot, const std::vector<
                 ++it;
             }
         }
+        if (compact_karta_tiles(snapshot))
+            changed = true;
     }
     return changed;
 }

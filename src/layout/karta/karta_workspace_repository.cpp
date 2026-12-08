@@ -401,11 +401,28 @@ int KartaWorkspaceRepository::ensureCurrentVisibleKarta() {
     auto records = kartas();
     const auto* active = find_karta(records, snapshot_.activeKartaId);
     const auto nextId = next_karta_id(snapshot_);
-    const auto tileX = active ? active->tileX + 1 : (records.empty() ? 0 : std::max_element(records.begin(), records.end(),
-        [](const auto& lhs, const auto& rhs) {
-            return lhs.tileX < rhs.tileX;
-        })->tileX + 1);
     const auto tileY = active ? active->tileY : 0;
+    int tileX = 0;
+    if (!records.empty()) {
+        bool foundOnRow = false;
+        int maxRowX = 0;
+        for (const auto& record : records) {
+            if (record.tileY != tileY)
+                continue;
+            if (!foundOnRow || record.tileX > maxRowX) {
+                maxRowX = record.tileX;
+                foundOnRow = true;
+            }
+        }
+        if (foundOnRow) {
+            tileX = maxRowX + 1;
+        } else {
+            tileX = std::max_element(records.begin(), records.end(),
+                [](const auto& lhs, const auto& rhs) {
+                    return lhs.tileX < rhs.tileX;
+                })->tileX + 1;
+        }
+    }
 
     const bool hasWindows = std::any_of(visible.begin(), visible.end(), [](const auto& member) {
         const auto workspace = KartaCore::HyprlandRuntime::workspaceById(member.workspaceId);
@@ -524,6 +541,8 @@ void KartaWorkspaceRepository::loadFromDisk() {
     }
 
     snapshot_ = *parsed;
+    if (KartaRepoSnapshot::compact_karta_tiles(snapshot_))
+        flushToDisk();
     spdlog::info("karta_repository: loaded karta_count={} path={}", snapshot_.kartas.size(), repositoryPath());
 }
 
