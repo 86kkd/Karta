@@ -16,6 +16,7 @@
 #include "core/owner_index.h"
 #include "core/service_slot.h"
 #include "core/linked_list.h"
+#include "core/lru_cache.h"
 #include "core/workarea_pager.h"
 #include "model/stack/logic.h"
 #include "model/stack/width.h"
@@ -681,8 +682,17 @@ void test_service_slot() {
 
     KartaCore::ServiceSlot<CounterService> slot;
     expect_true(!slot.hasOwnedInstance(), "service slot starts lazily uninitialized");
+    expect_true(!slot.hasInstance(), "service slot reports no instance before initialization");
+    {
+        CounterService injectedOnly{.value = 55};
+        auto guard = slot.overrideWith(injectedOnly);
+        expect_true(!slot.hasOwnedInstance(), "override alone does not create an owned instance");
+        expect_true(slot.hasInstance(), "override counts as an active instance");
+    }
+    expect_true(!slot.hasInstance(), "dropping override returns slot to empty state");
     slot.get().value = 42;
     expect_true(slot.hasOwnedInstance(), "service slot constructs owned instance on first access");
+    expect_true(slot.hasInstance(), "owned service counts as an active instance");
     expect_eq(slot.get().value, 42, "service slot retains state across reads");
 
     {
@@ -703,7 +713,40 @@ void test_service_slot() {
     expect_eq(slot.get().value, 42, "destroying scoped override restores default owned instance");
     slot.reset();
     expect_true(!slot.hasOwnedInstance(), "reset destroys the owned instance cleanly");
+    expect_true(!slot.hasInstance(), "reset clears active instance state");
     expect_eq(slot.get().value, 7, "subsequent access after reset starts from fresh default state");
+}
+
+void test_lru_cache() {
+    KartaCore::LruCache<std::string, int> cache(2);
+    expect_true(cache.empty(), "lru cache starts empty");
+    expect_eq(cache.capacity(), size_t{2}, "lru cache records capacity");
+
+    cache.put("a", 1);
+    cache.put("b", 2);
+    expect_eq(cache.size(), size_t{2}, "lru cache stores entries up to capacity");
+
+    // Touch "a" so "b" becomes least recently used.
+    const auto* a = cache.find("a");
+    expect_true(a != nullptr && *a == 1, "lru cache hit returns stored value");
+
+    cache.put("c", 3);
+    expect_eq(cache.size(), size_t{2}, "lru cache never exceeds capacity");
+    expect_true(cache.find("b") == nullptr, "lru cache evicts least recently used entry");
+    expect_true(cache.find("a") != nullptr && *cache.find("a") == 1, "lru cache retains recently used entry");
+    expect_true(cache.find("c") != nullptr && *cache.find("c") == 3, "lru cache retains newly inserted entry");
+
+    // Updating an existing key refreshes its value without growing size.
+    cache.put("a", 10);
+    expect_eq(cache.size(), size_t{2}, "updating an existing key preserves cache size");
+    expect_true(cache.find("a") != nullptr && *cache.find("a") == 10, "updating an existing key replaces value");
+
+    cache.clear();
+    expect_true(cache.empty(), "lru cache clear drops all entries");
+
+    KartaCore::LruCache<std::string, int> zeroCap(0);
+    zeroCap.put("x", 9);
+    expect_true(zeroCap.empty(), "zero-capacity lru cache stores nothing");
 }
 
 } // namespace
@@ -726,4 +769,5 @@ void run_core_logic_tests() {
     test_fullsize_deck();
     test_stack_visible_hit_boxes();
     test_service_slot();
+    test_lru_cache();
 }

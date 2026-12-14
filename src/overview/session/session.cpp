@@ -98,6 +98,19 @@ std::vector<KartaLayoutState::KartaTileNode> karta_tiles_from_model(
     return nodes;
 }
 
+void clear_render_session_state() {
+    if (!renderStateSlot().hasInstance())
+        return;
+
+    auto& state = renderState();
+    for (const auto& [monitorId, _scene] : state.scenes()) {
+        if (const auto monitor = KartaCore::HyprlandRuntime::monitorById(monitorId))
+            g_pHyprRenderer->damageMonitor(monitor);
+    }
+    state.clearSessionState();
+    state.setLastOverviewActive(false);
+}
+
 } // namespace
 
 Session::Session(KartaLayoutState::KartaWorkspaceRepository* repository,
@@ -476,6 +489,7 @@ void Session::close(bool acceptSelectionFlag) {
                  static_cast<const void*>(selection && selection->window ? selection->window.get() : nullptr));
     damageMonitors();
     clear();
+    clear_render_session_state();
     Minimap::reset();
 }
 
@@ -491,6 +505,7 @@ void Session::dismiss() {
                  static_cast<const void*>(selection && selection->window ? selection->window.get() : nullptr));
     damageMonitors();
     clear();
+    clear_render_session_state();
 }
 
 } // namespace Overview

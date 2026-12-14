@@ -65,6 +65,10 @@ class ServiceSlot {
         return static_cast<bool>(owned_);
     }
 
+    bool hasInstance() const {
+        return override_ != nullptr || static_cast<bool>(owned_);
+    }
+
     void reset() {
         owned_.reset();
     }

@@ -72,16 +72,18 @@ SP<Render::ITexture> get_text_texture(RenderState& state, const std::string& tex
         return texture;
 
     auto texture = g_pHyprRenderer->renderText(text, color.stripA(), pt, false, "", maxWidth, weight);
-    state.storeTextTexture(key, texture);
+    if (texture)
+        state.storeTextTexture(key, texture);
     return texture;
 }
 
-void draw_text(Render::CRenderContext& ctx, RenderState& state, const std::string& text, const Box& box, const Box& bounds, const CHyprColor& color, int pt, int weight = 400) {
+void draw_text(Render::CRenderContext& ctx, RenderState& state, const std::string& text, const Box& box, const Box& bounds, const CHyprColor& color, int pt, int weight = 400, int stableMaxWidth = 0) {
     const auto clipped = intersectBox(box, bounds);
     if (!clipped || clipped->w <= 4.0 || clipped->h <= 4.0)
         return;
 
-    auto texture = get_text_texture(state, text, color, pt, std::max(1, iround(clipped->w)), weight);
+    const auto textMaxWidth = stableMaxWidth > 0 ? stableMaxWidth : std::max(1, iround(clipped->w));
+    auto texture = get_text_texture(state, text, color, pt, textMaxWidth, weight);
     if (!texture || texture->m_size.x <= 0.0 || texture->m_size.y <= 0.0)
         return;
 
@@ -312,6 +314,25 @@ bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& ta
     return draw_live_window_surface_tree(ctx, target.window, box, bounds, 1.0F, true);
 }
 
+Box title_backdrop_box(const Box& previewBox) {
+    return Box{
+        previewBox.x + Style::kTitleBackdropInset,
+        previewBox.y + Style::kTitleBackdropInset,
+        std::max(24.0, std::min(previewBox.w - Style::kTitleBackdropInset * 2.0,
+                                std::max(Style::kTitleBackdropMinWidth, previewBox.w * Style::kTitleBackdropMaxWidthRatio))),
+        std::min(Style::kTitleBackdropMaxHeight, std::max(Style::kTitleBackdropMinHeight, previewBox.h * Style::kTitleBackdropHeightRatio)),
+    };
+}
+
+Box title_text_box(const Box& titleBackdrop) {
+    return Box{
+        titleBackdrop.x + Style::kTitleTextInsetX,
+        titleBackdrop.y + Style::kTitleTextInsetY,
+        std::max(24.0, titleBackdrop.w - Style::kTitleTextInsetX * 2.0),
+        std::max(14.0, titleBackdrop.h - Style::kTitleTextInsetY * 2.0),
+    };
+}
+
 void draw_window_preview(Render::CRenderContext& ctx, RenderState& state, const SceneTarget& target, const Box& drawBox, const Box& bounds, double overlayAlpha) {
     // The preview draw order is:
     // 1. shadow
@@ -340,28 +361,28 @@ void draw_window_preview(Render::CRenderContext& ctx, RenderState& state, const 
 
     draw_outline_panel(ctx, drawBox, bounds, border, previewShape.round + 2, previewShape.roundingPower);
 
-    const auto titleBackdrop = Box{
-        previewBox.x + Style::kTitleBackdropInset,
-        previewBox.y + Style::kTitleBackdropInset,
-        std::max(24.0, std::min(previewBox.w - Style::kTitleBackdropInset * 2.0,
-                                std::max(Style::kTitleBackdropMinWidth, previewBox.w * Style::kTitleBackdropMaxWidthRatio))),
-        std::min(Style::kTitleBackdropMaxHeight, std::max(Style::kTitleBackdropMinHeight, previewBox.h * Style::kTitleBackdropHeightRatio)),
-    };
+    const auto titleBackdrop = title_backdrop_box(previewBox);
     if (titleBackdrop.w > 8.0 && titleBackdrop.h > 8.0)
         draw_rect(ctx, titleBackdrop,
                   bounds,
                   Style::titleBackdrop(static_cast<float>(0.72 * overlayAlpha)),
                   Style::kTitleBackdropRound);
+    // Rasterize title text against the steady-state card width so opening and
+    // preview transitions scale one cached texture instead of creating a new
+    // texture on every animated frame.
+    const auto steadyTextBox = title_text_box(title_backdrop_box(insetBox(target.box, Style::kPreviewInset, Style::kPreviewInset)));
+    const auto steadyClipped = intersectBox(steadyTextBox, bounds);
+    const int stableTextMaxWidth = steadyClipped && steadyClipped->w > 4.0
+        ? std::max(1, iround(steadyClipped->w))
+        : 0;
     draw_text(ctx, state,
               target.label,
-              {titleBackdrop.x + Style::kTitleTextInsetX,
-               titleBackdrop.y + Style::kTitleTextInsetY,
-               std::max(24.0, titleBackdrop.w - Style::kTitleTextInsetX * 2.0),
-               std::max(14.0, titleBackdrop.h - Style::kTitleTextInsetY * 2.0)},
+              title_text_box(titleBackdrop),
               bounds,
               Style::titleText(static_cast<float>(overlayAlpha)),
               15,
-              500);
+              500,
+              stableTextMaxWidth);
 }
 
 } // namespace

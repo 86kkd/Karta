@@ -282,13 +282,15 @@ KartaCore::Box RenderState::animatedPreviewBox(int kartaId, int monitorId, PHLWI
     return valid_preview_box(box) ? box : fallbackBox;
 }
 
-SP<Render::ITexture> RenderState::findTextTexture(const std::string& key) const {
-    const auto it = textCache_.find(key);
-    return it == textCache_.end() ? nullptr : it->second;
+SP<Render::ITexture> RenderState::findTextTexture(const std::string& key) {
+    const auto* texture = textCache_.find(key);
+    return texture ? *texture : nullptr;
 }
 
 void RenderState::storeTextTexture(std::string key, SP<Render::ITexture> texture) {
-    textCache_[std::move(key)] = std::move(texture);
+    if (!texture)
+        return;
+    textCache_.put(std::move(key), std::move(texture));
 }
 
 void RenderState::clearTextCache() {

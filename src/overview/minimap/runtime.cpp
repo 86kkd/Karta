@@ -8,6 +8,7 @@
 #include "core/monitor_geometry_runtime.h"
 #include "layout/karta/internal.h"
 #include "layout/karta/karta_workspace_repository.h"
+#include "overview/render/state.h"
 #include "overview/session/session.h"
 #include "plugin/config.h"
 #include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
@@ -81,6 +82,8 @@ void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>>
                 desktopFromKarta = -1;
                 desktopFromTile.reset();
                 timer->updateTimeout(std::nullopt);
+                if (!session().active() && renderStateSlot().hasInstance())
+                    renderState().clearTextCache();
                 spdlog::debug("karta_minimap: expired monitor={}", hudMonitor);
             } else if (elapsed < slideEnd || elapsed >= fadeStart) {
                 timer->updateTimeout(std::chrono::milliseconds(16));
@@ -112,6 +115,8 @@ void reset() {
         g_pEventLoopManager->removeTimer(hudTimer);
         hudTimer.reset();
     }
+    if (!session().active() && renderStateSlot().hasInstance())
+        renderState().clearTextCache();
 }
 double alpha(steady_tp now) {
     return opacity(session().active(), switchedAt ? std::chrono::duration<double, std::milli>(now - *switchedAt).count() : -1);

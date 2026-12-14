@@ -44,6 +44,7 @@ add_library(karta SHARED
             src/core/layout_profile.cpp
             src/core/workspace_selector.h
             src/core/linked_list.h
+            src/core/lru_cache.h
             src/overview/navigation/logic.h
             src/overview/navigation/logic.cpp
             src/overview/scene/orientation.h

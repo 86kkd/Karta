@@ -14,6 +14,7 @@
 #include <hyprland/src/render/Framebuffer.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 
+#include "core/lru_cache.h"
 #include "core/service_slot.h"
 #include "overview/render/animation.h"
 #include "overview/scene/scene.h"
@@ -62,9 +63,11 @@ class RenderState {
     bool previewAnimationActive(int monitorId) const;
     KartaCore::Box animatedPreviewBox(int kartaId, int monitorId, PHLWINDOW window, const KartaCore::Box& fallbackBox) const;
 
-    SP<Render::ITexture> findTextTexture(const std::string& key) const;
+    static constexpr size_t kMaxTextCacheEntries = 128;
+
+    SP<Render::ITexture> findTextTexture(const std::string& key);
     void                 storeTextTexture(std::string key, SP<Render::ITexture> texture);
-    void         clearTextCache();
+    void                 clearTextCache();
 
   private:
     std::unordered_map<int, steady_tp>              openedAt_;
@@ -72,7 +75,7 @@ class RenderState {
     std::unordered_map<int, std::vector<SP<Render::IFramebuffer>>> backdropSnapshots_;
     std::unordered_map<int, SelectionPulse>         selectionPulses_;
     std::map<PreviewKey, PreviewAnimation> previewAnimations_;
-    std::unordered_map<std::string, SP<Render::ITexture>> textCache_;
+    KartaCore::LruCache<std::string, SP<Render::ITexture>> textCache_{kMaxTextCacheEntries};
     bool                                            lastOverviewActive_ = false;
 };
 
