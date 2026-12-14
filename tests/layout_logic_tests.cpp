@@ -482,6 +482,61 @@ void test_workspace_controller_navigation_logic() {
               "ephemeral karta can still navigate back to an existing neighbor");
     expect_eq(fromEphemeralBack.targetKartaId, 1, "up from karta 2 returns to karta 1");
 
+    // Workspace lane semantics: horizontal moves stay on the current row and
+    // create at row edges; vertical moves switch rows using each row's most
+    // recently active karta (falling back to horizontally closest).
+    const std::vector<KartaTileNode> laneRows = {
+        {.kartaId = 3, .tileX = 0, .tileY = -1, .ephemeral = false, .lastActiveOrder = 5},
+        {.kartaId = 1, .tileX = 0, .tileY = 0, .ephemeral = false, .lastActiveOrder = 1},
+        {.kartaId = 2, .tileX = 1, .tileY = 0, .ephemeral = false, .lastActiveOrder = 4},
+        {.kartaId = 4, .tileX = 0, .tileY = 1, .ephemeral = false, .lastActiveOrder = 2},
+    };
+    const auto topRowRight = planDirectionalKartaMove(laneRows, 3, Direction::Right);
+    expect_eq(static_cast<int>(topRowRight.action), static_cast<int>(KartaNavigationAction::CreateSynthetic),
+              "moving right from top row edge creates on the right instead of jumping diagonally to lower row");
+    expect_eq(topRowRight.anchorKartaId, 3, "top row right creation anchors on karta 3");
+    expect_eq(static_cast<int>(topRowRight.createDirection), static_cast<int>(Direction::Right),
+              "top row right creation preserves Right direction");
+
+    const auto topRowLeft = planDirectionalKartaMove(laneRows, 3, Direction::Left);
+    expect_eq(static_cast<int>(topRowLeft.action), static_cast<int>(KartaNavigationAction::CreateSynthetic),
+              "moving left from top row edge creates on the left");
+
+    const auto topRowUp = planDirectionalKartaMove(laneRows, 3, Direction::Up);
+    expect_eq(static_cast<int>(topRowUp.action), static_cast<int>(KartaNavigationAction::CreateSynthetic),
+              "moving up from top-most row creates a new row above");
+
+    const auto topRowDownRemembered = planDirectionalKartaMove(laneRows, 3, Direction::Down);
+    expect_eq(static_cast<int>(topRowDownRemembered.action), static_cast<int>(KartaNavigationAction::SelectExisting),
+              "moving down switches to adjacent row below");
+    expect_eq(topRowDownRemembered.targetKartaId, 2,
+              "moving down lands on the target row's most recently active karta");
+
+    const auto midRightUp = planDirectionalKartaMove(laneRows, 2, Direction::Up);
+    expect_eq(static_cast<int>(midRightUp.action), static_cast<int>(KartaNavigationAction::SelectExisting),
+              "moving up from offset column switches to existing upper row");
+    expect_eq(midRightUp.targetKartaId, 3, "moving up from karta 2 switches to upper row karta 3");
+
+    const auto midRightDown = planDirectionalKartaMove(laneRows, 2, Direction::Down);
+    expect_eq(static_cast<int>(midRightDown.action), static_cast<int>(KartaNavigationAction::SelectExisting),
+              "moving down from offset column switches to existing lower row");
+    expect_eq(midRightDown.targetKartaId, 4, "moving down from karta 2 switches to lower row karta 4");
+
+    const auto midRightEdge = planDirectionalKartaMove(laneRows, 2, Direction::Right);
+    expect_eq(static_cast<int>(midRightEdge.action), static_cast<int>(KartaNavigationAction::CreateSynthetic),
+              "moving right from middle row right edge creates on the right");
+
+    const std::vector<KartaTileNode> coldStartRows = {
+        {.kartaId = 3, .tileX = 0, .tileY = -1, .ephemeral = false, .lastActiveOrder = 0},
+        {.kartaId = 1, .tileX = 0, .tileY = 0, .ephemeral = false, .lastActiveOrder = 0},
+        {.kartaId = 2, .tileX = 1, .tileY = 0, .ephemeral = false, .lastActiveOrder = 0},
+    };
+    const auto coldStartDown = planDirectionalKartaMove(coldStartRows, 3, Direction::Down);
+    expect_eq(static_cast<int>(coldStartDown.action), static_cast<int>(KartaNavigationAction::SelectExisting),
+              "cold-start vertical switch selects existing row below");
+    expect_eq(coldStartDown.targetKartaId, 1,
+              "without row history, vertical switch falls back to horizontally closest karta");
+
     const auto numberedExisting = planNumberedKartaMove(grid, 0, 2);
     expect_eq(static_cast<int>(numberedExisting.action), static_cast<int>(KartaNavigationAction::SelectExisting),
               "numbered move selects existing karta in creation order");

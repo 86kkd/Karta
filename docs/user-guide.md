@@ -25,6 +25,12 @@ hl.bind("SUPER + 1", function()
 end)
 ```
 
+Karta workspaces follow the same lane model as windows: kartas are organized
+into horizontal rows. Left and right move within the current row and create a
+temporary blank karta at either end of the row; up and down switch between
+adjacent rows (returning to each row's last active karta) and create a new row
+at the top or bottom edge.
+
 Karta switches slide according to the source and destination positions in the
 karta grid. A karta to the right enters from the right while the current one
 exits left; vertical and diagonal jumps follow their corresponding directions.

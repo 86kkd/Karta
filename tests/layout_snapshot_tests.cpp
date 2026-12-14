@@ -449,7 +449,7 @@ void test_karta_tile_compaction_on_removal() {
         expect_eq(tileOf(repo, 2).second, 0, "right karta stays on y=0");
     }
 
-    // 4. Multi-column interior vertical gap (adjacent column still occupies that row).
+    // 4. Multi-row removal preserves non-empty workspace lanes instead of merging rows vertically.
     {
         RepositorySnapshot repo;
         repo.activeKartaId = 0;
@@ -461,14 +461,15 @@ void test_karta_tile_compaction_on_removal() {
             {4, 0, 2, {{0, 5, false}}, false},
         };
         expect_true(reconcile_temporary_kartas(repo, {1, 2, 4, 5}, true),
-                    "deleting middle cell of one column closes column gap without shifting peer column");
-        expect_eq(tileOf(repo, 0).second, 0, "top-left stays at (0,0)");
-        expect_eq(tileOf(repo, 4).first, 0, "bottom-left stays in col 0");
-        expect_eq(tileOf(repo, 4).second, 1, "bottom-left shifts up into vacated (0,1)");
+                    "deleting one cell from a multi-karta row keeps lower row separate and reconnects horizontally");
+        expect_eq(tileOf(repo, 0).first, 0, "top-left stays at x=0");
+        expect_eq(tileOf(repo, 0).second, 0, "top-left stays on row 0");
         expect_eq(tileOf(repo, 1).first, 1, "top-right stays at x=1");
-        expect_eq(tileOf(repo, 1).second, 0, "top-right stays at y=0");
-        expect_eq(tileOf(repo, 3).first, 1, "mid-right stays at x=1");
-        expect_eq(tileOf(repo, 3).second, 1, "mid-right stays at y=1");
+        expect_eq(tileOf(repo, 1).second, 0, "top-right stays on row 0");
+        expect_eq(tileOf(repo, 3).first, 1, "remaining middle-row karta stays at x=1");
+        expect_eq(tileOf(repo, 3).second, 1, "remaining middle-row karta stays on row 1");
+        expect_eq(tileOf(repo, 4).first, 1, "bottom-row karta shifts horizontally to stay connected under row 1");
+        expect_eq(tileOf(repo, 4).second, 2, "bottom-row karta stays on row 2 instead of merging into row 1");
     }
 
     // 5. Multi-row interior horizontal gap (adjacent row still occupies that column).

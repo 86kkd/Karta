@@ -314,6 +314,8 @@ void KartaWorkspaceRepository::reconcileEmptyKartas(bool dropInactive,
                                                     std::optional<WORKSPACEID> includingWorkspaceId) {
     const auto occupied = occupiedWorkspaceIds(excludingWindow, includingWorkspaceId);
     if (KartaRepoSnapshot::reconcile_temporary_kartas(snapshot_, occupied, dropInactive)) {
+        if (dropInactive)
+            pruneActiveOrderHistory();
         flushToDisk();
         if (dropInactive)
             prune_stale_layout_snapshots(snapshot_);
@@ -338,9 +340,32 @@ void KartaWorkspaceRepository::handleVisibleWorkspaceChange(PHLWORKSPACE workspa
     const auto occupied = occupiedWorkspaceIds();
     const auto activatedId = static_cast<int>(KartaCore::HyprlandRuntime::workspaceId(workspace));
     if (KartaRepoSnapshot::sync_visible_karta(snapshot_, visibleSnapshot, activatedId, occupied)) {
+        recordActiveKarta(snapshot_.activeKartaId);
+        pruneActiveOrderHistory();
         flushToDisk();
         prune_stale_layout_snapshots(snapshot_);
     }
+}
+
+void KartaWorkspaceRepository::recordActiveKarta(int kartaId) {
+    if (kartaId < 0)
+        return;
+    lastActiveOrderByKarta_[kartaId] = ++activeOrderSeq_;
+}
+
+void KartaWorkspaceRepository::pruneActiveOrderHistory() {
+    std::unordered_set<int> liveIds;
+    liveIds.reserve(snapshot_.kartas.size());
+    for (const auto& karta : snapshot_.kartas)
+        liveIds.insert(karta.kartaId);
+    std::erase_if(lastActiveOrderByKarta_, [&](const auto& entry) {
+        return !liveIds.contains(entry.first);
+    });
+}
+
+uint64_t KartaWorkspaceRepository::activeOrderFor(int kartaId) const {
+    const auto it = lastActiveOrderByKarta_.find(kartaId);
+    return it == lastActiveOrderByKarta_.end() ? 0 : it->second;
 }
 
 void KartaWorkspaceRepository::promoteWorkspace(WORKSPACEID workspaceId) {
@@ -364,15 +389,21 @@ int KartaWorkspaceRepository::activeKartaId() const {
 std::vector<KartaWorkspaceRecord> KartaWorkspaceRepository::kartas() const {
     std::vector<KartaWorkspaceRecord> records;
     records.reserve(snapshot_.kartas.size());
-    for (const auto& karta : snapshot_.kartas)
-        records.push_back(from_snapshot(karta));
+    for (const auto& karta : snapshot_.kartas) {
+        auto record = from_snapshot(karta);
+        record.lastActiveOrder = activeOrderFor(record.kartaId);
+        records.push_back(std::move(record));
+    }
     return records;
 }
 
 std::optional<KartaWorkspaceRecord> KartaWorkspaceRepository::find(int kartaId) const {
     for (const auto& karta : snapshot_.kartas) {
-        if (karta.kartaId == kartaId)
-            return from_snapshot(karta);
+        if (karta.kartaId == kartaId) {
+            auto record = from_snapshot(karta);
+            record.lastActiveOrder = activeOrderFor(record.kartaId);
+            return record;
+        }
     }
     return std::nullopt;
 }
@@ -410,6 +441,7 @@ int KartaWorkspaceRepository::ensureCurrentVisibleKarta() {
     for (const auto& karta : snapshot_.kartas) {
         if (members_match(from_snapshot(karta).members, visible)) {
             snapshot_.activeKartaId = karta.kartaId;
+            recordActiveKarta(karta.kartaId);
             // Imported native workspace combinations may share an entire
             // monitor. Preserve what is visible and give older groups their
             // own empty backing workspaces before exposing the karta graph.
@@ -461,6 +493,7 @@ int KartaWorkspaceRepository::ensureCurrentVisibleKarta() {
         .ephemeral = !records.empty() && !hasWindows,
     }));
     snapshot_.activeKartaId = nextId;
+    recordActiveKarta(nextId);
     KartaRepoSnapshot::make_members_exclusive(snapshot_, nextId,
                                                    static_cast<int>(next_workspace_id(snapshot_)));
     refreshTemporaryKartas(true);
@@ -519,6 +552,7 @@ void KartaWorkspaceRepository::commitSyntheticKartas(const std::vector<Synthetic
     for (const auto& karta : records)
         snapshot_.kartas.push_back(to_snapshot(karta));
     snapshot_.activeKartaId = activeKartaId;
+    recordActiveKarta(activeKartaId);
     refreshTemporaryKartas(true);
     flushToDisk();
 }
@@ -526,6 +560,7 @@ void KartaWorkspaceRepository::commitSyntheticKartas(const std::vector<Synthetic
 void KartaWorkspaceRepository::markActive(int kartaId) {
     initialize();
     snapshot_.activeKartaId = kartaId;
+    recordActiveKarta(kartaId);
     refreshTemporaryKartas(true);
     flushToDisk();
 }
@@ -565,6 +600,9 @@ void KartaWorkspaceRepository::loadFromDisk() {
     }
 
     snapshot_ = *parsed;
+    activeOrderSeq_ = 0;
+    lastActiveOrderByKarta_.clear();
+    recordActiveKarta(snapshot_.activeKartaId);
     if (KartaRepoSnapshot::compact_karta_tiles(snapshot_))
         flushToDisk();
     spdlog::info("karta_repository: loaded karta_count={} path={}", snapshot_.kartas.size(), repositoryPath());

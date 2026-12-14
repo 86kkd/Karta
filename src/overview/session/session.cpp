@@ -81,18 +81,23 @@ bool try_select_origin_workspace(Model& model, int kartaId) {
 
 std::vector<KartaLayoutState::KartaTileNode> karta_tiles_from_model(
     const Model& model,
-    const KartaLayoutState::KartaWorkspaceRepository& repo) {
+    const KartaLayoutState::KartaWorkspaceRepository& repo,
+    const std::unordered_map<int, uint64_t>& previewActiveOrder) {
     const auto& graph = model.kartaGraph();
     std::vector<KartaLayoutState::KartaTileNode> nodes;
     nodes.reserve(graph.size());
     for (const auto& entry : graph) {
         const auto record = repo.find(entry.kartaId);
+        uint64_t activeOrder = record ? record->lastActiveOrder : 0;
+        if (const auto it = previewActiveOrder.find(entry.kartaId); it != previewActiveOrder.end())
+            activeOrder = std::max(activeOrder, it->second);
         nodes.push_back({
             .kartaId = entry.kartaId,
             .tileX = entry.tileX,
             .tileY = entry.tileY,
             .ephemeral = entry.synthetic || (record && record->ephemeral),
             .synthetic = entry.synthetic,
+            .lastActiveOrder = activeOrder,
         });
     }
     return nodes;
@@ -155,6 +160,8 @@ void Session::clear() {
     model_.clear();
     originKartaId_ = INVALID_KARTA_ID;
     viewKartaId_ = INVALID_KARTA_ID;
+    previewActiveSeq_ = 0;
+    previewActiveOrder_.clear();
     pendingKartas_.clear();
 }
 
@@ -224,6 +231,16 @@ void Session::open() {
     const auto origin = SessionEffects::captureOrigin();
     originKartaId_ = kartaRepo().ensureCurrentVisibleKarta();
     viewKartaId_ = originKartaId_;
+    previewActiveOrder_.clear();
+    previewActiveSeq_ = 0;
+    for (const auto& record : kartaRepo().kartas()) {
+        if (record.lastActiveOrder > 0) {
+            previewActiveOrder_[record.kartaId] = record.lastActiveOrder;
+            previewActiveSeq_ = std::max(previewActiveSeq_, record.lastActiveOrder);
+        }
+    }
+    if (viewKartaId_ >= 0)
+        previewActiveOrder_[viewKartaId_] = ++previewActiveSeq_;
     model_.setOrigin(origin.monitorId, origin.workspaceId, origin.window);
     pendingKartas_.clear();
     model_.rebuild(pendingKartas_, viewKartaId_);
@@ -236,6 +253,8 @@ void Session::open() {
     if (const auto selectionKartaId = model_.selectionKartaId();
         selectionKartaId && *selectionKartaId != viewKartaId_) {
         viewKartaId_ = *selectionKartaId;
+        if (viewKartaId_ >= 0)
+            previewActiveOrder_[viewKartaId_] = ++previewActiveSeq_;
         model_.rebuild(pendingKartas_, viewKartaId_);
         (void)selectKarta(viewKartaId_, model_.origin().monitorId);
     }
@@ -319,6 +338,8 @@ bool Session::switchPreviewKarta(int kartaId, int preferredMonitorId, bool keepS
     if (keepSelectedPending)
         std::erase_if(pendingKartas_, [&](const auto& pending) { return pending.karta.kartaId != kartaId; });
     viewKartaId_ = kartaId;
+    if (viewKartaId_ >= 0)
+        previewActiveOrder_[viewKartaId_] = ++previewActiveSeq_;
     model_.rebuild(pendingKartas_, viewKartaId_);
     if (kartaChanged)
         renderState().rebuildPreviewAnimations(model_);
@@ -339,7 +360,7 @@ bool Session::moveKartaSelection(Direction direction) {
     auto& repo = kartaRepo();
     repo.refreshTemporaryKartas();
     const auto plan = KartaLayoutState::planDirectionalKartaMove(
-        karta_tiles_from_model(model_, repo), *currentKartaId, direction);
+        karta_tiles_from_model(model_, repo, previewActiveOrder_), *currentKartaId, direction);
 
     const auto preferredMonitorId = currentSelection->monitorId;
     if (plan.action == KartaLayoutState::KartaNavigationAction::SelectExisting) {
@@ -389,7 +410,7 @@ bool Session::selectKartaNumber(int number) {
     repo.refreshTemporaryKartas();
     const auto currentKartaId = model_.selectionKartaId().value_or(viewKartaId_);
     const auto plan = KartaLayoutState::planNumberedKartaMove(
-        karta_tiles_from_model(model_, repo), currentKartaId, number);
+        karta_tiles_from_model(model_, repo, previewActiveOrder_), currentKartaId, number);
     if (plan.action == KartaLayoutState::KartaNavigationAction::None)
         return false;
 

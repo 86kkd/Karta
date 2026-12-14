@@ -9,6 +9,9 @@
  */
 #pragma once
 
+#include <cstdint>
+#include <unordered_map>
+
 #include "core/direction.h"
 #include "core/service_slot.h"
 #include "overview/model/model.h"
@@ -57,6 +60,8 @@ class Session {
     Model                 model_;
     int                   originKartaId_ = INVALID_KARTA_ID;
     int                   viewKartaId_ = INVALID_KARTA_ID;
+    uint64_t              previewActiveSeq_ = 0;
+    std::unordered_map<int, uint64_t> previewActiveOrder_;
     std::vector<KartaLayoutState::SyntheticKartaWorkspace> pendingKartas_;
 };
 

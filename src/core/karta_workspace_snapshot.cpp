@@ -357,7 +357,8 @@ bool compact_karta_tiles(RepositorySnapshot& snapshot) {
     for (size_t iter = 0; iter < maxIterations; ++iter) {
         bool stepChanged = false;
         stepChanged = compress_empty_axes(snapshot.kartas) || stepChanged;
-        stepChanged = close_line_gaps(snapshot.kartas, anchorIndex, true) || stepChanged;
+        // Preserve each row as an independent workspace lane: only close
+        // intra-row horizontal gaps; empty rows are already collapsed above.
         stepChanged = close_line_gaps(snapshot.kartas, anchorIndex, false) || stepChanged;
         stepChanged = reconnect_components(snapshot.kartas, anchorIndex) || stepChanged;
         if (!stepChanged)

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <hyprland/src/SharedDefs.hpp>
@@ -27,6 +29,7 @@ struct KartaWorkspaceRecord {
     int                                tileY = 0;
     std::vector<KartaWorkspaceMember> members;
     bool                               ephemeral = false;
+    uint64_t                           lastActiveOrder = 0;
 };
 
 struct SyntheticKartaWorkspace {
@@ -97,6 +100,9 @@ class KartaWorkspaceRepository {
                               PHLWINDOW excludingWindow = nullptr,
                               std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt);
     void handleVisibleWorkspaceChange(PHLWORKSPACE workspace);
+    void recordActiveKarta(int kartaId);
+    void pruneActiveOrderHistory();
+    uint64_t activeOrderFor(int kartaId) const;
     void loadFromDisk();
     void flushToDisk() const;
 
@@ -107,6 +113,8 @@ class KartaWorkspaceRepository {
     CHyprSignalListener windowActive_;
     int transitionDepth_ = 0;
     bool initialized_ = false;
+    uint64_t activeOrderSeq_ = 0;
+    std::unordered_map<int, uint64_t> lastActiveOrderByKarta_;
     KartaRepoSnapshot::RepositorySnapshot snapshot_;
 };
 

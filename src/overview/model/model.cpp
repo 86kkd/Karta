@@ -16,6 +16,7 @@
 
 #include "core/hyprland_runtime.h"
 #include "layout/karta/internal.h"
+#include "layout/karta/workspace_controller_logic.h"
 #include "overview/navigation/logic.h"
 #include "overview/model/layout.h"
 #include "overview/scene/layout.h"
@@ -319,27 +320,23 @@ std::optional<int> Model::findAdjacentKarta(int kartaId, Direction direction) co
     if (kartaGraph_.empty())
         return std::nullopt;
 
-    std::vector<OverviewLogic::TargetCandidate> candidates;
-    candidates.reserve(kartaGraph_.size());
-    auto currentIndex = std::optional<size_t>{};
-    for (size_t index = 0; index < kartaGraph_.size(); ++index) {
-        const auto& karta = kartaGraph_[index];
-        candidates.push_back({
-            .monitorId = 0,
-            .box = karta.box,
+    std::vector<KartaLayoutState::KartaTileNode> nodes;
+    nodes.reserve(kartaGraph_.size());
+    for (const auto& karta : kartaGraph_) {
+        nodes.push_back({
+            .kartaId = karta.kartaId,
+            .tileX = karta.tileX,
+            .tileY = karta.tileY,
+            .ephemeral = karta.synthetic,
+            .synthetic = karta.synthetic,
         });
-        if (karta.kartaId == kartaId)
-            currentIndex = index;
     }
 
-    if (!currentIndex)
+    const auto plan = KartaLayoutState::planDirectionalKartaMove(nodes, kartaId, direction);
+    if (plan.action != KartaLayoutState::KartaNavigationAction::SelectExisting)
         return std::nullopt;
 
-    const auto nextIndex = OverviewLogic::pickTargetIndex(candidates, *currentIndex, direction);
-    if (!nextIndex)
-        return std::nullopt;
-
-    return kartaGraph_[*nextIndex].kartaId;
+    return plan.targetKartaId;
 }
 
 std::optional<TargetRef> Model::firstTarget() const {

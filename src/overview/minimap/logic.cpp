@@ -2,7 +2,7 @@
  * @brief Project stable karta coordinates into a bounded local map.
  */
 #include "logic.h"
-#include "overview/navigation/logic.h"
+#include "layout/karta/workspace_controller_logic.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -82,32 +82,36 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
         cells.push_back({.karta = c, .number = static_cast<int>(i + 1), .box = {}, .previewBox = {},
                          .current = c.id == current, .selected = c.id == selected});
     }
-    // Only advertise immediate creation slots. Empty temporary/synthetic pages
+    // Only advertise immediate creation slots using the exact same workspace
+    // lane routing as keyboard navigation. Empty temporary/synthetic pages
     // cannot grow another page, matching the repository's one-empty-page rule.
-    std::vector<OverviewLogic::TargetCandidate> candidates;
-    candidates.reserve(kartas.size());
-    for (const auto& c : kartas)
-        candidates.push_back({.monitorId = 0, .box = {double(c.x) * 128, double(c.y) * 128, 96, 96}});
-    const size_t centerIndex = static_cast<size_t>(anchor - kartas.begin());
-    if (!center.temporary && !center.synthetic) {
-        constexpr std::array<std::pair<int, int>, 4> deltas{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
-        for (const auto& delta : deltas) {
-            const auto direction = delta.first < 0 ? Direction::Left : delta.first > 0 ? Direction::Right :
-                                   delta.second < 0 ? Direction::Up : Direction::Down;
-            // Reuse overview routing: a direction with an existing destination
-            // navigates there, so it must not be advertised as a creation slot.
-            if (OverviewLogic::pickTargetIndex(candidates, centerIndex, direction))
-                continue;
-            const int64_t x = static_cast<int64_t>(center.x) + delta.first;
-            const int64_t y = static_cast<int64_t>(center.y) + delta.second;
-            if (x < INT32_MIN || x > INT32_MAX || y < INT32_MIN || y > INT32_MAX)
-                continue;
-            if (std::none_of(kartas.begin(), kartas.end(), [&](const auto& c) { return c.x == x && c.y == y; })) {
-                Karta slot;
-                slot.x = static_cast<int>(x);
-                slot.y = static_cast<int>(y);
-                cells.push_back({.karta = std::move(slot), .box = {}, .previewBox = {}, .create = true});
-            }
+    std::vector<KartaLayoutState::KartaTileNode> nodes;
+    nodes.reserve(kartas.size());
+    for (const auto& c : kartas) {
+        nodes.push_back({
+            .kartaId = c.id,
+            .tileX = c.x,
+            .tileY = c.y,
+            .ephemeral = c.temporary,
+            .synthetic = c.synthetic,
+        });
+    }
+    constexpr std::array<std::pair<int, int>, 4> deltas{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+    for (const auto& delta : deltas) {
+        const auto direction = delta.first < 0 ? Direction::Left : delta.first > 0 ? Direction::Right :
+                               delta.second < 0 ? Direction::Up : Direction::Down;
+        const auto plan = KartaLayoutState::planDirectionalKartaMove(nodes, center.id, direction);
+        if (plan.action != KartaLayoutState::KartaNavigationAction::CreateSynthetic)
+            continue;
+        const int64_t x = static_cast<int64_t>(center.x) + delta.first;
+        const int64_t y = static_cast<int64_t>(center.y) + delta.second;
+        if (x < INT32_MIN || x > INT32_MAX || y < INT32_MIN || y > INT32_MAX)
+            continue;
+        if (std::none_of(kartas.begin(), kartas.end(), [&](const auto& c) { return c.x == x && c.y == y; })) {
+            Karta slot;
+            slot.x = static_cast<int>(x);
+            slot.y = static_cast<int>(y);
+            cells.push_back({.karta = std::move(slot), .box = {}, .previewBox = {}, .create = true});
         }
     }
     int64_t minX = center.x, maxX = center.x, minY = center.y, maxY = center.y;

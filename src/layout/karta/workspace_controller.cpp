@@ -36,6 +36,7 @@ std::vector<KartaTileNode> to_tile_nodes(const std::vector<KartaWorkspaceRecord>
             .tileY = record.tileY,
             .ephemeral = record.ephemeral,
             .synthetic = false,
+            .lastActiveOrder = record.lastActiveOrder,
         });
     }
     return nodes;

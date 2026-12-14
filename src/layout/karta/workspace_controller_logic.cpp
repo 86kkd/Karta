@@ -1,10 +1,9 @@
 #include "layout/karta/workspace_controller_logic.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <optional>
 #include <vector>
-
-#include "overview/navigation/logic.h"
 
 namespace KartaLayoutState {
 namespace {
@@ -21,6 +20,65 @@ const KartaTileNode* find_node(const std::vector<KartaTileNode>& kartas, int kar
     return it == kartas.end() ? nullptr : &*it;
 }
 
+const KartaTileNode* pick_horizontal_neighbor(const std::vector<KartaTileNode>& kartas,
+                                              const KartaTileNode& current,
+                                              Direction direction) {
+    const bool left = direction == Direction::Left;
+    const KartaTileNode* best = nullptr;
+    for (const auto& candidate : kartas) {
+        if (candidate.kartaId == current.kartaId || candidate.tileY != current.tileY)
+            continue;
+        if (left ? candidate.tileX >= current.tileX : candidate.tileX <= current.tileX)
+            continue;
+        if (!best ||
+            (left ? candidate.tileX > best->tileX : candidate.tileX < best->tileX) ||
+            (candidate.tileX == best->tileX && candidate.kartaId < best->kartaId)) {
+            best = &candidate;
+        }
+    }
+    return best;
+}
+
+const KartaTileNode* pick_vertical_lane_target(const std::vector<KartaTileNode>& kartas,
+                                               const KartaTileNode& current,
+                                               Direction direction) {
+    const bool up = direction == Direction::Up;
+    std::optional<int> targetRowY;
+    for (const auto& candidate : kartas) {
+        if (up ? candidate.tileY >= current.tileY : candidate.tileY <= current.tileY)
+            continue;
+        if (!targetRowY || (up ? candidate.tileY > *targetRowY : candidate.tileY < *targetRowY))
+            targetRowY = candidate.tileY;
+    }
+    if (!targetRowY)
+        return nullptr;
+
+    // Mirror lane switching: land on the target row's most recently active
+    // karta when known, otherwise fall back to the horizontally closest karta.
+    const KartaTileNode* best = nullptr;
+    for (const auto& candidate : kartas) {
+        if (candidate.tileY != *targetRowY)
+            continue;
+        if (!best) {
+            best = &candidate;
+            continue;
+        }
+        if (candidate.lastActiveOrder != best->lastActiveOrder) {
+            if (candidate.lastActiveOrder > best->lastActiveOrder)
+                best = &candidate;
+            continue;
+        }
+        const auto candDist = std::llabs(static_cast<int64_t>(candidate.tileX) - static_cast<int64_t>(current.tileX));
+        const auto bestDist = std::llabs(static_cast<int64_t>(best->tileX) - static_cast<int64_t>(current.tileX));
+        if (candDist < bestDist ||
+            (candDist == bestDist && candidate.tileX < best->tileX) ||
+            (candDist == bestDist && candidate.tileX == best->tileX && candidate.kartaId < best->kartaId)) {
+            best = &candidate;
+        }
+    }
+    return best;
+}
+
 } // namespace
 
 KartaNavigationPlan planDirectionalKartaMove(const std::vector<KartaTileNode>& kartas,
@@ -29,37 +87,23 @@ KartaNavigationPlan planDirectionalKartaMove(const std::vector<KartaTileNode>& k
     if (kartas.empty() || !is_cardinal(direction))
         return {};
 
-    std::vector<OverviewLogic::TargetCandidate> candidates;
-    candidates.reserve(kartas.size());
-    std::optional<size_t> currentIndex;
-    for (size_t index = 0; index < kartas.size(); ++index) {
-        const auto& node = kartas[index];
-        candidates.push_back({
-            .monitorId = 0,
-            .box = {
-                static_cast<double>(node.tileX) * 128.0,
-                static_cast<double>(node.tileY) * 128.0,
-                96.0,
-                96.0,
-            },
-        });
-        if (node.kartaId == currentKartaId)
-            currentIndex = index;
-    }
-
-    if (!currentIndex)
+    const auto* current = find_node(kartas, currentKartaId);
+    if (!current)
         return {};
 
-    if (const auto nextIndex = OverviewLogic::pickTargetIndex(candidates, *currentIndex, direction)) {
+    const KartaTileNode* target = (direction == Direction::Left || direction == Direction::Right)
+        ? pick_horizontal_neighbor(kartas, *current, direction)
+        : pick_vertical_lane_target(kartas, *current, direction);
+    if (target) {
         return {
             .action = KartaNavigationAction::SelectExisting,
-            .targetKartaId = kartas[*nextIndex].kartaId,
+            .targetKartaId = target->kartaId,
         };
     }
 
     // A blank provisional page is already the insertion point. Extending it
     // again would leave an empty hole when a later page receives a window.
-    if (kartas[*currentIndex].ephemeral)
+    if (current->ephemeral || current->synthetic)
         return {};
 
     return {

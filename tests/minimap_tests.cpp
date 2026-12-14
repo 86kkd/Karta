@@ -69,6 +69,33 @@ void run_minimap_tests() {
     const auto gap = layout({makeKarta(1, 0, 0), makeKarta(2, 3, 0)}, 1, 1, area);
     expect_true(std::none_of(gap.cells.begin(), gap.cells.end(), [](const auto& cell) { return cell.create && cell.karta.x == 1; }),
                 "a gap toward an existing destination is not a new-page action");
+
+    // Workspace lane creation slots: horizontal edges advertise `+` even when
+    // another row extends further; vertical directions only advertise `+` at
+    // the top-most / bottom-most row.
+    const auto hasCreateAt = [](const Map& m, int x, int y) {
+        return std::any_of(m.cells.begin(), m.cells.end(), [&](const auto& cell) {
+            return cell.create && cell.karta.x == x && cell.karta.y == y;
+        });
+    };
+    const std::vector<Karta> laneStack = {
+        makeKarta(1, 0, 0),
+        makeKarta(2, 1, 0),
+        makeKarta(3, 0, -1),
+        makeKarta(4, 0, 1),
+    };
+    const auto topRowMap = layout(laneStack, 3, 3, area, MapMode::DesktopCenter);
+    expect_true(hasCreateAt(topRowMap, -1, -1), "top row advertises left creation slot");
+    expect_true(hasCreateAt(topRowMap, 1, -1), "top row advertises right creation slot despite wider row below");
+    expect_true(hasCreateAt(topRowMap, 0, -2), "top-most row advertises upper row creation slot");
+    expect_true(!hasCreateAt(topRowMap, 0, 0), "downward direction to existing row is not a creation slot");
+
+    const auto midRightMap = layout(laneStack, 2, 2, area, MapMode::DesktopCenter);
+    expect_true(hasCreateAt(midRightMap, 2, 0), "middle row right edge advertises right creation slot");
+    expect_true(!hasCreateAt(midRightMap, 1, -1), "middle row does not advertise upper creation slot when upper row exists");
+    expect_true(!hasCreateAt(midRightMap, 1, 1), "middle row does not advertise lower creation slot when lower row exists");
+    expect_true(!hasCreateAt(midRightMap, 0, 0), "leftward direction to existing sibling is not a creation slot");
+
     const auto distant = layout({makeKarta(1, 0, 0), makeKarta(2, 100, -100)}, 1, 1, area);
     expect_true(distant.right && distant.up && !distant.left && !distant.down, "off-map kartas indicate their real directions");
     const auto extreme = layout({makeKarta(1, INT_MIN, INT_MIN), makeKarta(2, INT_MAX, INT_MAX)}, 1, 1, area);

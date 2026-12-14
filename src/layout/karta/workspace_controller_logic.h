@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include "core/direction.h"
@@ -11,11 +12,12 @@
 namespace KartaLayoutState {
 
 struct KartaTileNode {
-    int  kartaId = -1;
-    int  tileX = 0;
-    int  tileY = 0;
-    bool ephemeral = false;
-    bool synthetic = false;
+    int      kartaId = -1;
+    int      tileX = 0;
+    int      tileY = 0;
+    bool     ephemeral = false;
+    bool     synthetic = false;
+    uint64_t lastActiveOrder = 0;
 };
 
 enum class KartaNavigationAction {
