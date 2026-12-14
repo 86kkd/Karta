@@ -39,6 +39,35 @@ const KartaTileNode* pick_horizontal_neighbor(const std::vector<KartaTileNode>& 
     return best;
 }
 
+const KartaTileNode* pick_row_focus_node(const std::vector<KartaTileNode>& kartas,
+                                         int targetRowY,
+                                         const KartaTileNode& reference) {
+    // Mirror lane switching: land on the target row's most recently active
+    // karta when known, otherwise fall back to the horizontally closest karta.
+    const KartaTileNode* best = nullptr;
+    for (const auto& candidate : kartas) {
+        if (candidate.tileY != targetRowY)
+            continue;
+        if (!best) {
+            best = &candidate;
+            continue;
+        }
+        if (candidate.lastActiveOrder != best->lastActiveOrder) {
+            if (candidate.lastActiveOrder > best->lastActiveOrder)
+                best = &candidate;
+            continue;
+        }
+        const auto candDist = std::llabs(static_cast<int64_t>(candidate.tileX) - static_cast<int64_t>(reference.tileX));
+        const auto bestDist = std::llabs(static_cast<int64_t>(best->tileX) - static_cast<int64_t>(reference.tileX));
+        if (candDist < bestDist ||
+            (candDist == bestDist && candidate.tileX < best->tileX) ||
+            (candDist == bestDist && candidate.tileX == best->tileX && candidate.kartaId < best->kartaId)) {
+            best = &candidate;
+        }
+    }
+    return best;
+}
+
 const KartaTileNode* pick_vertical_lane_target(const std::vector<KartaTileNode>& kartas,
                                                const KartaTileNode& current,
                                                Direction direction) {
@@ -53,33 +82,35 @@ const KartaTileNode* pick_vertical_lane_target(const std::vector<KartaTileNode>&
     if (!targetRowY)
         return nullptr;
 
-    // Mirror lane switching: land on the target row's most recently active
-    // karta when known, otherwise fall back to the horizontally closest karta.
-    const KartaTileNode* best = nullptr;
-    for (const auto& candidate : kartas) {
-        if (candidate.tileY != *targetRowY)
-            continue;
-        if (!best) {
-            best = &candidate;
-            continue;
-        }
-        if (candidate.lastActiveOrder != best->lastActiveOrder) {
-            if (candidate.lastActiveOrder > best->lastActiveOrder)
-                best = &candidate;
-            continue;
-        }
-        const auto candDist = std::llabs(static_cast<int64_t>(candidate.tileX) - static_cast<int64_t>(current.tileX));
-        const auto bestDist = std::llabs(static_cast<int64_t>(best->tileX) - static_cast<int64_t>(current.tileX));
-        if (candDist < bestDist ||
-            (candDist == bestDist && candidate.tileX < best->tileX) ||
-            (candDist == bestDist && candidate.tileX == best->tileX && candidate.kartaId < best->kartaId)) {
-            best = &candidate;
-        }
-    }
-    return best;
+    return pick_row_focus_node(kartas, *targetRowY, current);
 }
 
 } // namespace
+
+std::vector<KartaLanePosition> projectLanePositions(const std::vector<KartaTileNode>& kartas,
+                                                    int anchorKartaId) {
+    std::vector<KartaLanePosition> result;
+    if (kartas.empty())
+        return result;
+
+    const auto* anchor = find_node(kartas, anchorKartaId);
+    if (!anchor)
+        anchor = &kartas.front();
+
+    result.reserve(kartas.size());
+    for (const auto& node : kartas) {
+        const auto* rowFocus = node.tileY == anchor->tileY
+            ? anchor
+            : pick_row_focus_node(kartas, node.tileY, *anchor);
+        const int64_t focusX = rowFocus ? static_cast<int64_t>(rowFocus->tileX) : static_cast<int64_t>(node.tileX);
+        result.push_back({
+            .kartaId = node.kartaId,
+            .x = static_cast<int64_t>(node.tileX) - focusX,
+            .y = static_cast<int64_t>(node.tileY),
+        });
+    }
+    return result;
+}
 
 KartaNavigationPlan planDirectionalKartaMove(const std::vector<KartaTileNode>& kartas,
                                                int currentKartaId,

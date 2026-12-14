@@ -526,6 +526,25 @@ void test_workspace_controller_navigation_logic() {
     expect_eq(static_cast<int>(midRightEdge.action), static_cast<int>(KartaNavigationAction::CreateSynthetic),
               "moving right from middle row right edge creates on the right");
 
+    // Lane visual projection aligns every row's active karta on column 0.
+    const auto findPos = [](const std::vector<KartaLanePosition>& positions, int id) -> KartaLanePosition {
+        for (const auto& pos : positions) {
+            if (pos.kartaId == id)
+                return pos;
+        }
+        return {-1, -999, -999};
+    };
+    const auto alignedFromTop = projectLanePositions(laneRows, 3);
+    expect_eq(findPos(alignedFromTop, 3).x, int64_t{0}, "anchor karta 3 sits on aligned column 0");
+    expect_eq(findPos(alignedFromTop, 2).x, int64_t{0}, "lower row active karta 2 aligns directly below karta 3");
+    expect_eq(findPos(alignedFromTop, 1).x, int64_t{-1}, "left sibling karta 1 shifts to column -1");
+    expect_eq(findPos(alignedFromTop, 4).x, int64_t{0}, "bottom row active karta 4 aligns on column 0");
+
+    const auto alignedFromMidLeft = projectLanePositions(laneRows, 1);
+    expect_eq(findPos(alignedFromMidLeft, 1).x, int64_t{0}, "anchor karta 1 sits on aligned column 0");
+    expect_eq(findPos(alignedFromMidLeft, 2).x, int64_t{1}, "right sibling karta 2 sits on column +1");
+    expect_eq(findPos(alignedFromMidLeft, 3).x, int64_t{0}, "upper row active karta 3 aligns directly above karta 1");
+
     const std::vector<KartaTileNode> coldStartRows = {
         {.kartaId = 3, .tileX = 0, .tileY = -1, .ephemeral = false, .lastActiveOrder = 0},
         {.kartaId = 1, .tileX = 0, .tileY = 0, .ephemeral = false, .lastActiveOrder = 0},

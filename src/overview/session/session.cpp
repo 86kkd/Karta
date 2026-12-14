@@ -402,6 +402,11 @@ bool Session::previewKarta(int kartaId) {
     return switchPreviewKarta(kartaId, monitorId);
 }
 
+uint64_t Session::previewActiveOrder(int kartaId) const {
+    const auto it = previewActiveOrder_.find(kartaId);
+    return it == previewActiveOrder_.end() ? 0 : it->second;
+}
+
 bool Session::selectKartaNumber(int number) {
     if (!active_ || number < 1 || number > 10)
         return false;

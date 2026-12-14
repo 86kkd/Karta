@@ -56,6 +56,37 @@ const KartaWorkspaceMember* find_member(const KartaWorkspaceRecord& karta, int m
     return it == karta.members.end() ? nullptr : &*it;
 }
 
+std::optional<KartaLanePosition> find_lane_position(const std::vector<KartaLanePosition>& positions, int kartaId) {
+    const auto it = std::find_if(positions.begin(), positions.end(), [&](const auto& pos) {
+        return pos.kartaId == kartaId;
+    });
+    return it == positions.end() ? std::nullopt : std::optional<KartaLanePosition>{*it};
+}
+
+std::optional<std::pair<int, int>> relative_lane_delta(const std::vector<KartaWorkspaceRecord>& previewKartas,
+                                                       int fromKartaId,
+                                                       int toKartaId) {
+    const auto positions = projectLanePositions(to_tile_nodes(previewKartas), toKartaId);
+    const auto fromPos = find_lane_position(positions, fromKartaId);
+    const auto toPos = find_lane_position(positions, toKartaId);
+    if (!fromPos || !toPos)
+        return std::nullopt;
+    return std::pair<int, int>{
+        static_cast<int>(fromPos->x - toPos->x),
+        static_cast<int>(fromPos->y - toPos->y),
+    };
+}
+
+std::optional<std::pair<int, int>> resolve_previous_hud_tile(const KartaWorkspaceRepository& repo,
+                                                             int activeKartaId,
+                                                             std::optional<std::pair<int, int>> relativeDelta) {
+    if (!relativeDelta)
+        return std::nullopt;
+    const auto active = repo.find(activeKartaId);
+    const int activeY = active ? active->tileY : 0;
+    return std::pair<int, int>{relativeDelta->first, activeY + relativeDelta->second};
+}
+
 PHLWINDOW preferred_window_for_workspace(WORKSPACEID workspaceId) {
     const auto workspace = KartaCore::HyprlandRuntime::workspaceById(workspaceId);
     if (!workspace)
@@ -99,6 +130,11 @@ bool KartaWorkspaceController::activateKarta(int kartaId,
     // Capture the origin before activating any member: native workspace change
     // events can update repository state while the remaining monitors switch.
     const auto sourceKarta = kartaRepo.find(kartaRepo.activeKartaId());
+    const auto lanePositions = sourceKarta
+        ? projectLanePositions(to_tile_nodes(previewKartas), sourceKarta->kartaId)
+        : std::vector<KartaLanePosition>{};
+    const auto sourcePos = sourceKarta ? find_lane_position(lanePositions, sourceKarta->kartaId) : std::nullopt;
+    const auto targetPos = find_lane_position(lanePositions, kartaId);
     const auto transitionGuard = kartaRepo.beginTransition();
 
     std::vector<KartaWorkspaceMember> members;
@@ -143,8 +179,11 @@ bool KartaWorkspaceController::activateKarta(int kartaId,
         const auto incomingWorkspace = monitor->m_activeWorkspace;
         if (sourceKarta && sourceKarta->kartaId != kartaId && incomingWorkspace &&
             outgoingWorkspace != incomingWorkspace) {
-            const auto offset = KartaCore::karta_transition_offset(sourceKarta->tileX, sourceKarta->tileY,
-                                                                       targetKarta->tileX, targetKarta->tileY, monitor->m_size);
+            const int sourceX = sourcePos ? static_cast<int>(sourcePos->x) : sourceKarta->tileX;
+            const int sourceY = sourcePos ? static_cast<int>(sourcePos->y) : sourceKarta->tileY;
+            const int targetX = targetPos ? static_cast<int>(targetPos->x) : targetKarta->tileX;
+            const int targetY = targetPos ? static_cast<int>(targetPos->y) : targetKarta->tileY;
+            const auto offset = KartaCore::karta_transition_offset(sourceX, sourceY, targetX, targetY, monitor->m_size);
             if (offset.x == 0.0 && offset.y == 0.0)
                 continue;
 
@@ -223,10 +262,7 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
         ? preferred_window_for_workspace(targetWorkspaceId)
         : nullptr;
 
-    const auto previousKarta = kartaRepo.find(previousKartaId);
-    const auto previousTile = previousKarta
-        ? std::optional<std::pair<int, int>>{{previousKarta->tileX, previousKarta->tileY}}
-        : std::nullopt;
+    const auto previousDelta = relative_lane_delta(previewKartas, previousKartaId, targetKartaId);
 
     if (!activateKarta(targetKartaId, targetMonitorId, !targetWindow, pending, context))
         return false;
@@ -238,7 +274,9 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
     else
         kartaRepo.markActive(targetKartaId);
 
-    Overview::Minimap::notifySwitch(previousKartaId, kartaRepo.activeKartaId(), previousTile);
+    const auto activeKartaId = kartaRepo.activeKartaId();
+    const auto previousTile = resolve_previous_hud_tile(kartaRepo, activeKartaId, previousDelta);
+    Overview::Minimap::notifySwitch(previousKartaId, activeKartaId, previousTile);
     return finalized;
 }
 
@@ -368,16 +406,14 @@ bool KartaWorkspaceController::moveFocusedWindowToKarta(Direction direction) {
         return false;
     }
 
-    const auto previousKarta = kartaRepo.find(previousKartaId);
-    const auto previousTile = previousKarta
-        ? std::optional<std::pair<int, int>>{{previousKarta->tileX, previousKarta->tileY}}
-        : std::nullopt;
+    const auto previousDelta = relative_lane_delta(previewKartas, previousKartaId, targetKartaId);
 
     if (!pending.empty())
         kartaRepo.commitSyntheticKartas(pending, targetKartaId);
     else
         kartaRepo.markActive(targetKartaId);
 
+    const auto previousTile = resolve_previous_hud_tile(kartaRepo, targetKartaId, previousDelta);
     Overview::Minimap::notifySwitch(previousKartaId, targetKartaId, previousTile);
     return true;
 }

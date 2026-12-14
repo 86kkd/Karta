@@ -285,6 +285,7 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
             .synthetic = false,
             .summary = collected.summary,
             .windowCount = static_cast<int>(collected.windows.size()),
+            .lastActiveOrder = record.lastActiveOrder,
         });
         windowsByKarta.emplace(record.kartaId, std::move(collected));
     }
@@ -293,6 +294,7 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
     if (inOverview) {
         selected = session().model().selectionKartaId().value_or(selected);
         for (const auto& node : session().model().kartaGraph()) {
+            const auto previewOrder = session().previewActiveOrder(node.kartaId);
             const auto existing = std::find_if(kartas.begin(), kartas.end(), [&](const auto& c) { return c.id == node.kartaId; });
             if (existing == kartas.end()) {
                 kartas.push_back({
@@ -301,10 +303,12 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
                     .y = node.tileY,
                     .temporary = false,
                     .synthetic = node.synthetic,
+                    .lastActiveOrder = previewOrder,
                 });
             } else {
                 existing->x = node.tileX;
                 existing->y = node.tileY;
+                existing->lastActiveOrder = std::max(existing->lastActiveOrder, previewOrder);
             }
         }
     }
@@ -347,7 +351,14 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
                     .transition = {selectedCell->box, selectedCell->box, now - kMapSelectionDuration},
                 };
             } else if (overviewSelection.kartaId != selectedCell->karta.id || overviewSelection.tile != currentTile) {
-                const auto startBox = boxes_close(overviewSelection.panel, renderMap.map.panel)
+                const auto previousCell = std::find_if(renderMap.map.cells.begin(), renderMap.map.cells.end(),
+                                                       [&](const auto& cell) {
+                                                           return !cell.create && cell.karta.id == overviewSelection.kartaId;
+                                                       });
+                const bool previousStationary = previousCell != renderMap.map.cells.end() &&
+                                                boxes_close(overviewSelection.panel, renderMap.map.panel) &&
+                                                boxes_close(previousCell->box, overviewSelection.transition.to);
+                const auto startBox = previousStationary
                     ? evaluateBoxTransition(overviewSelection.transition, now, kMapSelectionDuration)
                     : resolveSelectionStartBox(renderMap.map, overviewSelection.kartaId, overviewSelection.tile, *selectedCell);
                 overviewSelection = {

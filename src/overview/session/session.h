@@ -36,6 +36,7 @@ class Session {
     bool moveKartaSelection(Direction direction);
     bool selectKartaNumber(int number);
     bool previewKarta(int kartaId);
+    uint64_t previewActiveOrder(int kartaId) const;
     void markInputHandled();
     bool consumeInputHandled(bool released);
     const Model& model() const;

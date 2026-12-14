@@ -3,6 +3,7 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -22,6 +23,7 @@ struct Karta {
     bool        synthetic = false;
     std::string summary{};
     int         windowCount = 0;
+    uint64_t    lastActiveOrder = 0;
 };
 struct Cell {
     Karta          karta;

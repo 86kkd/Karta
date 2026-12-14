@@ -5,13 +5,14 @@
 
 void run_minimap_tests() {
     using namespace Overview::Minimap;
-    const auto makeKarta = [](int id, int x, int y, bool temporary = false, bool synthetic = false) {
+    const auto makeKarta = [](int id, int x, int y, bool temporary = false, bool synthetic = false, uint64_t lastActiveOrder = 0) {
         Karta k;
         k.id = id;
         k.x = x;
         k.y = y;
         k.temporary = temporary;
         k.synthetic = synthetic;
+        k.lastActiveOrder = lastActiveOrder;
         return k;
     };
     const KartaCore::Box area{10, 20, 1000, 700};
@@ -79,26 +80,36 @@ void run_minimap_tests() {
         });
     };
     const std::vector<Karta> laneStack = {
-        makeKarta(1, 0, 0),
-        makeKarta(2, 1, 0),
-        makeKarta(3, 0, -1),
-        makeKarta(4, 0, 1),
+        makeKarta(1, 0, 0, false, false, 1),
+        makeKarta(2, 1, 0, false, false, 4),
+        makeKarta(3, 0, -1, false, false, 5),
+        makeKarta(4, 0, 1, false, false, 2),
     };
     const auto topRowMap = layout(laneStack, 3, 3, area, MapMode::DesktopCenter);
     expect_true(hasCreateAt(topRowMap, -1, -1), "top row advertises left creation slot");
     expect_true(hasCreateAt(topRowMap, 1, -1), "top row advertises right creation slot despite wider row below");
     expect_true(hasCreateAt(topRowMap, 0, -2), "top-most row advertises upper row creation slot");
     expect_true(!hasCreateAt(topRowMap, 0, 0), "downward direction to existing row is not a creation slot");
+    expect_near(find(topRowMap, 3).box.x, find(topRowMap, 2).box.x, 1e-9,
+                "active karta of lower row aligns directly beneath upper active karta");
+    expect_near(find(topRowMap, 2).box.x, find(topRowMap, 4).box.x, 1e-9,
+                "active kartas of all rows share one vertical spine");
+    expect_true(find(topRowMap, 1).box.x < find(topRowMap, 2).box.x,
+                "non-active sibling sits to the left of its row's active karta");
 
     const auto midRightMap = layout(laneStack, 2, 2, area, MapMode::DesktopCenter);
-    expect_true(hasCreateAt(midRightMap, 2, 0), "middle row right edge advertises right creation slot");
-    expect_true(!hasCreateAt(midRightMap, 1, -1), "middle row does not advertise upper creation slot when upper row exists");
-    expect_true(!hasCreateAt(midRightMap, 1, 1), "middle row does not advertise lower creation slot when lower row exists");
-    expect_true(!hasCreateAt(midRightMap, 0, 0), "leftward direction to existing sibling is not a creation slot");
+    expect_true(hasCreateAt(midRightMap, 1, 0), "middle row right edge advertises right creation slot beside aligned column 0");
+    expect_true(!hasCreateAt(midRightMap, 0, -1), "middle row does not advertise upper creation slot when upper row exists");
+    expect_true(!hasCreateAt(midRightMap, 0, 1), "middle row does not advertise lower creation slot when lower row exists");
+    expect_true(!hasCreateAt(midRightMap, -1, 0), "leftward direction to existing sibling is not a creation slot");
+    expect_near(find(midRightMap, 3).box.x, find(midRightMap, 2).box.x, 1e-9,
+                "upper row active karta aligns directly above middle-row right karta");
+    expect_near(find(midRightMap, 4).box.x, find(midRightMap, 2).box.x, 1e-9,
+                "lower row active karta aligns directly below middle-row right karta");
 
-    const auto distant = layout({makeKarta(1, 0, 0), makeKarta(2, 100, -100)}, 1, 1, area);
+    const auto distant = layout({makeKarta(1, 0, 0), makeKarta(2, 0, -100), makeKarta(3, 100, 0)}, 1, 1, area);
     expect_true(distant.right && distant.up && !distant.left && !distant.down, "off-map kartas indicate their real directions");
-    const auto extreme = layout({makeKarta(1, INT_MIN, INT_MIN), makeKarta(2, INT_MAX, INT_MAX)}, 1, 1, area);
+    const auto extreme = layout({makeKarta(1, INT_MIN, INT_MIN), makeKarta(2, INT_MAX, INT_MIN), makeKarta(3, INT_MAX, INT_MAX)}, 1, 1, area);
     expect_true(extreme.right && extreme.down, "extreme sparse coordinates do not overflow");
     for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewCompact}) {
         for (const auto& bounds : std::vector<KartaCore::Box>{{0, 0, 180, 180}, {0, 0, 600, 1000}}) {

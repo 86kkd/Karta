@@ -33,6 +33,18 @@ struct KartaNavigationPlan {
     Direction              createDirection = Direction::Right;
 };
 
+struct KartaLanePosition {
+    int     kartaId = -1;
+    int64_t x = 0;
+    int64_t y = 0;
+};
+
+// Project karta coordinates into workspace-lane visual space anchored at
+// `anchorKartaId`: every row shifts horizontally so its active/focused karta
+// aligns on column 0 directly above/below the anchor.
+std::vector<KartaLanePosition> projectLanePositions(const std::vector<KartaTileNode>& kartas,
+                                                    int anchorKartaId);
+
 // Plan moving from `currentKartaId` in a cardinal direction across the karta
 // tile grid, respecting the one-empty-page boundary when creating at an edge.
 KartaNavigationPlan planDirectionalKartaMove(const std::vector<KartaTileNode>& kartas,

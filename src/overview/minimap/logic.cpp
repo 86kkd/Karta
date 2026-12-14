@@ -75,16 +75,6 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
     if (anchor == kartas.end())
         anchor = kartas.begin();
     const Karta center = *anchor;
-    std::vector<Cell> cells;
-    cells.reserve(kartas.size() + 4);
-    for (size_t i = 0; i < kartas.size(); ++i) {
-        const auto& c = kartas[i];
-        cells.push_back({.karta = c, .number = static_cast<int>(i + 1), .box = {}, .previewBox = {},
-                         .current = c.id == current, .selected = c.id == selected});
-    }
-    // Only advertise immediate creation slots using the exact same workspace
-    // lane routing as keyboard navigation. Empty temporary/synthetic pages
-    // cannot grow another page, matching the repository's one-empty-page rule.
     std::vector<KartaLayoutState::KartaTileNode> nodes;
     nodes.reserve(kartas.size());
     for (const auto& c : kartas) {
@@ -94,8 +84,35 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
             .tileY = c.y,
             .ephemeral = c.temporary,
             .synthetic = c.synthetic,
+            .lastActiveOrder = c.lastActiveOrder,
         });
     }
+    const auto projected = KartaLayoutState::projectLanePositions(nodes, center.id);
+
+    struct LayoutEntry {
+        Cell    cell;
+        int64_t x = 0;
+        int64_t y = 0;
+    };
+    std::vector<LayoutEntry> entries;
+    entries.reserve(kartas.size() + 4);
+    for (size_t i = 0; i < kartas.size(); ++i) {
+        Karta aligned = kartas[i];
+        const int64_t alignedX = i < projected.size() ? projected[i].x : static_cast<int64_t>(aligned.x);
+        const int64_t alignedY = i < projected.size() ? projected[i].y : static_cast<int64_t>(aligned.y);
+        aligned.x = static_cast<int>(std::clamp<int64_t>(alignedX, INT32_MIN, INT32_MAX));
+        aligned.y = static_cast<int>(std::clamp<int64_t>(alignedY, INT32_MIN, INT32_MAX));
+        entries.push_back({
+            .cell = {.karta = std::move(aligned), .number = static_cast<int>(i + 1), .box = {}, .previewBox = {},
+                     .current = kartas[i].id == current, .selected = kartas[i].id == selected},
+            .x = alignedX,
+            .y = alignedY,
+        });
+    }
+
+    // Only advertise immediate creation slots using the exact same workspace
+    // lane routing as keyboard navigation. The selected anchor always sits at
+    // lane-aligned column 0 so upper/lower focused kartas stay vertically adjacent.
     constexpr std::array<std::pair<int, int>, 4> deltas{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
     for (const auto& delta : deltas) {
         const auto direction = delta.first < 0 ? Direction::Left : delta.first > 0 ? Direction::Right :
@@ -103,24 +120,28 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
         const auto plan = KartaLayoutState::planDirectionalKartaMove(nodes, center.id, direction);
         if (plan.action != KartaLayoutState::KartaNavigationAction::CreateSynthetic)
             continue;
-        const int64_t x = static_cast<int64_t>(center.x) + delta.first;
+        const int64_t x = static_cast<int64_t>(delta.first);
         const int64_t y = static_cast<int64_t>(center.y) + delta.second;
         if (x < INT32_MIN || x > INT32_MAX || y < INT32_MIN || y > INT32_MAX)
             continue;
-        if (std::none_of(kartas.begin(), kartas.end(), [&](const auto& c) { return c.x == x && c.y == y; })) {
+        if (std::none_of(entries.begin(), entries.end(), [&](const auto& entry) { return entry.x == x && entry.y == y; })) {
             Karta slot;
             slot.x = static_cast<int>(x);
             slot.y = static_cast<int>(y);
-            cells.push_back({.karta = std::move(slot), .box = {}, .previewBox = {}, .create = true});
+            entries.push_back({
+                .cell = {.karta = std::move(slot), .box = {}, .previewBox = {}, .create = true},
+                .x = x,
+                .y = y,
+            });
         }
     }
-    int64_t minX = center.x, maxX = center.x, minY = center.y, maxY = center.y;
-    for (const auto& cell : cells) {
-        minX = std::min(minX, int64_t(cell.karta.x)); maxX = std::max(maxX, int64_t(cell.karta.x));
-        minY = std::min(minY, int64_t(cell.karta.y)); maxY = std::max(maxY, int64_t(cell.karta.y));
+    int64_t minX = 0, maxX = 0, minY = center.y, maxY = center.y;
+    for (const auto& entry : entries) {
+        minX = std::min(minX, entry.x); maxX = std::max(maxX, entry.x);
+        minY = std::min(minY, entry.y); maxY = std::max(maxY, entry.y);
     }
     // Keep readable cells instead of shrinking a sparse world into tiny dots.
-    if (maxX - minX > 4) { minX = int64_t(center.x) - 2; maxX = int64_t(center.x) + 2; }
+    if (maxX - minX > 4) { minX = -2; maxX = 2; }
     if (maxY - minY > 4) { minY = int64_t(center.y) - 2; maxY = int64_t(center.y) + 2; }
     const double columns = static_cast<double>(maxX - minX + 1);
     const double rows = static_cast<double>(maxY - minY + 1);
@@ -169,17 +190,18 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
     const double previewInset = desktopCenter ? std::max(3.0, 5.0 * scale) : std::max(2.0, 3.0 * scale);
     const double labelStripH = desktopCenter ? std::max(16.0, 24.0 * scale) : 0.0;
 
-    for (auto cell : cells) {
-        if (cell.karta.x < minX || cell.karta.x > maxX || cell.karta.y < minY || cell.karta.y > maxY) {
+    for (auto entry : entries) {
+        auto& cell = entry.cell;
+        if (entry.x < minX || entry.x > maxX || entry.y < minY || entry.y > maxY) {
             if (!cell.create) {
-                map.left |= cell.karta.x < minX; map.right |= cell.karta.x > maxX;
-                map.up |= cell.karta.y < minY; map.down |= cell.karta.y > maxY;
+                map.left |= entry.x < minX; map.right |= entry.x > maxX;
+                map.up |= entry.y < minY; map.down |= entry.y > maxY;
             }
             continue;
         }
         cell.box = {
-            gridOriginX + static_cast<double>(int64_t(cell.karta.x) - minX) * (cardW + gap),
-            gridOriginY + static_cast<double>(int64_t(cell.karta.y) - minY) * (cardH + gap),
+            gridOriginX + static_cast<double>(entry.x - minX) * (cardW + gap),
+            gridOriginY + static_cast<double>(entry.y - minY) * (cardH + gap),
             cardW,
             cardH,
         };
@@ -189,7 +211,7 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
             std::max(1.0, cell.box.w - previewInset * 2.0),
             std::max(1.0, cell.box.h - previewInset * 2.0 - labelStripH),
         };
-        map.cells.push_back(cell);
+        map.cells.push_back(std::move(cell));
     }
     return map;
 }
