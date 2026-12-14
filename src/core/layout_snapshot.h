@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "types.h"
@@ -57,5 +58,6 @@ using RepositorySnapshot = std::unordered_map<int, KartaSnapshot>;
 
 std::string serialize_repository(const RepositorySnapshot &snapshots);
 std::optional<RepositorySnapshot> deserialize_repository(std::string_view data);
+bool prune_repository(RepositorySnapshot &snapshots, const std::unordered_set<int> &validWorkspaceIds);
 
 } // namespace KartaLayoutSnapshot

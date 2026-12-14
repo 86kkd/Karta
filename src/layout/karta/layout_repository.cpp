@@ -62,6 +62,13 @@ void WorkspaceLayoutRepository::erase(int workspaceId) {
     flushToDisk();
 }
 
+void WorkspaceLayoutRepository::prune(const std::unordered_set<int> &validWorkspaceIds) {
+    initialize();
+    if (!KartaLayoutSnapshot::prune_repository(snapshots_, validWorkspaceIds))
+        return;
+    flushToDisk();
+}
+
 void WorkspaceLayoutRepository::flush() const {
     if (!initialized_)
         return;

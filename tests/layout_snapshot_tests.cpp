@@ -561,6 +561,27 @@ void test_karta_tile_compaction_on_removal() {
     }
 }
 
+void test_snapshot_prunes_stale_workspaces() {
+    using namespace KartaLayoutSnapshot;
+
+    RepositorySnapshot repository;
+    KartaSnapshot ws1;
+    ws1.workspaceId = 1;
+    KartaSnapshot ws2;
+    ws2.workspaceId = 2;
+    KartaSnapshot ws9;
+    ws9.workspaceId = 9;
+    repository.emplace(1, std::move(ws1));
+    repository.emplace(2, std::move(ws2));
+    repository.emplace(9, std::move(ws9));
+
+    expect_true(prune_repository(repository, {1, 9}), "pruning removes snapshots for unreferenced workspaces");
+    expect_eq(repository.size(), size_t{2}, "pruning retains valid workspace snapshots");
+    expect_true(repository.contains(1) && repository.contains(9), "valid workspace ids remain in repository");
+    expect_true(!repository.contains(2), "stale workspace id is removed from repository");
+    expect_true(!prune_repository(repository, {1, 9}), "pruning is idempotent when all snapshots are valid");
+}
+
 void test_karta_workspace_snapshot_rejects_missing_active_line() {
     const auto parsed = KartaRepoSnapshot::deserialize_repository(
         "VERSION 1\n"
@@ -578,6 +599,7 @@ void run_layout_snapshot_tests() {
     test_snapshot_preserves_mixed_window_key_versions();
     test_snapshot_rejects_invalid_version();
     test_snapshot_rejects_malformed_stack_line();
+    test_snapshot_prunes_stale_workspaces();
     test_karta_workspace_snapshot_round_trip();
     test_temporary_karta_lifecycle();
     test_temporary_karta_sync_visible_departure();

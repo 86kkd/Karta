@@ -32,6 +32,11 @@ void StackLabelDecoration::configure(DeckLabelEdge nextEdge, double nextSpan) {
         return;
     edge = nextEdge;
     exposedSpan = nextSpan;
+    if (edge == DeckLabelEdge::None) {
+        texture.reset();
+        cachedWidth = 0;
+        cachedFontSize = 0;
+    }
     damageEntire();
 }
 

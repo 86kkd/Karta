@@ -8,6 +8,7 @@
 #include <spdlog/spdlog.h>
 #include <string>
 #include <system_error>
+#include <unordered_set>
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/event/EventBus.hpp>
@@ -16,6 +17,7 @@
 
 #include "core/hyprland_runtime.h"
 #include "internal.h"
+#include "layout_repository.h"
 
 namespace KartaLayoutState {
 namespace {
@@ -209,6 +211,22 @@ void apply_preview_insertions(std::vector<KartaWorkspaceRecord>& kartas, const s
         apply_preview_insertion(kartas, synthetic);
 }
 
+void prune_stale_layout_snapshots(const KartaRepoSnapshot::RepositorySnapshot& snapshot) {
+    if (!g_pCompositor || !repositorySlot().hasInstance())
+        return;
+
+    std::unordered_set<int> validWorkspaces;
+    for (const auto& workspaceRef : KartaCore::HyprlandRuntime::workspaces()) {
+        if (const auto workspace = workspaceRef.lock())
+            validWorkspaces.insert(static_cast<int>(KartaCore::HyprlandRuntime::workspaceId(workspace)));
+    }
+    for (const auto& karta : snapshot.kartas) {
+        for (const auto& member : karta.members)
+            validWorkspaces.insert(member.workspaceId);
+    }
+    repository().prune(validWorkspaces);
+}
+
 } // namespace
 
 KartaCore::ServiceSlot<KartaWorkspaceRepository>& kartaRepositorySlot() {
@@ -226,6 +244,7 @@ void KartaWorkspaceRepository::initialize() {
 
     initialized_ = true;
     loadFromDisk();
+    prune_stale_layout_snapshots(snapshot_);
     windowOpen_ = Event::bus()->m_events.window.openLate.listen([this](PHLWINDOW window) {
         if (window)
             promoteWorkspace(KartaCore::HyprlandRuntime::windowWorkspaceId(window));
@@ -294,8 +313,11 @@ void KartaWorkspaceRepository::reconcileEmptyKartas(bool dropInactive,
                                                     PHLWINDOW excludingWindow,
                                                     std::optional<WORKSPACEID> includingWorkspaceId) {
     const auto occupied = occupiedWorkspaceIds(excludingWindow, includingWorkspaceId);
-    if (KartaRepoSnapshot::reconcile_temporary_kartas(snapshot_, occupied, dropInactive))
+    if (KartaRepoSnapshot::reconcile_temporary_kartas(snapshot_, occupied, dropInactive)) {
         flushToDisk();
+        if (dropInactive)
+            prune_stale_layout_snapshots(snapshot_);
+    }
 }
 
 void KartaWorkspaceRepository::handleVisibleWorkspaceChange(PHLWORKSPACE workspace) {
@@ -315,8 +337,10 @@ void KartaWorkspaceRepository::handleVisibleWorkspaceChange(PHLWORKSPACE workspa
 
     const auto occupied = occupiedWorkspaceIds();
     const auto activatedId = static_cast<int>(KartaCore::HyprlandRuntime::workspaceId(workspace));
-    if (KartaRepoSnapshot::sync_visible_karta(snapshot_, visibleSnapshot, activatedId, occupied))
+    if (KartaRepoSnapshot::sync_visible_karta(snapshot_, visibleSnapshot, activatedId, occupied)) {
         flushToDisk();
+        prune_stale_layout_snapshots(snapshot_);
+    }
 }
 
 void KartaWorkspaceRepository::promoteWorkspace(WORKSPACEID workspaceId) {

@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <unordered_set>
 
 #include "core/layout_snapshot.h"
 #include "core/service_slot.h"
@@ -16,6 +17,7 @@ public:
     std::optional<KartaLayoutSnapshot::KartaSnapshot> find(int workspaceId) const;
     void upsert(KartaLayoutSnapshot::KartaSnapshot snapshot);
     void erase(int workspaceId);
+    void prune(const std::unordered_set<int> &validWorkspaceIds);
 
 private:
     std::string repositoryPath() const;

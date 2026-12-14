@@ -101,7 +101,7 @@ std::optional<KartaLayoutSnapshot::KartaSnapshot> KartaLayout::captureSnapshot()
 }
 
 void KartaLayout::persistSnapshot() {
-    if (restoringSnapshot)
+    if (restoringSnapshot || !KartaLayoutState::repositorySlot().hasInstance())
         return;
 
     const auto workspace = getLayoutWorkspace();
@@ -134,6 +134,9 @@ void KartaLayout::persistCurrentSnapshot() {
 }
 
 void KartaLayout::clearPersistedSnapshot() {
+    if (!KartaLayoutState::repositorySlot().hasInstance())
+        return;
+
     const auto workspace = getLayoutWorkspace();
     if (!workspace)
         return;

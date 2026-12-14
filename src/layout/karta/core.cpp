@@ -85,6 +85,8 @@ void KartaLayout::resetRuntimeState() {
     lanes.clear();
     activeLane = nullptr;
     laneByWindow.clear();
+    restoredTargetsAwaitingCallback.clear();
+    restoredGeometryActive = false;
     handoffState.reset();
     specialEphemeralLaneRestorePending = false;
     restoringSnapshot = false;

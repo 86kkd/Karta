@@ -299,4 +299,17 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
     return snapshots;
 }
 
+bool prune_repository(RepositorySnapshot &snapshots, const std::unordered_set<int> &validWorkspaceIds) {
+    bool changed = false;
+    for (auto it = snapshots.begin(); it != snapshots.end();) {
+        if (!validWorkspaceIds.contains(it->first)) {
+            it = snapshots.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    return changed;
+}
+
 } // namespace KartaLayoutSnapshot
