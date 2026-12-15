@@ -318,9 +318,9 @@ void Stack::update_width(StackWidth cwidth, double maxw, double maxh) {
     // is height-like (`geom.h`); in row mode it is width-like (`geom.w`).
     if (mode == Mode::Column) {
         geom.w = maxw;
-        geom.h = maximized() ? maxh : cwidth.extent(maxh);
+        geom.h = (maximized() || expanded()) ? maxh : cwidth.extent(maxh);
     } else {
-        geom.w = maximized() ? maxw : cwidth.extent(maxw);
+        geom.w = (maximized() || expanded()) ? maxw : cwidth.extent(maxw);
         geom.h = maxh;
     }
     width = cwidth;
@@ -333,6 +333,8 @@ void Stack::apply_width(StackWidth cwidth, double maxw, double maxh) {
     }
 
     width = cwidth;
+    if (cwidth.is_free())
+        return;
     if (mode == Mode::Column)
         mem.geom.h = cwidth.extent(maxh);
     else

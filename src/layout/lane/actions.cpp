@@ -21,7 +21,7 @@ using KartaModel::StackWidth;
 void Lane::add_active_window(PHLWINDOW window) {
     const bool singleWindowWorkspace = stacks.size() == 1 && stacks.first()->data()->size() == 1;
     if (singleWindowWorkspace)
-        stacks.first()->data()->update_width(KartaModel::global_stack_width(), max.w, max.h);
+        stacks.first()->data()->apply_width(KartaModel::global_stack_width(), max.w, max.h);
 
     active = stacks.emplace_after(active, std::make_unique<Stack>(window, max.w, max.h, mode));
     rememberWindowStack(window, active->data().get());
@@ -57,6 +57,8 @@ bool Lane::remove_window(PHLWINDOW window) {
         return true;
     }
 
+    if (col->size() > 1 && !col->uses_deck())
+        col->fit_windows_to_span(calculate_gap_x(c), gap, max);
     col->recalculate_stack_geometry(calculate_gap_x(c), gap, max);
     debugVerifyStackCache();
     return true;
@@ -228,17 +230,18 @@ void Lane::move_active_window_to_adjacent_stack(Direction dir) {
     if (!payload)
         return;
     const auto targetWindowCountBefore = target->data()->size();
-    const auto targetExpanded = target->data()->expanded();
 
     // Join the destination stack even when it is karta-fullsize. Expanded
     // stacks already know how to present multiple windows as a fullsize deck,
     // so admitting must not clear that flag or fall back to a sibling stack.
+    // Still fit child spans when growing from 1 -> 2 windows so exiting
+    // fullsize later does not leave two 100%-tall windows overflowing the stack.
     active = target;
     payload.window->set_fullsize_before_join(payload.fullsize);
     active->data()->admit_window(payload.release_window());
     rememberWindowStack(movedWindow, active->data().get());
 
-    if (targetWindowCountBefore == 1 && !targetExpanded)
+    if (targetWindowCountBefore == 1)
         active->data()->fit_windows_to_span(calculate_gap_x(active), gap, max);
     recalculate_lane_geometry();
     debugVerifyStackCache();

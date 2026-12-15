@@ -318,6 +318,7 @@ void Lane::insert_window_payload(ActiveWindowPayload payload, Direction directio
     // Fullsize destinations accept incoming windows into the same deck so the
     // expanded flag and restore geometry stay on the original stack.
     if (active && active->data()->expanded()) {
+        const auto targetWindowCountBefore = active->data()->size();
         payload.window->set_fullsize_before_join(payload.fullsize);
         auto window = payload.release_window();
         const auto compositorWindow = window ? window->ptr().lock() : nullptr;
@@ -325,13 +326,15 @@ void Lane::insert_window_payload(ActiveWindowPayload payload, Direction directio
             return;
         active->data()->admit_window(std::move(window));
         rememberWindowStack(compositorWindow, active->data().get());
+        if (targetWindowCountBefore == 1)
+            active->data()->fit_windows_to_span(calculate_gap_x(active), gap, max);
         recalculate_lane_geometry();
         debugVerifyStackCache();
         return;
     }
     const bool singleWindowLane = stacks.size() == 1 && stacks.first()->data()->size() == 1;
     if (singleWindowLane)
-        stacks.first()->data()->update_width(KartaModel::global_stack_width(), max.w, max.h);
+        stacks.first()->data()->apply_width(KartaModel::global_stack_width(), max.w, max.h);
 
     auto stack = create_stack_from_payload(std::move(payload));
     if (!stack)

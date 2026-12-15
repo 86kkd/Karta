@@ -112,6 +112,7 @@ void dispatch_movewindow(std::string arg) {
 
     const auto action = workspaceLayoutForAction();
     if (action) {
+        spdlog::info("dispatch_movewindow: arg='{}' workspace={}", arg, action.workspace);
         action.layout->moveWindow(action.workspace, *direction);
         return;
     }
@@ -130,8 +131,10 @@ void dispatch_setmode(std::string arg) {
 // togglefullscreen: expand the active karta window to the monitor bounds.
 void dispatch_togglefullscreen(std::string arg) {
     (void)arg;
-    if (const auto action = workspaceLayoutForAction())
+    if (const auto action = workspaceLayoutForAction()) {
+        spdlog::info("dispatch_togglefullscreen: workspace={}", action.workspace);
         action.layout->toggleFullscreen(action.workspace);
+    }
 }
 
 } // namespace
@@ -176,6 +179,7 @@ int lua_switch_workspace(lua_State* state) {
         return 0;
 
     auto& overview = Overview::session();
+    spdlog::info("dispatch_switch_workspace: arg='{}' overview={}", argument, overview.active());
     if (overview.active()) {
         overview.markInputHandled();
         (void)(direction ? overview.moveKartaSelection(*direction) : overview.selectKartaNumber(number));
@@ -206,20 +210,26 @@ int lua_move_window_to_monitor(lua_State* state) {
 int lua_move_window_to_workspace(lua_State* state) {
     if (Overview::session().active())
         return 0;
-    const auto direction = parsedDirectionArg(luaStringArg(state));
-    if (direction)
+    const auto argument = luaStringArg(state);
+    const auto direction = parsedDirectionArg(argument);
+    if (direction) {
+        spdlog::info("dispatch_move_window_to_workspace: arg='{}'", argument);
         (void)KartaLayoutState::workspaceController().moveFocusedWindowToKarta(*direction);
+    }
     return 0;
 }
 
 int lua_swap_window(lua_State* state) {
     if (Overview::session().active())
         return 0;
-    const auto direction = parsedDirectionArg(luaStringArg(state));
+    const auto argument = luaStringArg(state);
+    const auto direction = parsedDirectionArg(argument);
     if (!direction)
         return 0;
-    if (const auto action = workspaceLayoutForAction())
+    if (const auto action = workspaceLayoutForAction()) {
+        spdlog::info("dispatch_swapwindow: arg='{}' workspace={}", argument, action.workspace);
         action.layout->swapWindow(action.workspace, *direction);
+    }
     return 0;
 }
 

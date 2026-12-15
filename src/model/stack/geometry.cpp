@@ -173,18 +173,21 @@ bool Stack::toggle_fullscreen(const KartaCore::Box &fullbbox) {
     if (!active)
         return false;
 
-    // Only the stack box itself is swapped here. The actual active-window
-    // compositor geometry will be refreshed by recalculate_stack_geometry().
-    fullscreened = !fullscreened;
-    if (fullscreened) {
-        mem.geom = geom;
-        if (mode == Mode::Column)
-            geom.h = fullbbox.h;
-        else
-            geom.w = fullbbox.w;
-    } else {
-        geom = mem.geom;
-    }
+    const double fullPrimary = mode == Mode::Column ? fullbbox.h : fullbbox.w;
+    const double presetPrimary = width.extent(fullPrimary);
+    const double fallbackPrimary = global_stack_width().extent(fullPrimary);
+    const auto updated = StackLogic::toggle_fullsize_geometry(
+        geom,
+        mem.geom,
+        fullbbox,
+        mode,
+        fullscreened,
+        width.is_free(),
+        presetPrimary,
+        fallbackPrimary);
+    fullscreened = updated.expanded;
+    geom = updated.geom;
+    mem.geom = updated.savedGeom;
     return fullscreened;
 }
 

@@ -136,4 +136,65 @@ ListNode<T> *next_active_after_removal(ListNode<T> *active, ListNode<T> *last) {
     return active != last ? active->next() : active->prev();
 }
 
+struct FullsizeToggleResult {
+    KartaCore::Box geom;
+    KartaCore::Box savedGeom;
+    bool           expanded = false;
+};
+
+// Toggle stack-managed fullsize while keeping the current stack origin and
+// cross-axis bounds intact. Only the lane-axis span expands/restores so stale
+// saved coordinates or forced single-window full spans cannot corrupt geometry.
+inline FullsizeToggleResult toggle_fullsize_geometry(const KartaCore::Box& currentGeom,
+                                                     const KartaCore::Box& savedGeom,
+                                                     const KartaCore::Box& workarea,
+                                                     Mode mode,
+                                                     bool currentlyExpanded,
+                                                     bool freeWidth,
+                                                     double presetPrimarySpan,
+                                                     double fallbackPrimarySpan) {
+    FullsizeToggleResult out{
+        .geom = currentGeom,
+        .savedGeom = savedGeom,
+        .expanded = !currentlyExpanded,
+    };
+
+    const bool column = mode == Mode::Column;
+    const double fullPrimary = column ? workarea.h : workarea.w;
+    const double fullCross = column ? workarea.w : workarea.h;
+    const auto setPrimary = [&](KartaCore::Box& box, double span) {
+        if (column)
+            box.h = span;
+        else
+            box.w = span;
+    };
+    const auto setCross = [&](KartaCore::Box& box, double span) {
+        if (column)
+            box.w = span;
+        else
+            box.h = span;
+    };
+
+    if (out.expanded) {
+        const double currentPrimary = column ? currentGeom.h : currentGeom.w;
+        const double spanToSave = !freeWidth
+            ? presetPrimarySpan
+            : (currentPrimary > 0.0 && currentPrimary < fullPrimary ? currentPrimary : fallbackPrimarySpan);
+        out.savedGeom = currentGeom;
+        setPrimary(out.savedGeom, spanToSave);
+        setCross(out.savedGeom, fullCross);
+        setPrimary(out.geom, fullPrimary);
+        setCross(out.geom, fullCross);
+    } else {
+        const double savedPrimary = column ? savedGeom.h : savedGeom.w;
+        const double restoredPrimary = !freeWidth
+            ? presetPrimarySpan
+            : (savedPrimary > 0.0 && savedPrimary < fullPrimary ? savedPrimary : fallbackPrimarySpan);
+        setPrimary(out.geom, restoredPrimary);
+        setCross(out.geom, fullCross);
+    }
+
+    return out;
+}
+
 } // namespace KartaModel::StackLogic

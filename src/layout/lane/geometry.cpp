@@ -209,8 +209,27 @@ void Lane::toggle_fullscreen_active_window() {
         return;
 
     Stack *stack = active->data().get();
-    (void)stack->toggle_fullscreen(max);
+    const bool wasExpanded = stack->expanded();
+    const bool nowExpanded = stack->toggle_fullscreen(max);
+    // Leaving a fullsize 2-window deck returns to normal split tiling. Fit
+    // child spans so windows admitted while expanded cannot overflow off-screen.
+    if (wasExpanded && !nowExpanded && stack->size() > 1 && !stack->uses_deck())
+        stack->fit_windows_to_span(calculate_gap_x(active), gap, max);
     recalculate_lane_geometry();
+    spdlog::info("toggle_fullscreen: window={} expanded={} stacks={} stack_windows={} geom=({}, {}, {}, {}) saved_geom=({}, {}, {}, {}) mode={}",
+                 logging::active_window_ptr(stack),
+                 nowExpanded,
+                 stacks.size(),
+                 stack->size(),
+                 stack->get_geom_x(),
+                 stack->get_geom_y(),
+                 stack->get_geom_w(),
+                 stack->get_geom_h(),
+                 stack->get_saved_geom().x,
+                 stack->get_saved_geom().y,
+                 stack->get_saved_geom().w,
+                 stack->get_saved_geom().h,
+                 mode == Mode::Column ? "column" : "row");
 }
 
 // Toggle maximized width/height behavior for the active stack.
@@ -250,7 +269,7 @@ void Lane::recalculate_lane_geometry() {
     // lane instead of running the more general anchor-selection logic below.
     if (stacks.size() == 1 && active->data()->size() == 1) {
         auto *stack = active->data().get();
-        stack->update_width(stack->get_width(), max.w, max.h);
+        stack->apply_width(stack->get_width(), max.w, max.h);
         stack->set_geom_pos(max.x, max.y);
         stack->set_geom_w(max.w);
         stack->set_geom_h(max.h);

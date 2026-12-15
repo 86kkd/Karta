@@ -632,6 +632,61 @@ void test_fullsize_deck() {
     }
 }
 
+void test_fullsize_toggle_geometry() {
+    using KartaCore::Box;
+    using KartaModel::StackLogic::toggle_fullsize_geometry;
+
+    const Box rowWorkarea{1444, 336, 3832, 2102};
+    // 1. Preset-width row stack: exiting after scrolling must keep current origin
+    // instead of snapping back to stale mem.geom coordinates.
+    const auto enteredRow = toggle_fullsize_geometry(
+        {3360, 336, 1916, 2102}, {}, rowWorkarea, Mode::Row, false, false, 1916, 1916);
+    expect_true(enteredRow.expanded, "row stack enters fullsize");
+    expect_near(enteredRow.geom.w, 3832, 1e-9, "row fullsize expands width to workarea");
+    expect_near(enteredRow.savedGeom.w, 1916, 1e-9, "row fullsize saves preset width");
+
+    const Box scrolledFull{1444, 336, 3832, 2102};
+    const auto exitedRow = toggle_fullsize_geometry(
+        scrolledFull, {7196, -1824, 1916, 2102}, rowWorkarea, Mode::Row, true, false, 1916, 1916);
+    expect_true(!exitedRow.expanded, "row stack exits fullsize");
+    expect_near(exitedRow.geom.x, 1444, 1e-9, "exiting fullsize preserves current x");
+    expect_near(exitedRow.geom.y, 336, 1e-9, "exiting fullsize preserves current y");
+    expect_near(exitedRow.geom.w, 1916, 1e-9, "exiting fullsize restores preset width");
+    expect_near(exitedRow.geom.h, 2102, 1e-9, "exiting fullsize keeps live cross-axis height");
+
+    // 2. Single-window lane forced to full width must not save full width as restore size.
+    const auto singleEntered = toggle_fullsize_geometry(
+        {1444, 336, 3832, 2102}, {}, rowWorkarea, Mode::Row, false, false, 1916, 1916);
+    expect_near(singleEntered.savedGeom.w, 1916, 1e-9,
+                "toggling fullsize on single-window lane saves preset width rather than forced full width");
+    const auto singleExited = toggle_fullsize_geometry(
+        singleEntered.geom, singleEntered.savedGeom, rowWorkarea, Mode::Row, true, false, 1916, 1916);
+    expect_near(singleExited.geom.w, 1916, 1e-9,
+                "exiting fullsize after single-window toggle restores half width cleanly");
+
+    // 3. Free-width dragged stack preserves its custom span and handles zero savedGeom safely.
+    const auto freeEntered = toggle_fullsize_geometry(
+        {1444, 336, 2400, 2102}, {}, rowWorkarea, Mode::Row, false, true, 3832, 1916);
+    expect_near(freeEntered.savedGeom.w, 2400, 1e-9, "free-width stack saves custom span");
+    const auto freeExited = toggle_fullsize_geometry(
+        {5280, 336, 3832, 2102}, freeEntered.savedGeom, rowWorkarea, Mode::Row, true, true, 3832, 1916);
+    expect_near(freeExited.geom.x, 5280, 1e-9, "free-width exit keeps current x");
+    expect_near(freeExited.geom.w, 2400, 1e-9, "free-width exit restores custom span");
+
+    const auto corruptFreeExit = toggle_fullsize_geometry(
+        {1444, 336, 3832, 2102}, {0, 0, 0, 0}, rowWorkarea, Mode::Row, true, true, 3832, 1916);
+    expect_near(corruptFreeExit.geom.w, 1916, 1e-9, "corrupt zero savedGeom falls back to default span");
+
+    // 4. Portrait column mode preserves current y and restores height.
+    const Box colWorkarea{4, 172, 1432, 2502};
+    const auto exitedCol = toggle_fullsize_geometry(
+        {4, -2384, 1432, 2502}, {4, 172, 1432, 1251}, colWorkarea, Mode::Column, true, false, 1251, 1251);
+    expect_near(exitedCol.geom.x, 4, 1e-9, "column exit preserves current x");
+    expect_near(exitedCol.geom.y, -2384, 1e-9, "column exit preserves current y");
+    expect_near(exitedCol.geom.w, 1432, 1e-9, "column exit keeps workarea width");
+    expect_near(exitedCol.geom.h, 1251, 1e-9, "column exit restores preset height");
+}
+
 void test_stack_visible_hit_boxes() {
     using KartaCore::Box;
     using KartaModel::StackLogic::deck_hit_box;
@@ -767,6 +822,7 @@ void run_core_logic_tests() {
     test_stack_logic();
     test_stack_deck();
     test_fullsize_deck();
+    test_fullsize_toggle_geometry();
     test_stack_visible_hit_boxes();
     test_service_slot();
     test_lru_cache();

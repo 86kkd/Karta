@@ -40,16 +40,31 @@ void KartaLayout::onWindowFocusChange(PHLWINDOW window)
         return;
     }
 
+    const auto myWorkspace = getLayoutWorkspace();
+    const auto myWorkspaceId = myWorkspace ? KartaCore::HyprlandRuntime::workspaceId(myWorkspace) : WORKSPACE_INVALID;
+    const auto windowWorkspaceId = KartaCore::HyprlandRuntime::windowWorkspaceId(window);
     auto lane = getLaneForWindow(window);
-    const auto targetWindow = lane ? lane->get_active_window() : nullptr;
+    if (lane == nullptr) {
+        if (myWorkspaceId != WORKSPACE_INVALID && windowWorkspaceId != myWorkspaceId)
+            return;
+        if (!window->isFloating()) {
+            spdlog::warn("onWindowFocusChange: window={} not managed by current karta karta_ws={} window_ws={} lanes={}",
+                         static_cast<const void*>(window.get()),
+                         myWorkspaceId,
+                         windowWorkspaceId,
+                         totalLanes);
+        }
+        return;
+    }
+
+    const auto targetWindow = lane->get_active_window();
     const auto targetLaneIndex = laneIndexOf(lane);
     spdlog::info(
-        "onWindowFocusChange: window={} workspace={} monitor={} karta_ws={} lane_found={} lanes={} before_lane={} before_lane_index={} before_window={} target_lane={} target_lane_index={} target_window={} same_lane={}",
+        "onWindowFocusChange: window={} workspace={} monitor={} karta_ws={} lane_found=true lanes={} before_lane={} before_lane_index={} before_window={} target_lane={} target_lane_index={} target_window={} same_lane={}",
         static_cast<const void*>(window.get()),
-        KartaCore::HyprlandRuntime::windowWorkspaceId(window),
+        windowWorkspaceId,
         window->monitorID(),
-        KartaLayoutInternal::get_workspace_id(),
-        lane != nullptr,
+        myWorkspaceId,
         totalLanes,
         static_cast<const void*>(beforeLane),
         beforeLaneIndex,
@@ -58,14 +73,6 @@ void KartaLayout::onWindowFocusChange(PHLWINDOW window)
         targetLaneIndex,
         static_cast<const void*>(targetWindow ? targetWindow.get() : nullptr),
         beforeLane == lane);
-
-    if (lane == nullptr) {
-        spdlog::warn("onWindowFocusChange: window={} not managed by current karta karta_ws={} lanes={}",
-                     static_cast<const void*>(window.get()),
-                     KartaLayoutInternal::get_workspace_id(),
-                     totalLanes);
-        return;
-    }
 
     setActiveLane(lane);
     lane->focus_window(window);

@@ -275,6 +275,11 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
         kartaRepo.markActive(targetKartaId);
 
     const auto activeKartaId = kartaRepo.activeKartaId();
+    spdlog::info("switch_karta: context={} from={} to={} synthetic={}",
+                 context ? context : "unknown",
+                 previousKartaId,
+                 activeKartaId,
+                 !pending.empty());
     const auto previousTile = resolve_previous_hud_tile(kartaRepo, activeKartaId, previousDelta);
     Overview::Minimap::notifySwitch(previousKartaId, activeKartaId, previousTile);
     return finalized;

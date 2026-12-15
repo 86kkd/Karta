@@ -184,7 +184,14 @@ void KartaLayout::applyLocalWindowMove(Lane *lane, KartaLayoutInternal::LocalMov
     case KartaLayoutInternal::LocalMove::Focus:
         return;
     }
-    focusManagedWindow(lane->get_active_window(), false, context);
+    const auto activeWindow = lane->get_active_window();
+    spdlog::info("move_window_local: action={} direction={} window={} stacks={} stack_windows={}",
+                 context ? context : "unknown",
+                 KartaCore::direction_name(direction),
+                 static_cast<const void*>(activeWindow ? activeWindow.get() : nullptr),
+                 lane->stack_count(),
+                 lane->active_stack_window_count());
+    focusManagedWindow(activeWindow, false, context);
 }
 
 // Make `visibleStacks` the session-wide stack count: every stack on every
@@ -283,6 +290,11 @@ void KartaLayout::swapWindow(int workspace, Direction direction) {
         if (!lane->swap_active_window_with_stack(next.stackIndex))
             return;
         swapped = true;
+        spdlog::info("swap_window: workspace={} direction={} window={} target_stack={}",
+                     workspace,
+                     KartaCore::direction_name(direction),
+                     static_cast<const void*>(window ? window.get() : nullptr),
+                     next.stackIndex);
         focusManagedWindow(window, true, "swap_window", true);
         debugVerifyLaneCache();
     });
