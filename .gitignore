@@ -10,3 +10,5 @@ Hyprspace
 hyprview
 hyprland-plugins
 .codex
+__pycache__/
+*.pyc

@@ -15,6 +15,7 @@
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 
 #include "core/hyprland_runtime.h"
+#include "core/monitor_geometry_runtime.h"
 #include "layout/karta/internal.h"
 #include "overview/model/layout.h"
 #include "overview/scene/layout.h"
@@ -31,7 +32,7 @@ bool is_tiled_overview_window(PHLWINDOW window) {
 MonitorRegion make_monitor_region(PHLMONITOR monitor) {
     // Overview regions use the same karta bounds as the layout itself so the
     // rendered overview tiles line up with normal workspace geometry.
-    const auto bounds = KartaLayoutInternal::compute_karta_bounds(monitor);
+    const auto bounds = KartaCore::compute_karta_bounds(monitor);
     return {
         .monitorId = static_cast<int>(monitor->m_id),
         .monitor = monitor,

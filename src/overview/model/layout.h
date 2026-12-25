@@ -5,7 +5,6 @@
 #pragma once
 
 #include "overview/model/model.h"
-#include "overview/model/workspace_grid.h"
 
 namespace Overview {
 

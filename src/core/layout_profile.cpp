@@ -16,24 +16,6 @@ LayoutOrientation layout_orientation_for_extent(double width, double height) {
     return width >= height ? LayoutOrientation::Landscape : LayoutOrientation::Portrait;
 }
 
-// Runtime mode is just another spelling of the same policy choice: row means
-// landscape-style behavior, column means portrait-style behavior.
-LayoutOrientation layout_orientation_for_mode(Mode mode) {
-    return mode == Mode::Row ? LayoutOrientation::Landscape : LayoutOrientation::Portrait;
-}
-
-// Keep human-readable orientation names in one place so logs and debug output
-// do not drift between modules.
-std::string_view layout_orientation_name(LayoutOrientation orientation) {
-    switch (orientation) {
-        case LayoutOrientation::Portrait:
-            return "portrait";
-        case LayoutOrientation::Landscape:
-        default:
-            return "landscape";
-    }
-}
-
 // New lanes inherit their default mode directly from the monitor shape.
 Mode default_mode_for_extent(double width, double height) {
     return layout_orientation_for_extent(width, height) == LayoutOrientation::Landscape ? Mode::Row : Mode::Column;

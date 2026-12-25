@@ -173,7 +173,7 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
         restoredTargetsAwaitingCallback.insert(KartaCore::window_key(window));
     restoredGeometryActive = true;
 
-    const auto bounds = KartaLayoutInternal::compute_karta_bounds(fallbackMonitor);
+    const auto bounds = KartaCore::compute_karta_bounds(fallbackMonitor);
     restoringSnapshot = true;
 
     lanes.clear();

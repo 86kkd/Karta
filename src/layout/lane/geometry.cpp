@@ -17,8 +17,8 @@
 #include "core/interval.h"
 #include "core/layout_math.h"
 #include "core/layout_profile.h"
+#include "core/monitor_geometry_runtime.h"
 #include "core/workarea_pager.h"
-#include "layout/karta/internal.h"
 
 using KartaCore::Box;
 using KartaModel::Stack;
@@ -183,7 +183,7 @@ void Lane::update_sizes(PHLMONITOR monitor) {
     if (!monitor)
         return;
 
-    const auto bounds = KartaLayoutInternal::compute_karta_bounds(monitor);
+    const auto bounds = KartaCore::compute_karta_bounds(monitor);
     // Returning from a paged karta also changes the stack-local origin.
     // Use the same translation as multi-lane layout before replacing `max`,
     // otherwise unfocused stacks retain the old page's window coordinates.

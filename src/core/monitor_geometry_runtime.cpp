@@ -4,6 +4,9 @@
  */
 #include "monitor_geometry_runtime.h"
 
+#include <hyprland/src/config/ConfigValue.hpp>
+#include <hyprland/src/config/shared/complex/ComplexDataTypes.hpp>
+
 #include "layout_profile.h"
 
 namespace KartaCore {
@@ -49,6 +52,26 @@ Box logical_workarea_box(PHLMONITOR monitor, double outerGap) {
                                 WL_OUTPUT_TRANSFORM_NORMAL,
                                 raw_reserved_edges(monitor),
                                 outerGap);
+}
+
+KartaBounds compute_karta_bounds(PHLMONITOR monitor) {
+    static auto PGAPSINDATA = CConfigValue<Config::IComplexConfigValue>("general:gaps_in");
+    static auto PGAPSOUTDATA = CConfigValue<Config::IComplexConfigValue>("general:gaps_out");
+    auto* const PGAPSIN = dynamic_cast<Config::CCssGapData*>(PGAPSINDATA.ptr());
+    auto* const PGAPSOUT = dynamic_cast<Config::CCssGapData*>(PGAPSOUTDATA.ptr());
+
+    // Karta uses one shared interpretation of monitor space. `full` is the
+    // logical monitor rectangle and `max` is the workarea after reserved areas
+    // and outer gaps are applied. Every lane relayout path should go through
+    // this helper so lane and stack code agree on the same coordinate space.
+    const auto gapsIn = PGAPSIN ? PGAPSIN->m_top : 0;
+    const auto gapsOut = PGAPSOUT ? PGAPSOUT->m_top : 0;
+
+    return {
+        .full = logical_monitor_box(monitor),
+        .max = logical_workarea_box(monitor, gapsOut),
+        .gap = static_cast<int>(gapsIn),
+    };
 }
 
 Mode default_mode_for_monitor(PHLMONITOR monitor) {

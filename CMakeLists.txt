@@ -37,6 +37,7 @@ add_library(karta SHARED
             src/core/direction.cpp
             src/core/karta_workspace_snapshot.cpp
             src/core/layout_snapshot.cpp
+            src/core/snapshot_parse.h
             src/core/layout_math.cpp
             src/core/workarea_pager.cpp
             src/core/monitor_geometry.cpp
@@ -47,13 +48,9 @@ add_library(karta SHARED
             src/core/lru_cache.h
             src/overview/navigation/logic.h
             src/overview/navigation/logic.cpp
-            src/overview/scene/orientation.h
-            src/overview/scene/orientation.cpp
             src/overview/scene/geometry_utils.h
             src/overview/render/animation.h
             src/overview/render/style.h
-            src/overview/model/workspace_grid.h
-            src/overview/model/workspace_grid.cpp
             src/overview/model/model.h
             src/overview/model/model.cpp
             src/overview/model/layout.h
@@ -99,6 +96,7 @@ add_library(karta SHARED
             src/layout/karta/topology_route.cpp
             src/layout/karta/layout_repository.cpp
             src/layout/karta/karta_workspace_repository.cpp
+            src/layout/karta/repository_io.h
             src/layout/karta/workspace_controller_logic.cpp
             src/layout/karta/workspace_controller.cpp
             src/layout/karta/workspace.cpp
@@ -142,7 +140,6 @@ if(BUILD_TESTING)
                    tests/layout_logic_tests.cpp
                    tests/topology_route_tests.cpp
                    tests/overview_logic_tests.cpp
-                   tests/overview_model_tests.cpp
                    tests/overview_scene_tests.cpp
                    tests/overview_session_logic_tests.cpp
                    tests/overview_session_effects_tests.cpp
@@ -154,8 +151,6 @@ if(BUILD_TESTING)
                    src/core/monitor_geometry.cpp
                    src/core/layout_profile.cpp
                    src/overview/navigation/logic.cpp
-                   src/overview/scene/orientation.cpp
-                   src/overview/model/workspace_grid.cpp
                    src/overview/scene/layout.cpp
                    src/overview/session/effects_logic.cpp
                    src/overview/navigation/selection.cpp

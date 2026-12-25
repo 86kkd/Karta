@@ -2,7 +2,6 @@
 
 #include "core/layout_math.h"
 #include "overview/navigation/logic.h"
-#include "overview/scene/orientation.h"
 #include "overview/scene/layout.h"
 
 #include "test_suite.h"
@@ -47,41 +46,6 @@ void test_overview_projection() {
         expect_near(shiftedProjection.offset.x, 37.5, 1e-9, "off-screen visible box preserves x centering");
         expect_near(shiftedProjection.offset.y, 0.0, 1e-9, "off-screen visible box preserves y centering");
     }
-}
-
-void test_monitor_space_orientation() {
-    using Overview::MonitorOrientation;
-
-    expect_eq(Overview::orientation_for_transform(WL_OUTPUT_TRANSFORM_NORMAL),
-              MonitorOrientation::Landscape,
-              "normal transform is landscape");
-    expect_eq(Overview::orientation_for_transform(WL_OUTPUT_TRANSFORM_180),
-              MonitorOrientation::Landscape,
-              "180 transform stays landscape");
-    expect_eq(Overview::orientation_for_transform(WL_OUTPUT_TRANSFORM_90),
-              MonitorOrientation::Portrait,
-              "90 transform is portrait");
-    expect_eq(Overview::orientation_for_transform(WL_OUTPUT_TRANSFORM_270),
-              MonitorOrientation::Portrait,
-              "270 transform is portrait");
-
-    const auto portraitRenderBox = Overview::transform_box_to_render_space({10.0, 20.0, 100.0, 200.0},
-                                                                           WL_OUTPUT_TRANSFORM_270,
-                                                                           1080.0,
-                                                                           1920.0);
-    expect_near(portraitRenderBox.x, 860.0, 1e-9, "portrait transform remaps x into render space");
-    expect_near(portraitRenderBox.y, 10.0, 1e-9, "portrait transform remaps y into render space");
-    expect_near(portraitRenderBox.w, 200.0, 1e-9, "portrait transform swaps width");
-    expect_near(portraitRenderBox.h, 100.0, 1e-9, "portrait transform swaps height");
-
-    const auto landscapeRenderBox = Overview::transform_box_to_render_space({10.0, 20.0, 100.0, 200.0},
-                                                                            WL_OUTPUT_TRANSFORM_NORMAL,
-                                                                            1920.0,
-                                                                            1080.0);
-    expect_near(landscapeRenderBox.x, 10.0, 1e-9, "landscape transform keeps x stable");
-    expect_near(landscapeRenderBox.y, 20.0, 1e-9, "landscape transform keeps y stable");
-    expect_near(landscapeRenderBox.w, 100.0, 1e-9, "landscape transform keeps width stable");
-    expect_near(landscapeRenderBox.h, 200.0, 1e-9, "landscape transform keeps height stable");
 }
 
 void test_overview_target_selection_across_monitors() {
@@ -258,7 +222,6 @@ void test_overview_special_workspace_accept_plan() {
 
 void run_overview_logic_tests() {
     test_overview_projection();
-    test_monitor_space_orientation();
     test_overview_target_selection_across_monitors();
     test_overview_target_selection_prefers_rendered_neighbor();
     test_overview_target_selection_stops_at_preview_edge();

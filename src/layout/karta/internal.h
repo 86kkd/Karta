@@ -8,20 +8,6 @@
 #include "layout.h"
 
 namespace KartaLayoutInternal {
-/**
- * @brief Cached monitor bounds used by karta and lane relayout code.
- *
- * `full` keeps the raw monitor rectangle, while `max` keeps the workarea after
- * Hyprland reserved areas and outer gaps are applied.
- */
-struct KartaBounds {
-    KartaCore::Box full;
-    KartaCore::Box max;
-    int               gap;
-};
-
-// Compute monitor bounds once so karta and lane logic use the same workarea math.
-KartaBounds                    compute_karta_bounds(PHLMONITOR monitor);
 // Recalculate one lane against the given workspace/monitor pair.
 void                            recalculate_workspace_lane(Lane* lane, PHLMONITOR monitor, PHLWORKSPACE workspace, bool honor_fullscreen);
 // Pick the preferred visible workspace on a monitor for cross-monitor handoff.

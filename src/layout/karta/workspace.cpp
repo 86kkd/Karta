@@ -33,7 +33,7 @@ PHLMONITOR effective_workspace_monitor(Lane* lane, PHLMONITOR monitor, PHLWORKSP
     if (!active_window)
         return monitor;
 
-    const auto active_monitor = KartaCore::HyprlandRuntime::monitorById(active_window->monitorID());
+    auto active_monitor = KartaCore::HyprlandRuntime::monitorById(active_window->monitorID());
     if (!active_monitor || active_monitor == monitor)
         return monitor;
 

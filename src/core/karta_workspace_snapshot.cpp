@@ -30,7 +30,7 @@ bool fits_in_int(int64_t value) {
 }
 
 uint64_t pack_tile_coord(int x, int y) {
-    return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) |
+    return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32U) |
            static_cast<uint64_t>(static_cast<uint32_t>(y));
 }
 

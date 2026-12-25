@@ -21,9 +21,6 @@
 #include <memory>
 
 #include <hyprland/src/Compositor.hpp>
-#include <hyprland/src/config/ConfigManager.hpp>
-#include <hyprland/src/config/ConfigValue.hpp>
-#include <hyprland/src/config/shared/complex/ComplexDataTypes.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/layout/algorithm/Algorithm.hpp>
@@ -124,26 +121,6 @@ void KartaLayout::ensureWorkspaceRuntime() {
         if (syncSpecialWorkspaceVisibilityState(monitor) && monitor)
             relayoutKarta(monitor, !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace));
     });
-}
-
-KartaLayoutInternal::KartaBounds KartaLayoutInternal::compute_karta_bounds(PHLMONITOR monitor) {
-    static auto PGAPSINDATA = CConfigValue<Config::IComplexConfigValue>("general:gaps_in");
-    static auto PGAPSOUTDATA = CConfigValue<Config::IComplexConfigValue>("general:gaps_out");
-    auto *const PGAPSIN = dynamic_cast<Config::CCssGapData *>(PGAPSINDATA.ptr());
-    auto *const PGAPSOUT = dynamic_cast<Config::CCssGapData *>(PGAPSOUTDATA.ptr());
-
-    // Karta uses one shared interpretation of monitor space. `full` is the
-    // logical monitor rectangle and `max` is the workarea after reserved areas
-    // and outer gaps are applied. Every lane relayout path should go through
-    // this helper so lane and stack code agree on the same coordinate space.
-    const auto gaps_in = PGAPSIN ? PGAPSIN->m_top : 0;
-    const auto gaps_out = PGAPSOUT ? PGAPSOUT->m_top : 0;
-
-    return {
-        .full = KartaCore::logical_monitor_box(monitor),
-        .max = KartaCore::logical_workarea_box(monitor, gaps_out),
-        .gap = static_cast<int>(gaps_in),
-    };
 }
 
 PHLWORKSPACE KartaLayout::getLayoutWorkspace() const {
@@ -415,7 +392,7 @@ void KartaLayout::relayoutKarta(PHLMONITOR monitor, bool honor_fullscreen, bool 
     // kartas instead treat lanes like pages inside a larger logical strip.
     if (lanes.size() == 1) {
         if (preserve_restored_geometry) {
-            const auto bounds = KartaLayoutInternal::compute_karta_bounds(monitor);
+            const auto bounds = KartaCore::compute_karta_bounds(monitor);
             lanes.first()->data()->set_restored_karta_geometry(bounds.full, bounds.max, bounds.gap);
             lanes.first()->data()->commit_restored_geometry();
             return;
@@ -424,7 +401,7 @@ void KartaLayout::relayoutKarta(PHLMONITOR monitor, bool honor_fullscreen, bool 
         return;
     }
 
-    const auto bounds = KartaLayoutInternal::compute_karta_bounds(monitor);
+    const auto bounds = KartaCore::compute_karta_bounds(monitor);
     const auto& full = bounds.full;
     const auto& max = bounds.max;
 
@@ -582,7 +559,7 @@ std::optional<Vector2D> KartaLayout::predictSizeForNewTarget()
 
     auto lane = getActiveLane();
     if (!lane) {
-        const auto bounds = KartaLayoutInternal::compute_karta_bounds(monitor);
+        const auto bounds = KartaCore::compute_karta_bounds(monitor);
         return Vector2D(bounds.max.w, bounds.max.h);
     }
 

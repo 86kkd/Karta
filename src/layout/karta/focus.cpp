@@ -94,7 +94,7 @@ void KartaLayout::onWindowFocusChange(PHLWINDOW window)
         !laneChanged);
 
     setActiveLane(lane);
-    if (!(restoredGeometryActive && !laneChanged && lane->is_active(window)))
+    if (!restoredGeometryActive || laneChanged || !lane->is_active(window))
         lane->focus_window(window);
 
     if (laneChanged) {

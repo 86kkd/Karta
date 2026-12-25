@@ -17,8 +17,6 @@
  */
 #pragma once
 
-#include <string_view>
-
 #include "types.h"
 
 namespace KartaCore {
@@ -54,12 +52,6 @@ enum class LayoutOrientation {
 
 // Convert raw monitor dimensions into the semantic orientation profile.
 LayoutOrientation         layout_orientation_for_extent(double width, double height);
-
-// Convert an already chosen runtime mode into the matching orientation profile.
-LayoutOrientation         layout_orientation_for_mode(Mode mode);
-
-// Small stable name used by logs, traces, and debug output.
-std::string_view          layout_orientation_name(LayoutOrientation orientation);
 
 // Pick the default lane mode for a monitor shape: row on wide monitors,
 // column on tall monitors.
