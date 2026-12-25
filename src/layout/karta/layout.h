@@ -86,6 +86,8 @@ public:
     void prepareForOverviewSnapshot();
     KartaOverviewSnapshot buildOverviewSnapshot() const;
     void persistCurrentSnapshot();
+    std::optional<KartaLayoutSnapshot::KartaSnapshot> captureCurrentSnapshot() const;
+    bool restoreSessionSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snapshot);
 
     // Command-facing control surface from Hyprland config / Lua.
     // The usual call chain is:
@@ -112,7 +114,9 @@ private:
     void persistSnapshot();
     void clearPersistedSnapshot();
     bool maybeRestoreWorkspaceSnapshot();
-    bool restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snapshot);
+    bool restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snapshot,
+                         bool preserveRestoredGeometry = true,
+                         bool focusActiveWindow = true);
     // Disconnect listeners and drop all per-workspace model state.
     void resetRuntimeState();
     // Ensure workspace-bound listeners are attached for this layout's workspace.

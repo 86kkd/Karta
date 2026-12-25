@@ -8,8 +8,11 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/layout/target/Target.hpp>
@@ -42,6 +45,8 @@ public:
     void remove(const PHLWINDOW& window);
     // Resolve a name to window pointer, or null if missing.
     PHLWINDOW visit(const std::string &name);
+    // Snapshot live bookmark names paired with each window's stable key.
+    std::vector<std::pair<std::string, uintptr_t>> snapshot() const;
 
 private:
     std::unordered_map<std::string, PHLWINDOWREF> marks;

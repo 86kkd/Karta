@@ -1,0 +1,1251 @@
+#!/usr/bin/env python3
+"""Cross-reboot session save, restore, and login prompt manager for Karta (Hyprland)."""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from typing import Any
+
+
+SCHEMA_VERSION = 1
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "state_dir": "~/.local/state/karta",
+    "history_limit": 20,
+    "restore_timeout_sec": 25.0,
+    "title_settle_sec": 3.5,
+    "launch_stagger_ms": 120,
+    "resume_ai_clis": True,
+    "auto_run_commands": [],
+    "ignore_classes": [
+        "rofi",
+        "fuzzel",
+        "wofi",
+        "yad",
+        "zenity",
+        "hyprpolkitagent",
+        "xdg-desktop-portal-gtk",
+        "nm-connection-editor",
+    ],
+    "singleton_classes": [
+        "firefox",
+        "firefox-nightly",
+        "zen",
+        "zen-browser",
+        "chromium",
+        "google-chrome",
+        "brave-browser",
+        "vivaldi-stable",
+        "microsoft-edge",
+        "antigravity",
+        "code",
+        "code-oss",
+        "cursor",
+        "obsidian",
+        "wechat",
+        "wpsoffice",
+        "wps",
+        "et",
+        "wpp",
+        "telegram-desktop",
+        "org.telegram.desktop",
+        "discord",
+        "spotify",
+        "slack",
+    ],
+    "class_commands": {},
+}
+
+TERMINAL_CLASSES = {
+    "kitty",
+    "alacritty",
+    "foot",
+    "footclient",
+    "com.mitchellh.ghostty",
+    "ghostty",
+    "org.wezfurlong.wezterm",
+    "wezterm",
+    "org.kde.konsole",
+    "konsole",
+    "rio",
+}
+
+SHELL_NAMES = {"fish", "zsh", "bash", "sh", "nu", "elvish", "dash", "ash", "tcsh", "csh"}
+TERMINAL_HELPER_NAMES = {"kitten", "utempter", "gnome-pty-helper"}
+UUID_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+
+
+def default_config_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "karta" / "session-rules.toml"
+
+
+def load_config(config_path: Path | None = None) -> dict[str, Any]:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    path = config_path or default_config_path()
+    if path.is_file():
+        with path.open("rb") as fh:
+            user_cfg = tomllib.load(fh)
+        for key, value in user_cfg.items():
+            if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+                cfg[key].update(value)
+            else:
+                cfg[key] = value
+    return cfg
+
+
+def state_dir_from_config(cfg: dict[str, Any]) -> Path:
+    return Path(os.path.expanduser(str(cfg["state_dir"])))
+
+
+def default_session_path(cfg: dict[str, Any]) -> Path:
+    return state_dir_from_config(cfg) / "session.json"
+
+
+def escape_plan_field(value: str) -> str:
+    if not value:
+        return "-"
+    if value == "-":
+        return "%2D"
+    out: list[str] = []
+    for ch in value:
+        code = ord(ch)
+        if code <= 0x20 or code == 0x25 or code == 0x7F:
+            out.append(f"%{code:02X}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def clean_exe_path(exe: str) -> str:
+    if exe.endswith(" (deleted)"):
+        return exe[: -len(" (deleted)")]
+    return exe
+
+
+def lua_quote(text: str) -> str:
+    return json.dumps(text, ensure_ascii=False)
+
+
+class HyprClient:
+    def __init__(self, instance: str | None = None) -> None:
+        self.instance, self.wl_socket = self._resolve_instance(instance)
+
+    @staticmethod
+    def _resolve_instance(explicit: str | None) -> tuple[str, str | None]:
+        raw = subprocess.check_output(["hyprctl", "instances", "-j"], text=True)
+        instances = json.loads(raw)
+        target = explicit or os.environ.get("KARTA_INSTANCE") or os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        if target:
+            for item in instances:
+                if str(item.get("instance")) == target:
+                    return target, item.get("wl_socket")
+            return target, None
+        if not instances:
+            raise RuntimeError("No running Hyprland instance found")
+        instances.sort(key=lambda item: item.get("time", 0), reverse=True)
+        chosen = instances[0]
+        return str(chosen["instance"]), chosen.get("wl_socket")
+
+    def target_env(self) -> dict[str, str]:
+        env: dict[str, str] = {"HYPRLAND_INSTANCE_SIGNATURE": self.instance}
+        if self.wl_socket:
+            env["WAYLAND_DISPLAY"] = str(self.wl_socket)
+        return env
+
+    def ctl(self, *args: str) -> str:
+        return subprocess.check_output(["hyprctl", "-i", self.instance, *args], text=True)
+
+    def ctl_json(self, *args: str) -> Any:
+        return json.loads(self.ctl(*args, "-j"))
+
+    def eval_lua(self, expr: str) -> str:
+        out = self.ctl("eval", expr).strip()
+        if out.lower().startswith("error"):
+            raise RuntimeError(f"hyprctl eval failed: {out}")
+        return out
+
+
+@dataclass
+class ProcInfo:
+    pid: int
+    ppid: int
+    comm: str
+    cmdline: list[str]
+    exe: str
+    cwd: str
+
+
+class ProcTree:
+    """Single-pass /proc snapshot for fast process tree and terminal cwd inspection."""
+
+    def __init__(self) -> None:
+        self.procs: dict[int, ProcInfo] = {}
+        self.children: dict[int, list[int]] = {}
+        self._scan()
+
+    def _scan(self) -> None:
+        proc_root = Path("/proc")
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                stat_text = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+                lparen = stat_text.find("(")
+                rparen = stat_text.rfind(")")
+                if lparen < 0 or rparen < 0:
+                    continue
+                comm = stat_text[lparen + 1 : rparen]
+                fields = stat_text[rparen + 2 :].split()
+                ppid = int(fields[1]) if len(fields) > 1 else 0
+            except OSError:
+                continue
+
+            cmdline: list[str] = []
+            try:
+                raw_cmd = (entry / "cmdline").read_bytes()
+                if raw_cmd:
+                    cmdline = [part.decode("utf-8", "replace") for part in raw_cmd.split(b"\0") if part]
+            except OSError:
+                pass
+
+            exe = ""
+            try:
+                exe = clean_exe_path(os.readlink(entry / "exe"))
+            except OSError:
+                pass
+
+            cwd = ""
+            try:
+                cwd = os.readlink(entry / "cwd")
+            except OSError:
+                pass
+
+            self.procs[pid] = ProcInfo(pid=pid, ppid=ppid, comm=comm, cmdline=cmdline, exe=exe, cwd=cwd)
+            self.children.setdefault(ppid, []).append(pid)
+
+    def get(self, pid: int) -> ProcInfo | None:
+        return self.procs.get(pid)
+
+    def child_procs(self, pid: int) -> list[ProcInfo]:
+        return [self.procs[c] for c in sorted(self.children.get(pid, [])) if c in self.procs]
+
+    @staticmethod
+    def open_fd_targets(pid: int) -> list[str]:
+        targets: list[str] = []
+        fd_dir = Path(f"/proc/{pid}/fd")
+        try:
+            for entry in fd_dir.iterdir():
+                try:
+                    targets.append(os.readlink(entry))
+                except OSError:
+                    continue
+        except OSError:
+            pass
+        return targets
+
+
+def basename_cmd(proc: ProcInfo) -> str:
+    if proc.cmdline:
+        return Path(proc.cmdline[0]).name.lower()
+    if proc.exe:
+        return Path(proc.exe).name.lower()
+    return proc.comm.lower()
+
+
+def detect_agy_conversation_id(pid: int) -> str | None:
+    for target in ProcTree.open_fd_targets(pid):
+        if "/antigravity-cli/presence/" in target and target.endswith(".lock"):
+            m = UUID_RE.search(Path(target).name)
+            if m:
+                return m.group(1)
+    return None
+
+
+def inspect_terminal_process(tree: ProcTree, term_pid: int, title: str) -> dict[str, Any]:
+    root = tree.get(term_pid)
+    info: dict[str, Any] = {
+        "shell": os.environ.get("SHELL", "/bin/sh"),
+        "cwd": root.cwd if root and root.cwd else str(Path.home()),
+    }
+    if not root:
+        return info
+
+    # Locate the interactive shell child, skipping kitty/terminal helper daemons.
+    shell_proc: ProcInfo | None = None
+    direct_child: ProcInfo | None = None
+    for ch in tree.child_procs(term_pid):
+        name = basename_cmd(ch)
+        if name in TERMINAL_HELPER_NAMES:
+            continue
+        if name in SHELL_NAMES:
+            shell_proc = ch
+            break
+        if direct_child is None:
+            direct_child = ch
+
+    active_shell = shell_proc
+    if active_shell:
+        info["shell"] = active_shell.exe or (active_shell.cmdline[0] if active_shell.cmdline else info["shell"])
+        if active_shell.cwd:
+            info["cwd"] = active_shell.cwd
+        shell_children = [
+            c for c in tree.child_procs(active_shell.pid) if basename_cmd(c) not in TERMINAL_HELPER_NAMES
+        ]
+        fg = shell_children[0] if shell_children else None
+    else:
+        fg = direct_child
+        if fg and fg.cwd:
+            info["cwd"] = fg.cwd
+
+    if not fg:
+        return info
+
+    fg_name = basename_cmd(fg)
+    fg_cmd = fg.cmdline or ([fg.exe] if fg.exe else [fg.comm])
+    info["foreground_cmd"] = fg_cmd
+    info["foreground_name"] = fg_name
+    if fg.cwd:
+        info["cwd"] = fg.cwd
+
+    if fg_name == "agy":
+        conv_id = detect_agy_conversation_id(fg.pid)
+        info["ai_session"] = {
+            "tool": "agy",
+            "conversation_id": conv_id,
+            "cwd": info["cwd"],
+        }
+    elif fg_name == "pi" or "/pi-coding-agent/" in fg.exe:
+        info["ai_session"] = {
+            "tool": "pi",
+            "cwd": info["cwd"],
+        }
+    elif fg_name == "codex" or "@openai/codex" in " ".join(fg_cmd) or "/codex" in fg.exe:
+        info["ai_session"] = {
+            "tool": "codex",
+            "cwd": info["cwd"],
+            "title": title,
+        }
+    elif fg_name == "claude":
+        info["ai_session"] = {
+            "tool": "claude",
+            "cwd": info["cwd"],
+        }
+    elif fg_name == "tmux":
+        info["multiplexer"] = {"tool": "tmux", "cmdline": fg_cmd}
+    elif fg_name == "zellij":
+        info["multiplexer"] = {"tool": "zellij", "cmdline": fg_cmd}
+
+    return info
+
+
+def detect_kicad_launch(cwd: str, title: str) -> dict[str, Any] | None:
+    if not cwd or not Path(cwd).is_dir():
+        return None
+    cwd_path = Path(cwd)
+    # Typical titles: "bms_v2 — KiCad 10.0", "bms_v2 — Schematic Editor", "bms_v2 — PCB Editor"
+    parts = [p.strip() for p in re.split(r"\s+[—-]\s+", title, maxsplit=1)]
+    project = parts[0] if parts else ""
+    role = parts[1].lower() if len(parts) > 1 else ""
+
+    def find_file(ext: str) -> Path | None:
+        if project:
+            direct = cwd_path / f"{project}{ext}"
+            if direct.is_file():
+                return direct
+        matches = sorted(cwd_path.glob(f"*{ext}"))
+        return matches[0] if matches else None
+
+    if "schematic" in role:
+        sch = find_file(".kicad_sch")
+        if sch and shutil.which("eeschema"):
+            return {"mode": "per_window", "argv": ["eeschema", str(sch)], "cwd": cwd, "kind": "kicad_schematic"}
+    if "pcb" in role:
+        pcb = find_file(".kicad_pcb")
+        if pcb and shutil.which("pcbnew"):
+            return {"mode": "per_window", "argv": ["pcbnew", str(pcb)], "cwd": cwd, "kind": "kicad_pcb"}
+
+    pro = find_file(".kicad_pro")
+    if pro:
+        return {"mode": "per_window", "argv": ["kicad", str(pro)], "cwd": cwd, "kind": "kicad_project"}
+    return {"mode": "per_window", "argv": ["kicad"], "cwd": cwd, "kind": "kicad"}
+
+
+def find_wps_recent_file(title: str) -> str | None:
+    # WPS title usually looks like "<filename.csv> - WPS Office"
+    filename = title.split(" - WPS", 1)[0].strip()
+    if not filename:
+        return None
+    conf = Path.home() / ".config" / "Kingsoft" / "Office.conf"
+    if not conf.is_file():
+        return None
+    try:
+        text = conf.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for match in re.finditer(r"(/[^\"'\r\n]+)", text):
+        candidate = match.group(1).strip()
+        if candidate.endswith("/" + filename) and Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def classify_window_launch(
+    slot: dict[str, Any],
+    tree: ProcTree,
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    app_id = str(slot.get("appId") or slot.get("initialAppId") or "")
+    app_lower = app_id.lower()
+    title = str(slot.get("title") or "")
+    pid = int(slot.get("pid") or -1)
+    proc = tree.get(pid) if pid > 0 else None
+
+    ignore_set = {c.lower() for c in cfg.get("ignore_classes", [])}
+    if app_lower in ignore_set:
+        return {"mode": "ignore", "reason": "ignored_class"}
+
+    # User explicit command override takes priority.
+    class_overrides: dict[str, Any] = cfg.get("class_commands", {})
+    for key, val in class_overrides.items():
+        if key.lower() == app_lower:
+            argv = val if isinstance(val, list) else shlex.split(str(val))
+            return {"mode": "per_window", "argv": argv, "cwd": proc.cwd if proc else str(Path.home()), "kind": "override"}
+
+    # Terminals
+    if app_lower in TERMINAL_CLASSES:
+        term_info = inspect_terminal_process(tree, pid, title)
+        return {
+            "mode": "terminal",
+            "terminal": app_lower,
+            "cwd": term_info["cwd"],
+            "shell": term_info["shell"],
+            "foreground_cmd": term_info.get("foreground_cmd"),
+            "foreground_name": term_info.get("foreground_name"),
+            "ai_session": term_info.get("ai_session"),
+            "multiplexer": term_info.get("multiplexer"),
+        }
+
+    # KiCad multi-window projects
+    if app_lower == "org.kicad.kicad" or app_lower == "kicad":
+        cwd = proc.cwd if proc else ""
+        kicad_spec = detect_kicad_launch(cwd, title)
+        if kicad_spec:
+            return kicad_spec
+
+    # WPS Office
+    if app_lower in {"wpsoffice", "wps", "et", "wpp"}:
+        doc_path = find_wps_recent_file(title)
+        if doc_path:
+            ext = Path(doc_path).suffix.lower()
+            binary = "et" if ext in {".csv", ".xls", ".xlsx", ".et"} and shutil.which("et") else "wps"
+            return {"mode": "per_window", "argv": [binary, doc_path], "cwd": str(Path(doc_path).parent), "kind": "wps_doc"}
+        return {"mode": "singleton", "singleton_key": "wpsoffice", "argv": ["wps"], "cwd": str(Path.home()), "kind": "wps"}
+
+    # Singleton / multi-window session-restoring apps (Firefox, Chromium, Antigravity, VS Code, WeChat, etc.)
+    singleton_set = {c.lower() for c in cfg.get("singleton_classes", [])}
+    if app_lower in singleton_set:
+        argv: list[str] = []
+        if app_lower in {"firefox", "firefox-nightly"}:
+            argv = [app_lower if shutil.which(app_lower) else "firefox"]
+        elif proc and proc.exe and Path(proc.exe).is_file():
+            argv = [proc.exe]
+        elif proc and proc.cmdline:
+            argv = [proc.cmdline[0]]
+        elif shutil.which(app_lower):
+            argv = [app_lower]
+        return {
+            "mode": "singleton",
+            "singleton_key": app_lower,
+            "argv": argv,
+            "cwd": proc.cwd if proc and proc.cwd else str(Path.home()),
+            "kind": "singleton",
+        }
+
+    # Generic per-window app: preserve cleaned argv + cwd.
+    argv = []
+    if proc and proc.cmdline:
+        first = proc.cmdline[0]
+        if first.endswith(" (deleted)"):
+            first = clean_exe_path(first)
+        if not Path(first).is_absolute() and not shutil.which(first) and proc.exe and Path(proc.exe).is_file():
+            first = proc.exe
+        argv = [first, *proc.cmdline[1:]]
+    elif proc and proc.exe:
+        argv = [proc.exe]
+    elif app_lower and shutil.which(app_lower):
+        argv = [app_lower]
+
+    return {
+        "mode": "per_window" if argv else "manual",
+        "argv": argv,
+        "cwd": proc.cwd if proc and proc.cwd else str(Path.home()),
+        "kind": "generic",
+    }
+
+
+def iter_all_slots(doc: dict[str, Any]):
+    for ws in doc.get("workspaces", []):
+        ws_id = ws["workspaceId"]
+        for lane in ws.get("lanes", []):
+            for stack in lane.get("stacks", []):
+                for win in stack.get("windows", []):
+                    yield ws_id, False, win
+    for fw in doc.get("floatingWindows", []):
+        yield fw["workspaceId"], True, fw
+
+
+def count_session_windows(doc: dict[str, Any]) -> int:
+    return sum(1 for _ in iter_all_slots(doc))
+
+
+def check_firefox_session_restore_enabled() -> bool | None:
+    ff_root = Path.home() / ".mozilla" / "firefox"
+    if not ff_root.is_dir():
+        return None
+    saw_profile = False
+    for prefs in ff_root.glob("*/prefs.js"):
+        saw_profile = True
+        try:
+            text = prefs.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if re.search(r'user_pref\("browser\.startup\.page",\s*3\)', text):
+            return True
+    return False if saw_profile else None
+
+
+def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def rotate_history(session_path: Path, keep: int, suffix: str = "") -> Path | None:
+    if not session_path.is_file() or keep <= 0:
+        return None
+    hist_dir = session_path.parent / "history"
+    hist_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = hist_dir / f"session-{stamp}{suffix}.json"
+    shutil.copy2(session_path, dest)
+    existing = sorted(hist_dir.glob("session-*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in existing[keep:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return dest
+
+
+def generate_restore_plan_text(doc: dict[str, Any]) -> str:
+    lines: list[str] = [
+        f"KARTA_SESSION_PLAN {int(doc.get('version', SCHEMA_VERSION))}",
+        f"ACTIVE_KARTA {int(doc.get('activeKartaId', -1))}",
+        f"FOCUSED {escape_plan_field(str(doc.get('focusedMonitorName', '')))} {int(doc.get('focusedWorkspaceId', -1))}",
+    ]
+
+    for k in doc.get("kartas", []):
+        lines.append(
+            f"KARTA {int(k['kartaId'])} {int(k['tileX'])} {int(k['tileY'])} {1 if k.get('ephemeral') else 0}"
+        )
+        for m in k.get("members", []):
+            lines.append(
+                f"MEMBER {int(m['monitorId'])} {escape_plan_field(str(m.get('monitorName', '')))} "
+                f"{int(m['workspaceId'])} {1 if m.get('special') else 0}"
+            )
+
+    for ws in doc.get("workspaces", []):
+        lines.append(f"WORKSPACE {int(ws['workspaceId'])} {int(ws.get('activeLaneIndex', 0))}")
+        for lane in ws.get("lanes", []):
+            lines.append(
+                f"LANE {int(lane.get('mode', 0))} {1 if lane.get('ephemeral') else 0} "
+                f"{int(lane.get('activeStackIndex', 0))}"
+            )
+            for st in lane.get("stacks", []):
+                g = st.get("geom", {})
+                mg = st.get("memGeom", {})
+                lines.append(
+                    f"STACK {int(st.get('width', 2))} {1 if st.get('fullscreened') else 0} "
+                    f"{1 if st.get('maximized') else 0} "
+                    f"{g.get('x', 0)} {g.get('y', 0)} {g.get('w', 0)} {g.get('h', 0)} "
+                    f"{mg.get('x', 0)} {mg.get('y', 0)} {mg.get('w', 0)} {mg.get('h', 0)} "
+                    f"{int(st.get('activeWindowIndex', 0))}"
+                )
+                for w in st.get("windows", []):
+                    if (w.get("launch") or {}).get("mode") == "ignore":
+                        continue
+                    lines.append(
+                        f"SLOT {escape_plan_field(str(w['slotId']))} "
+                        f"{escape_plan_field(str(w.get('appId', '')))} "
+                        f"{escape_plan_field(str(w.get('initialAppId', '')))} "
+                        f"{escape_plan_field(str(w.get('title', '')))} "
+                        f"{escape_plan_field(str(w.get('initialTitle', '')))} "
+                        f"{int(w.get('heightMode', 3))} "
+                        f"{w.get('geomY', 0)} {w.get('geomH', 0)} "
+                        f"{w.get('memY', 0)} {w.get('memH', 0)}"
+                    )
+                    for mark in w.get("marks", []):
+                        lines.append(f"MARK {escape_plan_field(str(mark))}")
+
+    for fw in doc.get("floatingWindows", []):
+        if (fw.get("launch") or {}).get("mode") == "ignore":
+            continue
+        box = fw.get("box", {})
+        lines.append(
+            f"FLOAT {escape_plan_field(str(fw['slotId']))} "
+            f"{int(fw.get('workspaceId', -1))} {1 if fw.get('special') else 0} "
+            f"{escape_plan_field(str(fw.get('specialName', '')))} "
+            f"{escape_plan_field(str(fw.get('appId', '')))} "
+            f"{escape_plan_field(str(fw.get('initialAppId', '')))} "
+            f"{escape_plan_field(str(fw.get('title', '')))} "
+            f"{escape_plan_field(str(fw.get('initialTitle', '')))} "
+            f"{box.get('x', 0)} {box.get('y', 0)} {box.get('w', 0)} {box.get('h', 0)}"
+        )
+        for mark in fw.get("marks", []):
+            lines.append(f"MARK {escape_plan_field(str(mark))}")
+
+    return "\n".join(lines) + "\n"
+
+
+def safe_cwd(path_str: str | None) -> str:
+    if path_str and Path(path_str).is_dir():
+        return path_str
+    return str(Path.home())
+
+
+def build_terminal_argv(
+    launch: dict[str, Any],
+    cfg: dict[str, Any],
+    pi_cwd_counts: Counter[str],
+    include_commands: bool,
+    resume_ai: bool,
+) -> list[str]:
+    term = str(launch.get("terminal") or "kitty").lower()
+    cwd = safe_cwd(launch.get("cwd"))
+    shell = str(launch.get("shell") or os.environ.get("SHELL") or "/bin/sh")
+    shell_name = Path(shell).name.lower()
+
+    inner_cmd: str | None = None
+    hint_cmd: str | None = None
+
+    ai = launch.get("ai_session")
+    mux = launch.get("multiplexer")
+    fg_cmd = launch.get("foreground_cmd")
+
+    if resume_ai and isinstance(ai, dict):
+        tool = ai.get("tool")
+        if tool == "agy" and shutil.which("agy"):
+            conv_id = ai.get("conversation_id")
+            inner_cmd = f"agy --resume {shlex.quote(conv_id)}" if conv_id else "agy"
+        elif tool == "pi" and shutil.which("pi"):
+            if pi_cwd_counts[cwd] <= 1:
+                inner_cmd = "pi --continue"
+            else:
+                inner_cmd = "pi --resume"
+        elif tool == "codex" and shutil.which("codex"):
+            inner_cmd = "codex resume"
+        elif tool == "claude" and shutil.which("claude"):
+            inner_cmd = "claude --resume"
+    elif isinstance(mux, dict) and mux.get("cmdline"):
+        inner_cmd = " ".join(shlex.quote(str(a)) for a in mux["cmdline"])
+    elif isinstance(fg_cmd, list) and fg_cmd:
+        joined = " ".join(shlex.quote(str(a)) for a in fg_cmd)
+        allow_prefixes = [str(p) for p in cfg.get("auto_run_commands", [])]
+        if include_commands or any(joined.startswith(pref) for pref in allow_prefixes):
+            inner_cmd = joined
+        else:
+            hint_cmd = joined
+
+    shell_exec: list[str] = []
+    if inner_cmd:
+        if shell_name == "fish":
+            shell_exec = [shell, "-i", "-c", f"{inner_cmd}; exec {shlex.quote(shell)}"]
+        else:
+            shell_exec = [shell, "-i", "-c", f"{inner_cmd}; exec {shlex.quote(shell)} -i"]
+    elif hint_cmd:
+        banner = f"printf '\\033[2m[karta-session] previous command: %s\\033[0m\\n' {shlex.quote(hint_cmd)}"
+        if shell_name == "fish":
+            shell_exec = [shell, "-i", "-c", f"{banner}; exec {shlex.quote(shell)}"]
+        else:
+            shell_exec = [shell, "-i", "-c", f"{banner}; exec {shlex.quote(shell)} -i"]
+
+    if term == "kitty":
+        return ["kitty", "--directory", cwd, *shell_exec]
+    if term == "alacritty":
+        cmd = ["alacritty", "--working-directory", cwd]
+        return [*cmd, "-e", *shell_exec] if shell_exec else cmd
+    if term in {"foot", "footclient"}:
+        cmd = ["foot", "-D", cwd]
+        return [*cmd, *shell_exec] if shell_exec else cmd
+    if term in {"ghostty", "com.mitchellh.ghostty"}:
+        cmd = ["ghostty", "--gtk-single-instance=false", f"--working-directory={cwd}"]
+        return [*cmd, "-e", *shell_exec] if shell_exec else cmd
+    if term in {"wezterm", "org.wezfurlong.wezterm"}:
+        cmd = ["wezterm", "start", "--cwd", cwd]
+        return [*cmd, "--", *shell_exec] if shell_exec else cmd
+    if term in {"konsole", "org.kde.konsole"}:
+        cmd = ["konsole", "--workdir", cwd]
+        return [*cmd, "-e", *shell_exec] if shell_exec else cmd
+
+    fallback = term if shutil.which(term) else "kitty"
+    return [fallback, "--directory", cwd, *shell_exec]
+
+
+def notify(title: str, body: str, urgency: str = "normal") -> None:
+    if not shutil.which("notify-send"):
+        return
+    try:
+        subprocess.Popen(
+            ["notify-send", "-a", "Karta", "-u", urgency, "-i", "preferences-desktop-workspaces", title, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        pass
+
+
+def cmd_save(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    hypr = HyprClient(args.instance)
+    out_path = Path(args.output).expanduser() if args.output else default_session_path(cfg)
+
+    with tempfile.NamedTemporaryFile(prefix="karta-export-", suffix=".json", delete=False) as tf:
+        export_tmp = Path(tf.name)
+
+    try:
+        hypr.eval_lua(f"hl.plugin.karta.export_session({lua_quote(str(export_tmp))})")
+        if not export_tmp.is_file() or export_tmp.stat().st_size == 0:
+            raise RuntimeError("Karta plugin did not produce an export file (is karta plugin loaded?)")
+        doc = json.loads(export_tmp.read_text(encoding="utf-8"))
+    finally:
+        try:
+            export_tmp.unlink()
+        except OSError:
+            pass
+
+    tree = ProcTree()
+    total_windows = 0
+    for _ws_id, _is_float, slot in iter_all_slots(doc):
+        slot["launch"] = classify_window_launch(slot, tree, cfg)
+        total_windows += 1
+
+    now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+    doc["savedAt"] = now_iso
+    doc["savedEpoch"] = int(time.time())
+    doc["instanceSignature"] = hypr.instance
+
+    # Protect automatic saves (timer / pre-shutdown) against clobbering a rich
+    # snapshot with an empty or half-torn-down desktop.
+    if args.auto:
+        if total_windows == 0 and not args.allow_empty:
+            if not args.quiet:
+                print("karta-session: auto-save skipped (0 windows open)", file=sys.stderr)
+            return 0
+        if out_path.is_file():
+            try:
+                prev = json.loads(out_path.read_text(encoding="utf-8"))
+                prev_count = count_session_windows(prev)
+                prev_age = time.time() - float(prev.get("savedEpoch", 0))
+                if prev_count >= 5 and total_windows < max(2, int(prev_count * 0.3)) and prev_age < 1800:
+                    partial_dir = out_path.parent / "history"
+                    partial_dir.mkdir(parents=True, exist_ok=True)
+                    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    write_json_atomic(partial_dir / f"session-{stamp}-partial.json", doc)
+                    if not args.quiet:
+                        print(
+                            f"karta-session: auto-save preserved previous {prev_count}-window snapshot "
+                            f"(current desktop only has {total_windows} windows)",
+                            file=sys.stderr,
+                        )
+                    return 0
+            except (OSError, ValueError):
+                pass
+    elif total_windows == 0 and not args.allow_empty:
+        print("karta-session: refusing to overwrite session with 0 windows (pass --allow-empty to force)", file=sys.stderr)
+        return 1
+
+    keep = args.keep if args.keep is not None else int(cfg.get("history_limit", 20))
+    rotate_history(out_path, keep)
+    write_json_atomic(out_path, doc)
+
+    if not args.quiet:
+        karta_count = len(doc.get("kartas", []))
+        print(f"Saved Karta session: {karta_count} kartas, {total_windows} windows -> {out_path}")
+        has_ff = any((s.get("appId") or "").lower() == "firefox" for _, _, s in iter_all_slots(doc))
+        if has_ff and check_firefox_session_restore_enabled() is False:
+            print(
+                "Tip: enable Firefox 'Open previous windows and tabs' (browser.startup.page = 3) "
+                "so all Firefox windows/tabs recreate cleanly on restore."
+            )
+    if args.notify:
+        notify("Karta 会话已保存", f"{len(doc.get('kartas', []))} 个工作区 · {total_windows} 个窗口")
+    return 0
+
+
+def cmd_inspect(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    path = Path(args.input).expanduser() if args.input else default_session_path(cfg)
+    if not path.is_file():
+        print(f"No session file at {path}", file=sys.stderr)
+        return 1
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    print(f"Session: {path}")
+    print(f"SavedAt: {doc.get('savedAt', 'unknown')}  ActiveKarta: {doc.get('activeKartaId')}")
+    print(f"Monitors: {', '.join(m.get('name', '?') for m in doc.get('monitors', []))}")
+
+    ws_to_karta: dict[int, tuple[int, str]] = {}
+    for k in doc.get("kartas", []):
+        for m in k.get("members", []):
+            ws_to_karta[int(m["workspaceId"])] = (int(k["kartaId"]), str(m.get("monitorName") or m["monitorId"]))
+
+    mode_counts: Counter[str] = Counter()
+    for ws in doc.get("workspaces", []):
+        ws_id = int(ws["workspaceId"])
+        karta_id, mon_name = ws_to_karta.get(ws_id, (-1, "?"))
+        win_total = sum(len(st.get("windows", [])) for ln in ws.get("lanes", []) for st in ln.get("stacks", []))
+        print(f"\n[Karta {karta_id} | {mon_name} | ws {ws_id}] ({len(ws.get('lanes', []))} lanes, {win_total} tiled windows)")
+        for li, ln in enumerate(ws.get("lanes", [])):
+            for si, st in enumerate(ln.get("stacks", [])):
+                flags = []
+                if st.get("fullscreened"):
+                    flags.append("fullsize")
+                if len(st.get("windows", [])) >= 3:
+                    flags.append(f"deck:{len(st['windows'])}")
+                flag_str = f" ({', '.join(flags)})" if flags else ""
+                print(f"  L{li} S{si} w={st.get('width')}{flag_str}:")
+                for w in st.get("windows", []):
+                    launch = w.get("launch") or {}
+                    mode = str(launch.get("mode", "unknown"))
+                    mode_counts[mode] += 1
+                    detail = ""
+                    if mode == "terminal":
+                        detail = f"cwd={launch.get('cwd')}"
+                        ai = launch.get("ai_session")
+                        if isinstance(ai, dict):
+                            cid = ai.get("conversation_id")
+                            detail += f" ai={ai.get('tool')}" + (f":{cid[:8]}" if cid else "")
+                        elif launch.get("foreground_cmd"):
+                            detail += f" fg={' '.join(launch['foreground_cmd'])[:40]}"
+                    elif launch.get("argv"):
+                        detail = " ".join(str(x) for x in launch["argv"])[:60]
+                    print(f"    - [{w['slotId']}] {w.get('appId')} | {w.get('title', '')[:50]} -> {mode} ({detail})")
+
+    if doc.get("floatingWindows"):
+        print(f"\n[Floating / Special] ({len(doc['floatingWindows'])} windows)")
+        for fw in doc["floatingWindows"]:
+            launch = fw.get("launch") or {}
+            mode = str(launch.get("mode", "unknown"))
+            mode_counts[mode] += 1
+            print(f"  - [{fw['slotId']}] ws={fw.get('workspaceId')} {fw.get('appId')} | {fw.get('title', '')[:50]} -> {mode}")
+
+    print("\nSummary:", ", ".join(f"{k}={v}" for k, v in sorted(mode_counts.items())))
+    return 0
+
+
+def cmd_list(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    sdir = state_dir_from_config(cfg)
+    main_file = sdir / "session.json"
+    hist_dir = sdir / "history"
+    entries: list[Path] = []
+    if main_file.is_file():
+        entries.append(main_file)
+    if hist_dir.is_dir():
+        entries.extend(sorted(hist_dir.glob("session-*.json"), key=lambda p: p.stat().st_mtime, reverse=True))
+    if not entries:
+        print(f"No saved sessions in {sdir}")
+        return 0
+    for p in entries:
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            label = "LATEST " if p == main_file else "HISTORY"
+            print(
+                f"{label}  {doc.get('savedAt', '?'):<25}  "
+                f"kartas={len(doc.get('kartas', [])):<2}  windows={count_session_windows(doc):<3}  {p}"
+            )
+        except (OSError, ValueError):
+            print(f"BROKEN  {p}")
+    return 0
+
+
+def spawn_detached(argv: list[str], cwd: str, extra_env: dict[str, str] | None = None) -> bool:
+    if not argv:
+        return False
+    env = dict(os.environ)
+    env.pop("KARTA_RESTORE_TOKEN", None)
+    if extra_env:
+        env.update(extra_env)
+    try:
+        subprocess.Popen(
+            argv,
+            cwd=safe_cwd(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return True
+    except OSError as exc:
+        print(f"karta-session: failed to launch {argv!r}: {exc}", file=sys.stderr)
+        return False
+
+
+def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    path = Path(args.input).expanduser() if args.input else default_session_path(cfg)
+    if not path.is_file():
+        print(f"karta-session: no session snapshot found at {path}", file=sys.stderr)
+        return 1
+
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    resume_ai = bool(cfg.get("resume_ai_clis", True)) and not args.no_ai_resume
+    include_commands = bool(args.include_commands)
+
+    # Count `pi` sessions per cwd so multiple `pi` instances in the same directory
+    # do not collide on `--continue`.
+    pi_cwd_counts: Counter[str] = Counter()
+    for _ws_id, _is_float, slot in iter_all_slots(doc):
+        launch = slot.get("launch") or {}
+        if launch.get("mode") == "terminal":
+            ai = launch.get("ai_session")
+            if isinstance(ai, dict) and ai.get("tool") == "pi":
+                pi_cwd_counts[safe_cwd(launch.get("cwd"))] += 1
+
+    # Build launch queue: singletons first (so Firefox/Electron get head start),
+    # then per-window apps with KARTA_RESTORE_TOKEN.
+    singleton_launches: dict[str, tuple[list[str], str]] = {}
+    per_window_launches: list[tuple[str, list[str], str]] = []
+    skipped_slots = 0
+
+    for _ws_id, _is_float, slot in iter_all_slots(doc):
+        slot_id = str(slot["slotId"])
+        launch = slot.get("launch") or {}
+        mode = launch.get("mode")
+        if mode == "ignore" or mode == "manual":
+            skipped_slots += 1
+            continue
+        if mode == "singleton":
+            key = str(launch.get("singleton_key") or slot.get("appId") or "").lower()
+            argv = [str(x) for x in launch.get("argv", []) if x]
+            if key and argv and key not in singleton_launches:
+                singleton_launches[key] = (argv, safe_cwd(launch.get("cwd")))
+        elif mode == "terminal":
+            argv = build_terminal_argv(launch, cfg, pi_cwd_counts, include_commands, resume_ai)
+            per_window_launches.append((slot_id, argv, safe_cwd(launch.get("cwd"))))
+        elif mode == "per_window":
+            argv = [str(x) for x in launch.get("argv", []) if x]
+            if argv:
+                per_window_launches.append((slot_id, argv, safe_cwd(launch.get("cwd"))))
+            else:
+                skipped_slots += 1
+
+    if args.dry_run:
+        print(f"[dry-run] Would restore {len(doc.get('kartas', []))} kartas from {path}")
+        print(f"[dry-run] Singletons ({len(singleton_launches)}):")
+        for key, (argv, cwd) in singleton_launches.items():
+            print(f"  singleton {key}: {argv} (cwd={cwd})")
+        print(f"[dry-run] Per-window ({len(per_window_launches)}):")
+        for slot_id, argv, cwd in per_window_launches:
+            print(f"  [{slot_id}] {argv} (cwd={cwd})")
+        if skipped_slots:
+            print(f"[dry-run] Skipped/manual slots: {skipped_slots}")
+        return 0
+
+    hypr = HyprClient(args.instance)
+
+    # Check currently running singleton classes so we don't duplicate an already-open singleton.
+    running_classes: set[str] = set()
+    if not args.force_relaunch:
+        try:
+            for c in hypr.ctl_json("clients"):
+                cls = str(c.get("class") or c.get("initialClass") or "").lower()
+                if cls:
+                    running_classes.add(cls)
+        except Exception:
+            pass
+
+    plan_text = generate_restore_plan_text(doc)
+    with tempfile.NamedTemporaryFile(prefix="karta-plan-", suffix=".plan", mode="w", encoding="utf-8", delete=False) as tf:
+        tf.write(plan_text)
+        plan_path = Path(tf.name)
+    with tempfile.NamedTemporaryFile(prefix="karta-status-", suffix=".json", delete=False) as sf:
+        status_path = Path(sf.name)
+
+    restore_started = False
+    try:
+        hypr.eval_lua(f"hl.plugin.karta.begin_session_restore({lua_quote(str(plan_path))})")
+        restore_started = True
+
+        stagger = max(0.0, float(cfg.get("launch_stagger_ms", 120)) / 1000.0)
+        base_env = hypr.target_env()
+        launched_singletons = 0
+        for key, (argv, cwd) in singleton_launches.items():
+            if key in running_classes:
+                continue
+            if spawn_detached(argv, cwd, extra_env=base_env):
+                launched_singletons += 1
+                time.sleep(min(0.25, stagger))
+
+        for slot_id, argv, cwd in per_window_launches:
+            slot_env = dict(base_env)
+            slot_env["KARTA_RESTORE_TOKEN"] = slot_id
+            spawn_detached(argv, cwd, extra_env=slot_env)
+            if stagger > 0:
+                time.sleep(stagger)
+
+        timeout = float(args.timeout) if args.timeout is not None else float(cfg.get("restore_timeout_sec", 25.0))
+        settle = float(cfg.get("title_settle_sec", 3.5)) if launched_singletons > 0 else 0.8
+        deadline = time.monotonic() + max(1.0, timeout)
+        matched = 0
+        total = 0
+        all_matched_at: float | None = None
+
+        while time.monotonic() < deadline:
+            hypr.eval_lua(f"hl.plugin.karta.session_restore_status({lua_quote(str(status_path))})")
+            if status_path.is_file() and status_path.stat().st_size > 0:
+                st = json.loads(status_path.read_text(encoding="utf-8"))
+                matched = int(st.get("matched", 0))
+                total = int(st.get("total", 0))
+                if total > 0 and matched >= total:
+                    if all_matched_at is None:
+                        all_matched_at = time.monotonic()
+                    if time.monotonic() - all_matched_at >= settle:
+                        break
+            time.sleep(0.35)
+
+        hypr.eval_lua("hl.plugin.karta.finish_session_restore()")
+        restore_started = False
+        msg = f"已恢复 {matched}/{total} 个窗口（{len(doc.get('kartas', []))} 个 Karta 工作区）"
+        print(f"karta-session: {msg}")
+        if not args.no_notify:
+            notify("Karta 会话已恢复", msg)
+        return 0
+    except KeyboardInterrupt:
+        if restore_started:
+            try:
+                hypr.eval_lua("hl.plugin.karta.cancel_session_restore()")
+            except Exception:
+                pass
+        print("karta-session: restore cancelled", file=sys.stderr)
+        return 130
+    except Exception:
+        if restore_started:
+            try:
+                hypr.eval_lua("hl.plugin.karta.cancel_session_restore()")
+            except Exception:
+                pass
+        raise
+    finally:
+        for p in (plan_path, status_path):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+def prompt_via_notify(summary: str) -> str:
+    proc = subprocess.run(
+        [
+            "notify-send",
+            "-a",
+            "Karta",
+            "-i",
+            "preferences-desktop-workspaces",
+            "--wait",
+            "--action=restore=立即恢复会话",
+            "--action=dismiss=暂不恢复",
+            "检测到上次 Karta 会话",
+            summary,
+        ],
+        text=True,
+        capture_output=True,
+    )
+    return proc.stdout.strip()
+
+
+def prompt_via_menu(tool: str, summary: str) -> str:
+    items = f"恢复上次会话 ({summary})\n暂不恢复\n"
+    if tool == "rofi":
+        cmd = ["rofi", "-dmenu", "-i", "-p", "Karta 会话恢复"]
+    else:
+        cmd = ["fuzzel", "--dmenu", "-p", "Karta 会话恢复: "]
+    proc = subprocess.run(cmd, input=items, text=True, capture_output=True)
+    choice = proc.stdout.strip()
+    return "restore" if choice.startswith("恢复上次会话") else "dismiss"
+
+
+def prompt_via_yad(summary: str) -> str:
+    proc = subprocess.run(
+        [
+            "yad",
+            "--title=Karta 会话恢复",
+            f"--text=检测到上次 Karta 会话：\n{summary}\n\n是否现在恢复？",
+            "--button=暂不恢复:1",
+            "--button=立即恢复:0",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return "restore" if proc.returncode == 0 else "dismiss"
+
+
+def cmd_prompt(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    path = Path(args.input).expanduser() if args.input else default_session_path(cfg)
+    if not path.is_file():
+        return 0
+
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    win_count = count_session_windows(doc)
+    karta_count = len(doc.get("kartas", []))
+    if win_count == 0:
+        return 0
+
+    if not args.force:
+        try:
+            hypr = HyprClient(args.instance)
+            live_clients = hypr.ctl_json("clients")
+            if len(live_clients) >= int(args.skip_if_windows):
+                return 0
+        except Exception:
+            pass
+
+    saved_at = str(doc.get("savedAt") or "未知时间").replace("T", " ")
+    summary = f"{karta_count} 个工作区 · {win_count} 个窗口（保存于 {saved_at}）"
+
+    ui = args.ui
+    if ui == "auto":
+        if shutil.which("notify-send"):
+            ui = "notify"
+        elif shutil.which("rofi"):
+            ui = "rofi"
+        elif shutil.which("fuzzel"):
+            ui = "fuzzel"
+        elif shutil.which("yad"):
+            ui = "yad"
+        else:
+            print(f"karta-session: {summary}. Run 'karta-session restore' to restore.")
+            return 0
+
+    if ui == "notify":
+        decision = prompt_via_notify(summary)
+    elif ui in {"rofi", "fuzzel"}:
+        decision = prompt_via_menu(ui, summary)
+    elif ui == "yad":
+        decision = prompt_via_yad(summary)
+    else:
+        raise ValueError(f"Unsupported prompt UI: {ui}")
+
+    if decision == "restore":
+        restore_args = argparse.Namespace(
+            instance=args.instance,
+            input=str(path),
+            dry_run=False,
+            timeout=None,
+            include_commands=False,
+            no_ai_resume=False,
+            force_relaunch=False,
+            no_notify=False,
+        )
+        return cmd_restore(restore_args, cfg)
+    return 0
+
+
+def cmd_reboot(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    save_args = argparse.Namespace(
+        instance=args.instance,
+        output=args.output,
+        keep=None,
+        auto=False,
+        allow_empty=False,
+        quiet=False,
+        notify=False,
+    )
+    rc = cmd_save(save_args, cfg)
+    if rc != 0:
+        print("karta-session: save failed, aborting reboot", file=sys.stderr)
+        return rc
+    if args.dry_run:
+        print("[dry-run] Would execute: systemctl reboot")
+        return 0
+    os.execvp("systemctl", ["systemctl", "reboot"])
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="karta-session",
+        description="Save and restore Karta 2D workspaces, card stacks, and applications across reboots.",
+    )
+    parser.add_argument("-i", "--instance", default=None, help="Target Hyprland instance signature")
+    parser.add_argument("-c", "--config", type=Path, default=None, help="Path to session-rules.toml")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_save = sub.add_parser("save", help="Save current Karta layout and running applications")
+    p_save.add_argument("-o", "--output", default=None, help="Output session JSON path")
+    p_save.add_argument("--keep", type=int, default=None, help="Number of historical snapshots to retain")
+    p_save.add_argument("--auto", action="store_true", help="Automatic mode with empty/shrinkage safeguards")
+    p_save.add_argument("--allow-empty", action="store_true", help="Allow saving when 0 windows are open")
+    p_save.add_argument("-q", "--quiet", action="store_true", help="Suppress stdout summary")
+    p_save.add_argument("--notify", action="store_true", help="Send desktop notification after saving")
+
+    p_restore = sub.add_parser("restore", help="Restore saved Karta workspaces, layouts, and applications")
+    p_restore.add_argument("-f", "--input", default=None, help="Session JSON path (defaults to latest)")
+    p_restore.add_argument("--dry-run", action="store_true", help="Print launch plan without modifying Hyprland")
+    p_restore.add_argument("--timeout", type=float, default=None, help="Max seconds to wait for windows")
+    p_restore.add_argument("--include-commands", action="store_true", help="Auto-relaunch non-AI foreground shell commands")
+    p_restore.add_argument("--no-ai-resume", action="store_true", help="Open plain shells instead of resuming agy/pi/codex")
+    p_restore.add_argument("--force-relaunch", action="store_true", help="Launch singleton apps even if already running")
+    p_restore.add_argument("--no-notify", action="store_true", help="Disable completion notification")
+
+    p_prompt = sub.add_parser("prompt", help="Ask on login whether to restore the last saved Karta session")
+    p_prompt.add_argument("-f", "--input", default=None, help="Session JSON path")
+    p_prompt.add_argument("--ui", choices=["auto", "notify", "rofi", "fuzzel", "yad"], default="auto")
+    p_prompt.add_argument("--skip-if-windows", type=int, default=3, help="Skip prompt if at least N windows already open")
+    p_prompt.add_argument("--force", action="store_true", help="Always show prompt regardless of open windows")
+
+    p_inspect = sub.add_parser("inspect", help="Show detailed contents of a saved session snapshot")
+    p_inspect.add_argument("-f", "--input", default=None, help="Session JSON path")
+
+    sub.add_parser("list", help="List latest and historical session snapshots")
+
+    p_reboot = sub.add_parser("reboot", help="Save current Karta session, then run systemctl reboot")
+    p_reboot.add_argument("-o", "--output", default=None, help="Output session JSON path")
+    p_reboot.add_argument("--dry-run", action="store_true", help="Save session without actually rebooting")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cfg = load_config(args.config)
+
+    handlers = {
+        "save": cmd_save,
+        "restore": cmd_restore,
+        "prompt": cmd_prompt,
+        "inspect": cmd_inspect,
+        "list": cmd_list,
+        "reboot": cmd_reboot,
+    }
+    return handlers[args.command](args, cfg)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

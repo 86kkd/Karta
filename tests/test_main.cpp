@@ -8,6 +8,7 @@ int main() {
     run_minimap_tests();
     run_core_logic_tests();
     run_layout_snapshot_tests();
+    run_session_snapshot_tests();
     run_layout_logic_tests();
     run_topology_route_tests();
     run_overview_logic_tests();

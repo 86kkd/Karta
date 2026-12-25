@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically snapshot Karta workspaces and open windows
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

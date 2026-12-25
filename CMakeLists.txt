@@ -32,12 +32,14 @@ add_library(karta SHARED
             src/plugin/dispatch/registration.cpp
             src/plugin/dispatch/layout_commands.cpp
             src/plugin/dispatch/overview_mark_commands.cpp
+            src/plugin/dispatch/session_commands.cpp
             src/core/core.cpp
             src/core/focus_pointer_sync.cpp
             src/core/direction.cpp
             src/core/karta_workspace_snapshot.cpp
             src/core/layout_snapshot.cpp
             src/core/snapshot_parse.h
+            src/core/session_snapshot.cpp
             src/core/layout_math.cpp
             src/core/workarea_pager.cpp
             src/core/monitor_geometry.cpp
@@ -96,6 +98,7 @@ add_library(karta SHARED
             src/layout/karta/layout_repository.cpp
             src/layout/karta/karta_workspace_repository.cpp
             src/layout/karta/repository_io.h
+            src/layout/karta/session_controller.cpp
             src/layout/karta/workspace_controller_logic.cpp
             src/layout/karta/workspace_controller.cpp
             src/layout/karta/workspace.cpp
@@ -137,6 +140,7 @@ if(BUILD_TESTING)
                    src/overview/minimap/logic.cpp
                    tests/core_logic_tests.cpp
                    tests/layout_snapshot_tests.cpp
+                   tests/session_snapshot_tests.cpp
                    tests/layout_logic_tests.cpp
                    tests/topology_route_tests.cpp
                    tests/overview_logic_tests.cpp
@@ -146,6 +150,7 @@ if(BUILD_TESTING)
                    src/core/direction.cpp
                    src/core/karta_workspace_snapshot.cpp
                    src/core/layout_snapshot.cpp
+                   src/core/session_snapshot.cpp
                    src/core/layout_math.cpp
                    src/core/workarea_pager.cpp
                    src/core/monitor_geometry.cpp

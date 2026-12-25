@@ -120,6 +120,15 @@ void KartaLayout::persistCurrentSnapshot() {
     persistSnapshot();
 }
 
+std::optional<KartaLayoutSnapshot::KartaSnapshot> KartaLayout::captureCurrentSnapshot() const {
+    return captureSnapshot();
+}
+
+bool KartaLayout::restoreSessionSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snapshot) {
+    snapshotRestoreAttempted = true;
+    return restoreSnapshot(snapshot, false, false);
+}
+
 void KartaLayout::clearPersistedSnapshot() {
     if (!KartaLayoutState::repositorySlot().hasInstance())
         return;
@@ -131,7 +140,9 @@ void KartaLayout::clearPersistedSnapshot() {
     KartaLayoutState::repository().erase(KartaCore::HyprlandRuntime::workspaceId(workspace));
 }
 
-bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snapshot) {
+bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snapshot,
+                                  bool preserveRestoredGeometry,
+                                  bool focusActiveWindow) {
     const auto workspace = getLayoutWorkspace();
     if (!workspace || snapshot.workspaceId != KartaCore::HyprlandRuntime::workspaceId(workspace))
         return false;
@@ -151,9 +162,11 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
         return false;
 
     restoredTargetsAwaitingCallback.clear();
-    for (const auto &window : liveWindows)
-        restoredTargetsAwaitingCallback.insert(KartaCore::window_key(window));
-    restoredGeometryActive = true;
+    if (preserveRestoredGeometry) {
+        for (const auto &window : liveWindows)
+            restoredTargetsAwaitingCallback.insert(KartaCore::window_key(window));
+    }
+    restoredGeometryActive = preserveRestoredGeometry;
 
     const auto bounds = KartaCore::compute_karta_bounds(fallbackMonitor);
     restoringSnapshot = true;
@@ -195,10 +208,22 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
             if (stack->size() == 0)
                 continue;
 
-            stack->restore_state(KartaModel::StackWidth::from_snapshot(stackSnapshot.width),
+            const auto restoredWidth = KartaModel::StackWidth::from_snapshot(stackSnapshot.width);
+            stack->restore_state(restoredWidth,
                                  stackSnapshot.geom,
                                  stackSnapshot.memGeom,
                                  stackSnapshot.fullscreened);
+            if (!preserveRestoredGeometry) {
+                if (!restoredWidth.is_free() || stackSnapshot.geom.w <= 0.0 || stackSnapshot.geom.h <= 0.0)
+                    stack->update_width(restoredWidth, bounds.max.w, bounds.max.h);
+                else if (lane->get_mode() == Mode::Column)
+                    stack->set_geom_w(bounds.max.w);
+                else
+                    stack->set_geom_h(bounds.max.h);
+                if (stackSnapshot.fullscreened)
+                    stack->apply_width(restoredWidth, bounds.max.w, bounds.max.h);
+                stack->set_geom_pos(bounds.max.x, bounds.max.y);
+            }
             if (stackSnapshot.activeWindowKey != 0) {
                 const auto activeWindowKey = stackSnapshot.activeWindowKey;
                 stack->for_each_window([&](const PHLWINDOW& window) {
@@ -243,12 +268,14 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
     }
 
     const auto restoredActiveWindow = activeLane && activeLane->data() ? activeLane->data()->get_active_window() : nullptr;
-    const bool preserveRestoredGeometry = !addedUnmatchedWindows;
-    if (!preserveRestoredGeometry)
+    const bool effectivePreserveRestoredGeometry = preserveRestoredGeometry && !addedUnmatchedWindows;
+    if (!effectivePreserveRestoredGeometry)
         clearRestoredGeometryState();
-    relayoutKarta(fallbackMonitor, !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace), preserveRestoredGeometry);
-    if (restoredActiveWindow)
+    relayoutKarta(fallbackMonitor, !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace), effectivePreserveRestoredGeometry);
+    if (focusActiveWindow && restoredActiveWindow)
         focusManagedWindow(restoredActiveWindow, false, "restoreSnapshot", true);
+    else if (restoredActiveWindow)
+        workspace->rememberFocusedWindow(restoredActiveWindow);
 
     restoringSnapshot = false;
     persistSnapshot();

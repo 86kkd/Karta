@@ -295,21 +295,22 @@ bool KartaWorkspaceRepository::reconcileEmptyKartas(bool dropInactive,
                                                     const PHLWINDOW& excludingWindow,
                                                     std::optional<WORKSPACEID> includingWorkspaceId,
                                                     bool persist) {
+    const bool effectiveDropInactive = dropInactive && !restoreHold_;
     const auto occupied = occupiedWorkspaceIds(excludingWindow, includingWorkspaceId);
-    if (!KartaRepoSnapshot::reconcile_temporary_kartas(snapshot_, occupied, dropInactive))
+    if (!KartaRepoSnapshot::reconcile_temporary_kartas(snapshot_, occupied, effectiveDropInactive))
         return false;
 
-    if (dropInactive)
+    if (effectiveDropInactive)
         pruneActiveOrderHistory();
     if (persist)
         scheduleFlush();
-    if (dropInactive)
+    if (effectiveDropInactive)
         prune_stale_layout_snapshots(snapshot_);
     return true;
 }
 
 void KartaWorkspaceRepository::handleVisibleWorkspaceChange(const PHLWORKSPACE& workspace) {
-    if (transitionDepth_ > 0 || !workspace || KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace))
+    if (restoreHold_ || transitionDepth_ > 0 || !workspace || KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace))
         return;
 
     const auto visible = currentVisibleMembers();
@@ -570,6 +571,37 @@ void KartaWorkspaceRepository::ensureKartaHasVisibleMembers(int kartaId) {
     if (!KartaRepoSnapshot::fill_monitor_members(*karta, monitorIds, static_cast<int>(next_workspace_id(snapshot_))))
         return;
     scheduleFlush();
+}
+
+void KartaWorkspaceRepository::setRestoreHold(bool hold) {
+    initialize();
+    restoreHold_ = hold;
+}
+
+bool KartaWorkspaceRepository::applyRestoredRepository(KartaRepoSnapshot::RepositorySnapshot snapshot) {
+    initialize();
+    if (snapshot.kartas.empty())
+        return false;
+
+    snapshot_ = std::move(snapshot);
+    activeOrderSeq_ = 0;
+    lastActiveOrderByKarta_.clear();
+    recordActiveKarta(snapshot_.activeKartaId);
+    cancelPendingFlush();
+    dirty_ = true;
+    flushToDisk();
+    spdlog::info("karta_repository: applied restored repository karta_count={} active_karta={}",
+                 snapshot_.kartas.size(), snapshot_.activeKartaId);
+    return true;
+}
+
+void KartaWorkspaceRepository::finishRestoreHold() {
+    initialize();
+    restoreHold_ = false;
+    (void)reconcileEmptyKartas(true, nullptr, std::nullopt, false);
+    cancelPendingFlush();
+    dirty_ = true;
+    flushToDisk();
 }
 
 std::string KartaWorkspaceRepository::repositoryPath() const {

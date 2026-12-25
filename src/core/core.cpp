@@ -1,5 +1,8 @@
 #include "core.h"
 
+#include <algorithm>
+
+#include "core/window_key.h"
 namespace KartaCore {
 
 // Return null if target doesn't carry a window yet.
@@ -63,6 +66,19 @@ PHLWINDOW Marks::visit(const std::string &name) {
         return nullptr;
     }
     return window;
+}
+
+std::vector<std::pair<std::string, uintptr_t>> Marks::snapshot() const {
+    std::vector<std::pair<std::string, uintptr_t>> entries;
+    entries.reserve(marks.size());
+    for (const auto &[name, windowRef] : marks) {
+        if (const auto window = windowRef.lock())
+            entries.emplace_back(name, KartaCore::window_key(window));
+    }
+    std::sort(entries.begin(), entries.end(), [](const auto &lhs, const auto &rhs) {
+        return lhs.first < rhs.first;
+    });
+    return entries;
 }
 
 ServiceSlot<Marks>& marksSlot() {

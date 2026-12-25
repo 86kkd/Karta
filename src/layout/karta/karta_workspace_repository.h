@@ -94,6 +94,13 @@ class KartaWorkspaceRepository {
     void markActive(int kartaId);
     void ensureKartaHasVisibleMembers(int kartaId);
 
+    // Cross-reboot session restore helpers. While `restoreHold` is active,
+    // empty kartas awaiting restored windows are never pruned or collapsed.
+    void setRestoreHold(bool hold);
+    bool restoreHold() const { return restoreHold_; }
+    bool applyRestoredRepository(KartaRepoSnapshot::RepositorySnapshot snapshot);
+    void finishRestoreHold();
+
   private:
     std::string repositoryPath() const;
     std::vector<int> occupiedWorkspaceIds(const PHLWINDOW& excludingWindow = nullptr,
@@ -118,6 +125,7 @@ class KartaWorkspaceRepository {
     CHyprSignalListener windowActive_;
     int transitionDepth_ = 0;
     bool initialized_ = false;
+    bool restoreHold_ = false;
     mutable bool dirty_ = false;
     mutable std::optional<uint64_t> pendingFlushSeq_;
     uint64_t activeOrderSeq_ = 0;

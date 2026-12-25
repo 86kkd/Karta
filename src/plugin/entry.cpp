@@ -35,6 +35,7 @@
 #include "layout/karta/karta_workspace_repository.h"
 #include "layout/karta/layout.h"
 #include "layout/karta/layout_repository.h"
+#include "layout/karta/session_controller.h"
 #include "layout/karta/workspace_controller.h"
 #include "model/stack/pointer.h"
 #include "model/stack/width.h"
@@ -181,6 +182,9 @@ APICALL EXPORT void PLUGIN_EXIT() {
     Overview::shutdownRendererHooks(PHANDLE);
     Overview::sessionSlot().reset();
     Overview::renderStateSlot().reset();
+    if (KartaLayoutState::sessionControllerSlot().hasInstance())
+        KartaLayoutState::sessionController().shutdown();
+    KartaLayoutState::sessionControllerSlot().reset();
     KartaLayoutState::workspaceControllerSlot().reset();
     if (KartaLayoutState::repositorySlot().hasInstance())
         KartaLayoutState::repository().flush();

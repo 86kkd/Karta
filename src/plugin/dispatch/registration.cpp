@@ -147,4 +147,5 @@ void registerLuaFunction(const char* name, PLUGIN_LUA_FN function) {
 void dispatchers::addLuaFunctions() {
     detail::registerLayoutLuaFunctions();
     detail::registerOverviewMarkLuaFunctions();
+    detail::registerSessionLuaFunctions();
 }

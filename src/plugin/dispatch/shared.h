@@ -88,5 +88,6 @@ inline int runLuaCallback(const char* name, lua_State* state, Fn&& fn) {
 
 void registerLayoutLuaFunctions();
 void registerOverviewMarkLuaFunctions();
+void registerSessionLuaFunctions();
 
 } // namespace dispatchers::detail

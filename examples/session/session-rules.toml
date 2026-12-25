@@ -1,0 +1,65 @@
+# Copy to ~/.config/karta/session-rules.toml to customize karta-session behavior.
+
+# Where session.json and history/ snapshots are stored.
+state_dir = "~/.local/state/karta"
+
+# Number of rotated historical snapshots kept in history/.
+history_limit = 20
+
+# Maximum seconds to wait for restored windows to map before finishing restore.
+restore_timeout_sec = 25.0
+
+# Extra settle window (seconds) after all expected windows map so multi-window
+# apps like Firefox finish loading their page titles and sort into exact slots.
+title_settle_sec = 3.5
+
+# Delay between spawning per-window processes (milliseconds).
+launch_stagger_ms = 120
+
+# Automatically resume AI coding CLI sessions inside restored terminals:
+#   - agy: resumes exact conversation UUID (`agy --resume <uuid>`)
+#   - pi: resumes directory session (`pi --continue` / `pi --resume`)
+#   - codex / claude: opens interactive resume picker
+resume_ai_clis = true
+
+# Safe foreground terminal commands to auto-relaunch in their saved directory.
+# Any other foreground command is NOT auto-executed for safety; instead the
+# terminal opens in the saved directory and prints a one-line reminder.
+auto_run_commands = [
+    # "pnpm docs:dev",
+]
+
+# Window classes never saved or restored.
+ignore_classes = [
+    "rofi",
+    "fuzzel",
+    "wofi",
+    "yad",
+    "zenity",
+    "hyprpolkitagent",
+    "xdg-desktop-portal-gtk",
+]
+
+# Single-instance apps launched once so they restore their own windows/tabs
+# while Karta sorts each window back into its saved workspace and card stack.
+singleton_classes = [
+    "firefox",
+    "firefox-nightly",
+    "zen",
+    "chromium",
+    "google-chrome",
+    "brave-browser",
+    "antigravity",
+    "code",
+    "cursor",
+    "obsidian",
+    "wechat",
+    "wpsoffice",
+    "telegram-desktop",
+    "discord",
+    "spotify",
+]
+
+# Optional per-class custom launch command overrides:
+# [class_commands]
+# "my-custom-app" = ["my-custom-app", "--restore"]

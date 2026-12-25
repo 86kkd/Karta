@@ -1,0 +1,14 @@
+[Unit]
+Description=Save Karta desktop session before graphical session shutdown
+DefaultDependencies=no
+Before=shutdown.target exit.target hyprland-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=%h/.local/bin/karta-session save --auto --quiet
+TimeoutStopSec=10
+
+[Install]
+WantedBy=graphical-session.target default.target
