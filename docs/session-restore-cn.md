@@ -22,6 +22,7 @@
    - 扫描 `/proc` 进程树，提取每个终端里交互式 shell（`fish`/`zsh`/`bash` 等）的真实 `cwd`、识别 `agy`（通过 `/proc/<pid>/fd` 中的 `presence/<UUID>.lock` 精确捕获会话 ID）、`pi`、`codex`、`claude`、`tmux`/`zellij`、KiCad 项目/原理图/PCB 文件、WPS 最近文档及普通应用命令；自动清理 Arch 升级残留的 `(deleted)` 路径后缀。
    - 默认不自动盲目重跑未知前台命令（防误执行破坏性命令），仅打开到原目录并打印提示；可在 `~/.config/karta/session-rules.toml` 的 `auto_run_commands` 中加入白名单（如 `"pnpm docs:dev"`）。
    - 定时自动保存与关机前钩子（`--auto`）内置**防空桌面 / 防半关闭覆盖保护**，并在 `~/.local/state/karta/history/` 保留历史备份。
+   - **恢复失败日志与 Hyprland 原生通知**：遇到未适配过的程序或启动失败/超时未匹配窗口时，自动把完整诊断信息（含 `[unseen-app]` 标记和 `[class_commands]` 配置建议）追加写入 `~/.local/state/karta/restore-failures.log`，并通过 **Hyprland 内置通知**（`hyprctl notify`，非 Waybar / 桌面通知守护进程）弹出告警提示。
 
 ---
 

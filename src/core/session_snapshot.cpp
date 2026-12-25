@@ -865,6 +865,18 @@ RestoreProgress PendingRestoreState::progress() const {
     };
 }
 
+std::vector<std::string> PendingRestoreState::unmatched_slot_ids() const {
+    std::vector<std::string> missing;
+    if (!active_)
+        return missing;
+    missing.reserve(flatSlots_.size() > claimBySlotId_.size() ? flatSlots_.size() - claimBySlotId_.size() : 0);
+    for (const auto& slot : flatSlots_) {
+        if (!claimBySlotId_.contains(slot.slotId))
+            missing.push_back(slot.slotId);
+    }
+    return missing;
+}
+
 int PendingRestoreState::target_monitor_for_workspace(int workspaceId) const {
     if (const auto it = workspaceToMonitorId_.find(workspaceId); it != workspaceToMonitorId_.end())
         return it->second;

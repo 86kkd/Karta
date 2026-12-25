@@ -180,6 +180,14 @@ class HyprClient:
             raise RuntimeError(f"hyprctl eval failed: {out}")
         return out
 
+    def notify(self, icon: int, time_ms: int, color: str, message: str) -> bool:
+        """Send a native Hyprland overlay notification (not waybar/swaync)."""
+        try:
+            self.ctl("notify", str(icon), str(int(time_ms)), color, message)
+            return True
+        except (OSError, subprocess.CalledProcessError):
+            return False
+
 
 @dataclass
 class ProcInfo:
@@ -516,18 +524,20 @@ def count_session_windows(doc: dict[str, Any]) -> int:
 
 
 def check_firefox_session_restore_enabled() -> bool | None:
-    ff_root = Path.home() / ".mozilla" / "firefox"
-    if not ff_root.is_dir():
-        return None
+    xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    roots = [Path.home() / ".mozilla" / "firefox", xdg_cfg / "mozilla" / "firefox"]
     saw_profile = False
-    for prefs in ff_root.glob("*/prefs.js"):
-        saw_profile = True
-        try:
-            text = prefs.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+    for ff_root in roots:
+        if not ff_root.is_dir():
             continue
-        if re.search(r'user_pref\("browser\.startup\.page",\s*3\)', text):
-            return True
+        for prefs in ff_root.glob("*/prefs.js"):
+            saw_profile = True
+            try:
+                text = prefs.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if re.search(r'user_pref\("browser\.startup\.page",\s*3\)', text):
+                return True
     return False if saw_profile else None
 
 
@@ -709,17 +719,86 @@ def build_terminal_argv(
     return [fallback, "--directory", cwd, *shell_exec]
 
 
-def notify(title: str, body: str, urgency: str = "normal") -> None:
-    if not shutil.which("notify-send"):
-        return
-    try:
-        subprocess.Popen(
-            ["notify-send", "-a", "Karta", "-u", urgency, "-i", "preferences-desktop-workspaces", title, body],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+HYPR_ICON_WARNING = 0
+HYPR_ICON_INFO = 1
+HYPR_ICON_HINT = 2
+HYPR_ICON_ERROR = 3
+HYPR_ICON_OK = 5
+
+HYPR_COLOR_OK = "rgb(a6da95)"
+HYPR_COLOR_WARN = "rgb(f5a97f)"
+HYPR_COLOR_ERR = "rgb(ed8796)"
+
+
+def failure_log_path(cfg: dict[str, Any]) -> Path:
+    return state_dir_from_config(cfg) / "restore-failures.log"
+
+
+def format_failure_log_block(
+    session_path: Path,
+    matched: int,
+    total: int,
+    failures: list[dict[str, Any]],
+) -> str:
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    lines = [
+        f"[{stamp}] restore failures: matched={matched}/{total} failed={len(failures)} session={session_path}"
+    ]
+    for item in failures:
+        app_id = item.get("appId") or "unknown"
+        title = str(item.get("title") or "")[:80]
+        unseen_tag = " [unseen-app]" if item.get("unseen") else ""
+        lines.append(
+            f"  - [{item.get('slotId', '?')}]{unseen_tag} reason={item.get('reason')} "
+            f"ws={item.get('workspaceId', -1)} appId={app_id!r} title={title!r} "
+            f"mode={item.get('mode', '?')} argv={item.get('argv', [])!r} "
+            f"cwd={item.get('cwd', '')!r} detail={item.get('detail', '')!r}"
         )
-    except OSError:
-        pass
+        if item.get("unseen") and app_id and app_id != "unknown":
+            suggested = item.get("argv") or [app_id]
+            lines.append(
+                f"    hint: add under [class_commands] in {default_config_path()}: "
+                f"{json.dumps(app_id)} = {json.dumps(suggested)}"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def append_restore_failure_log(
+    log_path: Path,
+    session_path: Path,
+    matched: int,
+    total: int,
+    failures: list[dict[str, Any]],
+) -> None:
+    if not failures:
+        return
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(format_failure_log_block(session_path, matched, total, failures))
+
+
+def build_failure_notify_message(
+    matched: int,
+    total: int,
+    failures: list[dict[str, Any]],
+    log_path: Path,
+) -> str:
+    seen_apps: list[str] = []
+    for item in failures:
+        name = str(item.get("appId") or item.get("slotId") or "unknown")
+        if name not in seen_apps:
+            seen_apps.append(name)
+    preview = ", ".join(seen_apps[:3])
+    if len(seen_apps) > 3:
+        preview += f" 等 {len(seen_apps)} 类"
+    return (
+        f"[karta-session] 恢复完成 {matched}/{total}，{len(failures)} 个窗口失败 ({preview}) — "
+        f"详情见 {log_path}"
+    )
+
+
+def hypr_notify(hypr: HyprClient, icon: int, time_ms: int, color: str, message: str) -> None:
+    hypr.notify(icon, time_ms, color, message)
 
 
 def cmd_save(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
@@ -795,7 +874,13 @@ def cmd_save(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 "so all Firefox windows/tabs recreate cleanly on restore."
             )
     if args.notify:
-        notify("Karta 会话已保存", f"{len(doc.get('kartas', []))} 个工作区 · {total_windows} 个窗口")
+        hypr_notify(
+            hypr,
+            HYPR_ICON_OK,
+            4000,
+            HYPR_COLOR_OK,
+            f"[karta-session] 会话已保存: {len(doc.get('kartas', []))} 个 Karta · {total_windows} 个窗口",
+        )
     return 0
 
 
@@ -883,15 +968,19 @@ def cmd_list(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return 0
 
 
-def spawn_detached(argv: list[str], cwd: str, extra_env: dict[str, str] | None = None) -> bool:
+def spawn_detached(
+    argv: list[str],
+    cwd: str,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[subprocess.Popen[Any] | None, str | None]:
     if not argv:
-        return False
+        return None, "empty launch command"
     env = dict(os.environ)
     env.pop("KARTA_RESTORE_TOKEN", None)
     if extra_env:
         env.update(extra_env)
     try:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             argv,
             cwd=safe_cwd(cwd),
             env=env,
@@ -900,10 +989,31 @@ def spawn_detached(argv: list[str], cwd: str, extra_env: dict[str, str] | None =
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-        return True
+        return proc, None
     except OSError as exc:
-        print(f"karta-session: failed to launch {argv!r}: {exc}", file=sys.stderr)
+        err = f"{type(exc).__name__}: {exc}"
+        print(f"karta-session: failed to launch {argv!r}: {err}", file=sys.stderr)
+        return None, err
+
+
+def is_unseen_app_launch(slot: dict[str, Any], cfg: dict[str, Any]) -> bool:
+    app_lower = str(slot.get("appId") or slot.get("initialAppId") or "").lower()
+    launch = slot.get("launch") or {}
+    kind = str(launch.get("kind") or "")
+    mode = str(launch.get("mode") or "")
+    if mode in {"terminal", "ignore"}:
         return False
+    if kind in {"override", "kicad_project", "kicad_schematic", "kicad_pcb", "kicad", "wps_doc", "wps", "singleton"}:
+        return False
+    if app_lower in TERMINAL_CLASSES:
+        return False
+    singleton_set = {c.lower() for c in cfg.get("singleton_classes", [])}
+    if app_lower in singleton_set:
+        return False
+    override_set = {k.lower() for k in cfg.get("class_commands", {}).keys()}
+    if app_lower in override_set:
+        return False
+    return True
 
 
 def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
@@ -928,37 +1038,84 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
     # Build launch queue: singletons first (so Firefox/Electron get head start),
     # then per-window apps with KARTA_RESTORE_TOKEN.
-    singleton_launches: dict[str, tuple[list[str], str]] = {}
+    singleton_launches: dict[str, tuple[list[str], str, list[str]]] = {}
     per_window_launches: list[tuple[str, list[str], str]] = []
+    slot_meta: dict[str, dict[str, Any]] = {}
+    failures_by_slot: dict[str, dict[str, Any]] = {}
     skipped_slots = 0
 
-    for _ws_id, _is_float, slot in iter_all_slots(doc):
+    for ws_id, _is_float, slot in iter_all_slots(doc):
         slot_id = str(slot["slotId"])
         launch = slot.get("launch") or {}
-        mode = launch.get("mode")
-        if mode == "ignore" or mode == "manual":
+        mode = str(launch.get("mode") or "")
+        if mode == "ignore":
             skipped_slots += 1
+            continue
+
+        unseen = is_unseen_app_launch(slot, cfg)
+        meta = {
+            "slotId": slot_id,
+            "workspaceId": ws_id,
+            "appId": str(slot.get("appId") or slot.get("initialAppId") or ""),
+            "title": str(slot.get("title") or ""),
+            "mode": mode or "manual",
+            "argv": [str(x) for x in launch.get("argv", []) if x],
+            "cwd": safe_cwd(launch.get("cwd")),
+            "unseen": unseen,
+        }
+        slot_meta[slot_id] = meta
+
+        if mode == "manual":
+            skipped_slots += 1
+            failures_by_slot[slot_id] = {
+                **meta,
+                "reason": "no_launch_command",
+                "detail": "could not determine executable/command when session was saved",
+            }
             continue
         if mode == "singleton":
             key = str(launch.get("singleton_key") or slot.get("appId") or "").lower()
-            argv = [str(x) for x in launch.get("argv", []) if x]
-            if key and argv and key not in singleton_launches:
-                singleton_launches[key] = (argv, safe_cwd(launch.get("cwd")))
-        elif mode == "terminal":
-            argv = build_terminal_argv(launch, cfg, pi_cwd_counts, include_commands, resume_ai)
-            per_window_launches.append((slot_id, argv, safe_cwd(launch.get("cwd"))))
-        elif mode == "per_window":
-            argv = [str(x) for x in launch.get("argv", []) if x]
-            if argv:
-                per_window_launches.append((slot_id, argv, safe_cwd(launch.get("cwd"))))
+            argv = meta["argv"]
+            if key and argv:
+                if key not in singleton_launches:
+                    singleton_launches[key] = (argv, meta["cwd"], [slot_id])
+                else:
+                    singleton_launches[key][2].append(slot_id)
             else:
                 skipped_slots += 1
+                failures_by_slot[slot_id] = {
+                    **meta,
+                    "reason": "no_launch_command",
+                    "detail": "singleton app had no launchable binary",
+                }
+        elif mode == "terminal":
+            argv = build_terminal_argv(launch, cfg, pi_cwd_counts, include_commands, resume_ai)
+            meta["argv"] = argv
+            per_window_launches.append((slot_id, argv, meta["cwd"]))
+        elif mode == "per_window":
+            argv = meta["argv"]
+            if argv:
+                per_window_launches.append((slot_id, argv, meta["cwd"]))
+            else:
+                skipped_slots += 1
+                failures_by_slot[slot_id] = {
+                    **meta,
+                    "reason": "no_launch_command",
+                    "detail": "per-window app had empty argv",
+                }
+        else:
+            skipped_slots += 1
+            failures_by_slot[slot_id] = {
+                **meta,
+                "reason": "unsupported_mode",
+                "detail": f"unknown launch mode {mode!r}",
+            }
 
     if args.dry_run:
         print(f"[dry-run] Would restore {len(doc.get('kartas', []))} kartas from {path}")
         print(f"[dry-run] Singletons ({len(singleton_launches)}):")
-        for key, (argv, cwd) in singleton_launches.items():
-            print(f"  singleton {key}: {argv} (cwd={cwd})")
+        for key, (argv, cwd, sids) in singleton_launches.items():
+            print(f"  singleton {key} ({len(sids)} slots): {argv} (cwd={cwd})")
         print(f"[dry-run] Per-window ({len(per_window_launches)}):")
         for slot_id, argv, cwd in per_window_launches:
             print(f"  [{slot_id}] {argv} (cwd={cwd})")
@@ -987,6 +1144,7 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         status_path = Path(sf.name)
 
     restore_started = False
+    spawned_procs: dict[str, subprocess.Popen[Any]] = {}
     try:
         hypr.eval_lua(f"hl.plugin.karta.begin_session_restore({lua_quote(str(plan_path))})")
         restore_started = True
@@ -994,17 +1152,35 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         stagger = max(0.0, float(cfg.get("launch_stagger_ms", 120)) / 1000.0)
         base_env = hypr.target_env()
         launched_singletons = 0
-        for key, (argv, cwd) in singleton_launches.items():
+        for key, (argv, cwd, sids) in singleton_launches.items():
             if key in running_classes:
                 continue
-            if spawn_detached(argv, cwd, extra_env=base_env):
+            proc, err = spawn_detached(argv, cwd, extra_env=base_env)
+            if proc is not None:
                 launched_singletons += 1
+                for sid in sids:
+                    spawned_procs[sid] = proc
                 time.sleep(min(0.25, stagger))
+            else:
+                for sid in sids:
+                    failures_by_slot[sid] = {
+                        **slot_meta[sid],
+                        "reason": "spawn_failed",
+                        "detail": err or "failed to spawn singleton app",
+                    }
 
         for slot_id, argv, cwd in per_window_launches:
             slot_env = dict(base_env)
             slot_env["KARTA_RESTORE_TOKEN"] = slot_id
-            spawn_detached(argv, cwd, extra_env=slot_env)
+            proc, err = spawn_detached(argv, cwd, extra_env=slot_env)
+            if proc is not None:
+                spawned_procs[slot_id] = proc
+            else:
+                failures_by_slot[slot_id] = {
+                    **slot_meta[slot_id],
+                    "reason": "spawn_failed",
+                    "detail": err or "failed to spawn app",
+                }
             if stagger > 0:
                 time.sleep(stagger)
 
@@ -1013,6 +1189,7 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         deadline = time.monotonic() + max(1.0, timeout)
         matched = 0
         total = 0
+        unmatched_ids: list[str] = []
         all_matched_at: float | None = None
 
         while time.monotonic() < deadline:
@@ -1021,19 +1198,74 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 st = json.loads(status_path.read_text(encoding="utf-8"))
                 matched = int(st.get("matched", 0))
                 total = int(st.get("total", 0))
-                if total > 0 and matched >= total:
+                unmatched_ids = [str(x) for x in st.get("unmatched", [])]
+                known_dead = sum(
+                    1
+                    for sid in unmatched_ids
+                    if sid in failures_by_slot
+                    or (sid in spawned_procs and spawned_procs[sid].poll() not in (None, 0))
+                )
+                if total > 0 and (matched + known_dead) >= total:
                     if all_matched_at is None:
                         all_matched_at = time.monotonic()
                     if time.monotonic() - all_matched_at >= settle:
                         break
             time.sleep(0.35)
 
+        # Final status snapshot right before finish so unmatched slots are exact.
+        hypr.eval_lua(f"hl.plugin.karta.session_restore_status({lua_quote(str(status_path))})")
+        if status_path.is_file() and status_path.stat().st_size > 0:
+            st = json.loads(status_path.read_text(encoding="utf-8"))
+            matched = int(st.get("matched", 0))
+            total = int(st.get("total", 0))
+            unmatched_ids = [str(x) for x in st.get("unmatched", [])]
+
         hypr.eval_lua("hl.plugin.karta.finish_session_restore()")
         restore_started = False
+
+        # Reconcile unmatched slots with spawned process exit status.
+        for sid in unmatched_ids:
+            if sid in failures_by_slot:
+                continue
+            meta = slot_meta.get(
+                sid,
+                {"slotId": sid, "workspaceId": -1, "appId": "unknown", "title": "", "mode": "unknown", "argv": [], "cwd": "", "unseen": True},
+            )
+            proc = spawned_procs.get(sid)
+            rc = proc.poll() if proc is not None else None
+            if rc is not None and rc != 0:
+                failures_by_slot[sid] = {
+                    **meta,
+                    "reason": "exited_nonzero",
+                    "detail": f"process exited immediately with code {rc}",
+                }
+            else:
+                failures_by_slot[sid] = {
+                    **meta,
+                    "reason": "unmatched_timeout",
+                    "detail": f"window did not map or match within {timeout:.1f}s",
+                }
+
+        failures = [failures_by_slot[k] for k in sorted(failures_by_slot)]
         msg = f"已恢复 {matched}/{total} 个窗口（{len(doc.get('kartas', []))} 个 Karta 工作区）"
         print(f"karta-session: {msg}")
-        if not args.no_notify:
-            notify("Karta 会话已恢复", msg)
+
+        if failures:
+            log_path = failure_log_path(cfg)
+            append_restore_failure_log(log_path, path, matched, total, failures)
+            print(f"karta-session: {len(failures)} window(s) failed to restore; logged to {log_path}", file=sys.stderr)
+            if not args.no_notify:
+                icon = HYPR_ICON_ERROR if matched == 0 else HYPR_ICON_WARNING
+                color = HYPR_COLOR_ERR if matched == 0 else HYPR_COLOR_WARN
+                hypr_notify(
+                    hypr,
+                    icon,
+                    12000,
+                    color,
+                    build_failure_notify_message(matched, total, failures, log_path),
+                )
+        elif not args.no_notify:
+            hypr_notify(hypr, HYPR_ICON_OK, 5000, HYPR_COLOR_OK, f"[karta-session] {msg}")
         return 0
     except KeyboardInterrupt:
         if restore_started:
@@ -1043,12 +1275,41 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 pass
         print("karta-session: restore cancelled", file=sys.stderr)
         return 130
-    except Exception:
+    except Exception as exc:
         if restore_started:
             try:
                 hypr.eval_lua("hl.plugin.karta.cancel_session_restore()")
             except Exception:
                 pass
+        log_path = failure_log_path(cfg)
+        append_restore_failure_log(
+            log_path,
+            path,
+            0,
+            len(slot_meta),
+            [
+                {
+                    "slotId": "restore",
+                    "workspaceId": -1,
+                    "appId": "karta-session",
+                    "title": "",
+                    "mode": "restore",
+                    "argv": [],
+                    "cwd": "",
+                    "unseen": False,
+                    "reason": "fatal_error",
+                    "detail": f"{type(exc).__name__}: {exc}",
+                }
+            ],
+        )
+        if not args.no_notify:
+            hypr_notify(
+                hypr,
+                HYPR_ICON_ERROR,
+                12000,
+                HYPR_COLOR_ERR,
+                f"[karta-session] 会话恢复异常: {exc} — 详情见 {log_path}",
+            )
         raise
     finally:
         for p in (plan_path, status_path):

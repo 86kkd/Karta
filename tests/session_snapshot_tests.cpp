@@ -255,6 +255,10 @@ void test_pending_restore_out_of_order_projection() {
     expect_true(m0 && m0->slotId == "t0" && m0->marks.size() == 1 && m0->marks[0] == "code", "t0 restores mark metadata");
     expect_true(m1 && m1->slotId == "t1" && m1->tier == MatchTier::ExactTitle, "firefox matches by exact title");
 
+    const auto missingBeforeFloat = state.unmatched_slot_ids();
+    expect_eq(missingBeforeFloat.size(), size_t{1}, "unmatched_slot_ids reports remaining floating slot");
+    expect_eq(missingBeforeFloat[0], std::string("f0"), "unmatched_slot_ids identifies f0");
+
     const std::unordered_set<uintptr_t> liveKeys = {500, 501, 502, 503};
     const auto projected = state.project_workspace_snapshot(2, liveKeys);
     expect_true(projected.has_value(), "workspace 2 projects restored snapshot");

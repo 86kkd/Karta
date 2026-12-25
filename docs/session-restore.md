@@ -14,6 +14,7 @@ For the full Chinese guide, see [`session-restore-cn.md`](./session-restore-cn.m
    - Inspects `/proc` for live shell working directories, AI CLI sessions (`agy` conversation UUID via presence lock fd, `pi`, `codex`, `claude`), KiCad `.kicad_pro/.kicad_sch/.kicad_pcb` targets, WPS recent documents, and generic commands (stripping `(deleted)` suffixes from upgraded binaries).
    - Provides `save`, `restore`, `prompt` (`notify-send --action`, `rofi`, `fuzzel`, `yad`), `inspect`, `list`, and `reboot`.
    - Includes shrinkage/empty-desktop protection for automatic timer/shutdown saves and rotated snapshot history under `~/.local/state/karta/history/`.
+   - Logs any unseen or failed-to-restore apps to `~/.local/state/karta/restore-failures.log` (with `[class_commands]` hints) and alerts via native Hyprland overlay notifications (`hyprctl notify`).
 
 ## Setup
 

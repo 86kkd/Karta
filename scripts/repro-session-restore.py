@@ -142,7 +142,10 @@ def read_layout_state(instance: str) -> dict[int, list[tuple[int, int, int]]]:
             cur_ws = int(parts[1])
             by_ws.setdefault(cur_ws, [])
         elif parts[0] == "STACK" and cur_ws is not None:
-            by_ws[cur_ws].append((int(parts[1]), int(parts[3]), int(parts[14])))
+            if len(parts) == 13:
+                by_ws[cur_ws].append((int(parts[1]), int(parts[2]), int(parts[12])))
+            else:
+                by_ws[cur_ws].append((int(parts[1]), int(parts[3]), int(parts[14])))
     return by_ws
 
 
@@ -324,6 +327,84 @@ def main() -> int:
             active_win.get("workspace", {}).get("id") == ws_deck_before,
             f"mark 'hero' jumped back to deck workspace {ws_deck_before}",
         )
+
+        # Verify unseen/failing app writes restore-failures.log and triggers native Hyprland notify!
+        fail_cfg = run_dir / "fail-rules.toml"
+        fail_state_dir = run_dir / "fail-state"
+        fail_cfg.write_text(f'state_dir = {json.dumps(str(fail_state_dir))}\n', encoding="utf-8")
+        fail_session = run_dir / "fail-session.json"
+        fail_doc = json.loads(session_file.read_text(encoding="utf-8"))
+        fail_doc["workspaces"] = [
+            {
+                "workspaceId": 99,
+                "activeLaneIndex": 0,
+                "lanes": [
+                    {
+                        "mode": 0,
+                        "ephemeral": False,
+                        "activeStackIndex": 0,
+                        "stacks": [
+                            {
+                                "width": 2,
+                                "fullscreened": False,
+                                "maximized": False,
+                                "geom": {"x": 0, "y": 0, "w": 400, "h": 600},
+                                "memGeom": {"x": 0, "y": 0, "w": 400, "h": 600},
+                                "activeWindowIndex": 0,
+                                "windows": [
+                                    {
+                                        "slotId": "t_bad",
+                                        "stableKey": 999,
+                                        "pid": -1,
+                                        "appId": "unseen-demo-app",
+                                        "initialAppId": "unseen-demo-app",
+                                        "title": "Unseen Demo",
+                                        "initialTitle": "Unseen Demo",
+                                        "heightMode": 3,
+                                        "geomY": 0,
+                                        "geomH": 600,
+                                        "memY": 0,
+                                        "memH": 600,
+                                        "marks": [],
+                                        "launch": {
+                                            "mode": "per_window",
+                                            "kind": "generic",
+                                            "argv": ["/nonexistent/unseen-demo-app"],
+                                            "cwd": str(run_dir),
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+        fail_doc["floatingWindows"] = []
+        fail_session.write_text(json.dumps(fail_doc), encoding="utf-8")
+        subprocess.check_call(
+            [
+                str(KARTA_SESSION),
+                "-i",
+                h2.instance,
+                "-c",
+                str(fail_cfg),
+                "restore",
+                "-f",
+                str(fail_session),
+                "--timeout",
+                "4",
+            ]
+        )
+        fail_log = fail_state_dir / "restore-failures.log"
+        check(fail_log.is_file(), "restore-failures.log created for failed unseen app")
+        log_text = fail_log.read_text(encoding="utf-8")
+        check(
+            "[unseen-app]" in log_text and "unseen-demo-app" in log_text and "reason=spawn_failed" in log_text,
+            "restore-failures.log records unseen app tag, appId, and spawn_failed reason",
+        )
+        notify_res = h2.ctl("notify", "0", "3000", "rgb(f5a97f)", "[karta-session] verify native notify").strip()
+        check(notify_res == "ok", f"native hyprctl notify accepted (got {notify_res!r})")
 
     print("ALL SESSION SAVE/RESTORE CHECKS PASSED!", flush=True)
     return 0

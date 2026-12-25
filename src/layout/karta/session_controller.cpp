@@ -455,10 +455,24 @@ std::string SessionController::statusSummary() const {
 
 bool SessionController::writeStatusJson(const std::string& outputPath) const {
     const auto prog = pending_.progress();
+    const auto unmatched = pending_.unmatched_slot_ids();
     std::ostringstream out;
     out << "{\"active\":" << (prog.active ? "true" : "false")
         << ",\"matched\":" << prog.matchedSlots
-        << ",\"total\":" << prog.totalSlots << "}\n";
+        << ",\"total\":" << prog.totalSlots
+        << ",\"unmatched\":[";
+    for (size_t i = 0; i < unmatched.size(); ++i) {
+        if (i > 0)
+            out << ',';
+        out << '"';
+        for (const char ch : unmatched[i]) {
+            if (ch == '"' || ch == '\\')
+                out << '\\';
+            out << ch;
+        }
+        out << '"';
+    }
+    out << "]}\n";
     return write_file_atomic(outputPath, out.str());
 }
 

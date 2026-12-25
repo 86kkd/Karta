@@ -181,6 +181,7 @@ class PendingRestoreState {
     const std::unordered_map<int, int>& workspaceToMonitorMap() const { return workspaceToMonitorId_; }
     const std::unordered_set<int>& touchedWorkspaces() const { return touchedWorkspaces_; }
     RestoreProgress progress() const;
+    std::vector<std::string> unmatched_slot_ids() const;
 
     std::optional<SlotAssignment> match_window(const WindowCandidate& candidate);
     std::vector<TitleRematchEntry> rematch_on_title_change(const WindowCandidate& candidate);

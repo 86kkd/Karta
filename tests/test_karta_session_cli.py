@@ -184,6 +184,56 @@ class KartaSessionCliTests(unittest.TestCase):
         self.assertIn("MARK hero", plan)
         self.assertNotIn("SLOT t1", plan)
 
+    def test_failure_log_and_hyprland_notification_format(self) -> None:
+        cfg = dict(mod.DEFAULT_CONFIG)
+        unseen_slot = {
+            "slotId": "t9",
+            "appId": "mystery-cad-app",
+            "title": "Untitled",
+            "launch": {"mode": "per_window", "kind": "generic", "argv": ["/opt/mystery/cad"]},
+        }
+        self.assertTrue(mod.is_unseen_app_launch(unseen_slot, cfg))
+
+        known_slot = {
+            "slotId": "t1",
+            "appId": "firefox",
+            "title": "Home",
+            "launch": {"mode": "singleton", "kind": "singleton", "argv": ["firefox"]},
+        }
+        self.assertFalse(mod.is_unseen_app_launch(known_slot, cfg))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "restore-failures.log"
+            failures = [
+                {
+                    "slotId": "t9",
+                    "workspaceId": 4,
+                    "appId": "mystery-cad-app",
+                    "title": "Board v1",
+                    "mode": "per_window",
+                    "argv": ["/opt/mystery/cad"],
+                    "cwd": tmp,
+                    "unseen": True,
+                    "reason": "spawn_failed",
+                    "detail": "FileNotFoundError: No such file",
+                }
+            ]
+            mod.append_restore_failure_log(log_path, Path(tmp) / "session.json", 4, 5, failures)
+            content = log_path.read_text(encoding="utf-8")
+            self.assertIn("[unseen-app]", content)
+            self.assertIn("reason=spawn_failed", content)
+            self.assertIn("mystery-cad-app", content)
+            self.assertIn("[class_commands]", content)
+
+            msg = mod.build_failure_notify_message(4, 5, failures, log_path)
+            self.assertIn("4/5", msg)
+            self.assertIn("mystery-cad-app", msg)
+            self.assertIn(str(log_path), msg)
+
+        fake_hypr = mock.Mock()
+        mod.hypr_notify(fake_hypr, mod.HYPR_ICON_WARNING, 12000, mod.HYPR_COLOR_WARN, "hello")
+        fake_hypr.notify.assert_called_once_with(mod.HYPR_ICON_WARNING, 12000, mod.HYPR_COLOR_WARN, "hello")
+
 
 if __name__ == "__main__":
     unittest.main()
