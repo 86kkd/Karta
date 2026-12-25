@@ -27,7 +27,7 @@ void fullRenderMonitor(Render::CRenderContext& ctx, PHLMONITOR monitor) {
     if (!scene)
         return;
 
-    drawSceneMonitor(ctx, *scene, std::chrono::steady_clock::now(), renderState());
+    drawSceneMonitor(ctx, *scene, monitor->m_scale, std::chrono::steady_clock::now(), renderState());
 }
 
 bool initializeRendererHooks(HANDLE handle) {

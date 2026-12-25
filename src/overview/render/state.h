@@ -45,13 +45,14 @@ class RenderState {
     bool openingAnimationActive(int monitorId, steady_tp now, bool overviewActive) const;
     double overlayProgress(int monitorId, steady_tp now, bool overviewActive) const;
 
-    void setScene(int monitorId, const SceneMonitor& scene);
+    void setScene(int monitorId, SceneMonitor scene);
     void eraseScene(int monitorId);
     void clearScenes();
     const SceneMonitor* sceneForMonitor(int monitorId) const;
     const std::unordered_map<int, SceneMonitor>& scenes() const;
 
     void clearBackdropSnapshots();
+    void clearBackdropSnapshotsForMonitor(int monitorId);
     void appendBackdropSnapshot(int monitorId, SP<Render::IFramebuffer> snapshot);
     const std::vector<SP<Render::IFramebuffer>>* backdropSnapshotsForMonitor(int monitorId) const;
 
@@ -60,6 +61,7 @@ class RenderState {
     KartaCore::Box animatedSelectionBox(const KartaCore::Box& selectionBox, int monitorId, steady_tp now) const;
 
     void rebuildPreviewAnimations(const Model& model);
+    void erasePreviewAnimationsForMonitor(int monitorId);
     bool previewAnimationActive(int monitorId) const;
     KartaCore::Box animatedPreviewBox(int kartaId, int monitorId, PHLWINDOW window, const KartaCore::Box& fallbackBox) const;
 

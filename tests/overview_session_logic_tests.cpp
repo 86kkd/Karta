@@ -63,6 +63,61 @@ void test_input_handling_state_survives_until_release() {
                 "release suppression is consumed exactly once");
 }
 
+void test_input_handling_state_tracks_keycodes_across_rollover_and_repeat() {
+    Overview::InputHandlingState state;
+
+    // Order B (Hyprland Cancellable key event fires before keybind dispatcher):
+    // Super held (125), Tab pressed (15) -> toggleoverview, Right pressed (106) -> movefocus,
+    // Tab released, Right released, Super released.
+    expect_true(!state.consume(false, 125U), "unhandled modifier press is not marked handled");
+    expect_true(!state.consume(false, 15U), "first key press arrives before dispatcher");
+    state.markHandled(); // binds keycode 15
+    expect_true(!state.consume(false, 106U), "second rolled-over key press arrives before dispatcher");
+    state.markHandled(); // binds keycode 106
+
+    // Key repeat on 106 while still held must not create an anonymous pending release.
+    expect_true(state.consume(false, 106U), "key repeat of handled key stays handled");
+    state.markHandled();
+
+    expect_true(state.consume(true, 15U), "releasing first handled key is suppressed");
+    expect_true(state.consume(true, 106U), "releasing second rolled-over handled key is still suppressed");
+    expect_true(!state.consume(true, 125U), "releasing non-handled modifier key is NOT suppressed");
+
+    // Unrelated release while a handled key is still down must not steal its suppression.
+    expect_true(!state.consume(false, 30U), "new key press arrives");
+    state.markHandled();
+    expect_true(!state.consume(true, 99U), "unrelated key release is not suppressed");
+    expect_true(state.consume(true, 30U), "matching handled key release remains suppressed");
+
+    // Reset clears all tracked keycodes.
+    state.markHandled(42U);
+    state.reset();
+    expect_true(!state.consume(true, 42U), "reset clears tracked handled keycodes");
+}
+
+void test_numlock_and_capslock_do_not_block_overview_modifier_release() {
+    expect_true(Overview::noTransientOverviewModifiersRemaining(Input::HL_MODIFIER_NONE),
+                "no modifiers means transient modifiers are released");
+    expect_true(Overview::noTransientOverviewModifiersRemaining(Input::HL_MODIFIER_MOD2),
+                "NumLock (MOD2) alone does not block release-to-accept");
+    expect_true(Overview::noTransientOverviewModifiersRemaining(Input::HL_MODIFIER_CAPS),
+                "CapsLock alone does not block release-to-accept");
+    expect_true(Overview::noTransientOverviewModifiersRemaining(Input::HL_MODIFIER_MOD2 | Input::HL_MODIFIER_CAPS),
+                "NumLock + CapsLock do not block release-to-accept");
+
+    for (const auto mod : {Input::HL_MODIFIER_SHIFT,
+                           Input::HL_MODIFIER_CTRL,
+                           Input::HL_MODIFIER_ALT,
+                           Input::HL_MODIFIER_MOD3,
+                           Input::HL_MODIFIER_META,
+                           Input::HL_MODIFIER_MOD5}) {
+        expect_true(!Overview::noTransientOverviewModifiersRemaining(mod),
+                    "held transient modifier keeps hold-to-preview open");
+        expect_true(!Overview::noTransientOverviewModifiersRemaining(mod | Input::HL_MODIFIER_MOD2),
+                    "held transient modifier with NumLock still keeps hold-to-preview open");
+    }
+}
+
 } // namespace
 
 void run_overview_session_logic_tests() {
@@ -75,4 +130,6 @@ void run_overview_session_logic_tests() {
     test_overview_close_requires_unhandled_release();
     test_overview_close_accepts_final_modifier_release();
     test_input_handling_state_survives_until_release();
+    test_input_handling_state_tracks_keycodes_across_rollover_and_repeat();
+    test_numlock_and_capslock_do_not_block_overview_modifier_release();
 }

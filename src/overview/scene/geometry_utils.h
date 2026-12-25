@@ -75,4 +75,64 @@ inline std::optional<KartaCore::Box> intersectBox(const KartaCore::Box& box, con
     return KartaCore::Box{x0, y0, x1 - x0, y1 - y0};
 }
 
+struct ClippedTextureQuad {
+    KartaCore::Box box;
+    double         uvTopLeftX = -1.0;
+    double         uvTopLeftY = -1.0;
+    double         uvBottomRightX = -1.0;
+    double         uvBottomRightY = -1.0;
+    bool           useCustomUV = false;
+};
+
+// Clip a textured destination box against `bounds` while proportionally
+// cropping texture UVs so partial clipping never squishes the image.
+inline std::optional<ClippedTextureQuad> clipTextureQuad(const KartaCore::Box& drawBox,
+                                                         const KartaCore::Box& bounds,
+                                                         double baseUVTLX = -1.0,
+                                                         double baseUVTLY = -1.0,
+                                                         double baseUVBRX = -1.0,
+                                                         double baseUVBRY = -1.0) {
+    if (!finiteBox(drawBox) || drawBox.w <= 0.0 || drawBox.h <= 0.0)
+        return std::nullopt;
+
+    const auto clipped = intersectBox(drawBox, bounds);
+    if (!clipped)
+        return std::nullopt;
+
+    const bool hasBaseUV = baseUVTLX >= 0.0 && baseUVTLY >= 0.0 && baseUVBRX >= 0.0 && baseUVBRY >= 0.0;
+    const bool cropped = clipped->x > drawBox.x + 1e-6 ||
+                         clipped->y > drawBox.y + 1e-6 ||
+                         clipped->x + clipped->w < drawBox.x + drawBox.w - 1e-6 ||
+                         clipped->y + clipped->h < drawBox.y + drawBox.h - 1e-6;
+    if (!cropped) {
+        return ClippedTextureQuad{
+            .box = *clipped,
+            .uvTopLeftX = baseUVTLX,
+            .uvTopLeftY = baseUVTLY,
+            .uvBottomRightX = baseUVBRX,
+            .uvBottomRightY = baseUVBRY,
+            .useCustomUV = hasBaseUV,
+        };
+    }
+
+    const double u0 = std::clamp((clipped->x - drawBox.x) / drawBox.w, 0.0, 1.0);
+    const double v0 = std::clamp((clipped->y - drawBox.y) / drawBox.h, 0.0, 1.0);
+    const double u1 = std::clamp((clipped->x + clipped->w - drawBox.x) / drawBox.w, 0.0, 1.0);
+    const double v1 = std::clamp((clipped->y + clipped->h - drawBox.y) / drawBox.h, 0.0, 1.0);
+
+    const double tlX = hasBaseUV ? baseUVTLX : 0.0;
+    const double tlY = hasBaseUV ? baseUVTLY : 0.0;
+    const double brX = hasBaseUV ? baseUVBRX : 1.0;
+    const double brY = hasBaseUV ? baseUVBRY : 1.0;
+
+    return ClippedTextureQuad{
+        .box = *clipped,
+        .uvTopLeftX = tlX + (brX - tlX) * u0,
+        .uvTopLeftY = tlY + (brY - tlY) * v0,
+        .uvBottomRightX = tlX + (brX - tlX) * u1,
+        .uvBottomRightY = tlY + (brY - tlY) * v1,
+        .useCustomUV = true,
+    };
+}
+
 } // namespace Overview

@@ -16,8 +16,6 @@
 
 #include "core/hyprland_runtime.h"
 #include "layout/karta/internal.h"
-#include "layout/karta/workspace_controller_logic.h"
-#include "overview/navigation/logic.h"
 #include "overview/model/layout.h"
 #include "overview/scene/layout.h"
 
@@ -66,7 +64,8 @@ WorkspaceNode build_workspace_node(const KartaLayoutState::KartaWorkspaceRecord&
                                    int monitorId,
                                    const KartaLayoutState::KartaWorkspaceMember* member,
                                    const KartaOverviewSnapshot* snapshot,
-                                   bool synthetic) {
+                                   bool synthetic,
+                                   PHLWINDOW excludingWindow) {
     WorkspaceNode node;
     node.kartaId = karta.kartaId;
     node.tileX = karta.tileX;
@@ -83,6 +82,8 @@ WorkspaceNode build_workspace_node(const KartaLayoutState::KartaWorkspaceRecord&
     // only filters and rewraps them into overview targets.
     for (const auto& snapshotWindow : snapshot->windows) {
         if (!is_tiled_overview_window(snapshotWindow.window))
+            continue;
+        if (excludingWindow && snapshotWindow.window == excludingWindow)
             continue;
 
         node.targets.push_back({
@@ -316,29 +317,6 @@ std::optional<TargetRef> Model::firstTargetInKarta(int kartaId, std::optional<in
     return firstTargetInKartaRef;
 }
 
-std::optional<int> Model::findAdjacentKarta(int kartaId, Direction direction) const {
-    if (kartaGraph_.empty())
-        return std::nullopt;
-
-    std::vector<KartaLayoutState::KartaTileNode> nodes;
-    nodes.reserve(kartaGraph_.size());
-    for (const auto& karta : kartaGraph_) {
-        nodes.push_back({
-            .kartaId = karta.kartaId,
-            .tileX = karta.tileX,
-            .tileY = karta.tileY,
-            .ephemeral = karta.synthetic,
-            .synthetic = karta.synthetic,
-        });
-    }
-
-    const auto plan = KartaLayoutState::planDirectionalKartaMove(nodes, kartaId, direction);
-    if (plan.action != KartaLayoutState::KartaNavigationAction::SelectExisting)
-        return std::nullopt;
-
-    return plan.targetKartaId;
-}
-
 std::optional<TargetRef> Model::firstTarget() const {
     if (targetGraph_.empty())
         return std::nullopt;
@@ -421,10 +399,14 @@ void Model::rebuildTargetGraph() {
     }
 }
 
-void Model::rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>& synthetics, int viewportKartaId) {
+void Model::rebuild(KartaLayoutState::KartaWorkspaceRepository& kartaRepo,
+                    const std::vector<KartaLayoutState::SyntheticKartaWorkspace>& synthetics,
+                    int viewportKartaId,
+                    PHLWINDOW excludingWindow,
+                    int excludingMonitorId) {
     // Rebuild is a full snapshot refresh:
-    // 1. enumerate current monitors into empty regions
-    // 2. ask the persistent karta repository for the karta-workspace graph
+    // 1. enumerate current enabled monitors into empty regions
+    // 2. read the karta-workspace graph from the injected repository (no disk writes)
     // 3. attach one monitor-local workspace node per karta
     // 4. lay out those nodes by karta tile coordinates
     // 5. project targets into final preview geometry
@@ -439,9 +421,8 @@ void Model::rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>
     if (!g_pCompositor)
         return;
 
-    auto& kartaRepo = KartaLayoutState::kartaRepository();
     kartaRepo.initialize();
-    const auto activeKartaId = kartaRepo.ensureCurrentVisibleKarta();
+    const auto activeKartaId = kartaRepo.activeKartaId();
     const auto previewKartas = kartaRepo.previewKartas(synthetics);
     const auto requestedViewportKartaId = viewportKartaId != INVALID_KARTA_ID ? viewportKartaId : activeKartaId;
     const auto* anchorKarta = find_karta_record(previewKartas, requestedViewportKartaId);
@@ -450,7 +431,9 @@ void Model::rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>
     const auto anchorTileY = anchorKarta ? anchorKarta->tileY : 0;
 
     for (const auto& monitor : KartaCore::HyprlandRuntime::monitors()) {
-        if (!monitor)
+        if (!monitor || !monitor->m_enabled || monitor->m_size.x <= 0.0 || monitor->m_size.y <= 0.0)
+            continue;
+        if (excludingMonitorId != INVALID_MONITOR_ID && static_cast<int>(monitor->m_id) == excludingMonitorId)
             continue;
 
         monitors_.push_back(make_monitor_region(monitor));
@@ -479,7 +462,8 @@ void Model::rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>
                                                              region.monitorId,
                                                              member,
                                                              snapshotIt == workspaceSnapshots.end() ? nullptr : &snapshotIt->second,
-                                                             is_synthetic_karta(synthetics, karta.kartaId)));
+                                                             is_synthetic_karta(synthetics, karta.kartaId),
+                                                             excludingWindow));
         }
 
         layoutWorkspaceGrid(region, anchorTileX, anchorTileY);

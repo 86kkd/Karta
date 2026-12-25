@@ -22,7 +22,6 @@
 #include "overview/render/animation.h"
 #include "overview/scene/geometry_utils.h"
 #include "overview/scene/layout.h"
-#include "overview/render/style.h"
 
 namespace Overview {
 namespace {
@@ -82,10 +81,13 @@ std::string window_target_label(PHLWINDOW window) {
 }
 
 SceneTarget build_scene_target(PHLMONITOR monitor, const Target& target, const Target* selection) {
+    const auto localized = localize_box(monitor, target.box);
     return {
         .kartaId = target.kartaId,
         .type = target.type,
-        .box = localize_box(monitor, target.box),
+        .box = target.type == TargetType::EmptyWorkspace
+            ? buildEmptyWorkspacePreviewBox(localized)
+            : localized,
         .window = target.window,
         .synthetic = target.synthetic,
         .selected = target_matches_selection(target, selection),
@@ -133,28 +135,32 @@ std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model
 
         // Track one selection outline box per monitor so render code can draw a
         // single highlighted border without re-walking the logical model.
+        std::vector<SelectionCandidateBox> workspaceSelectionCandidates;
+        workspaceSelectionCandidates.reserve(sceneWorkspace.targets.size());
         for (const auto& target : sceneWorkspace.targets) {
-            if (!target.selected)
-                continue;
-
-            sceneWorkspace.selected = true;
-            if (target.type == TargetType::Window)
-                scene.selectionBox = scene.selectionBox ? unionBox(*scene.selectionBox, target.box) : target.box;
+            if (target.selected)
+                sceneWorkspace.selected = true;
+            workspaceSelectionCandidates.push_back({.box = target.box, .selected = target.selected});
         }
+        if (const auto wsSelection = computeSelectionBox(workspaceSelectionCandidates))
+            scene.selectionBox = scene.selectionBox ? unionBox(*scene.selectionBox, *wsSelection) : *wsSelection;
 
         scene.workspaces.push_back(std::move(sceneWorkspace));
     }
 
     // Phase 2: synthetic targets bypass workspace cards and render directly on
     // the owning monitor, so append them after normal workspace processing.
-    if (const auto synthetic = model.syntheticSelection(); synthetic && synthetic->monitorId == monitor->m_id) {
+    if (const auto& synthetic = model.syntheticSelection(); synthetic && synthetic->monitorId == monitor->m_id) {
         SceneTarget syntheticTarget;
+        syntheticTarget.kartaId = synthetic->kartaId;
         syntheticTarget.type = synthetic->type;
         syntheticTarget.box = localize_box(monitor, synthetic->box);
         syntheticTarget.window = synthetic->window;
         syntheticTarget.synthetic = true;
         syntheticTarget.selected = target_matches_selection(*synthetic, selection);
         syntheticTarget.label = empty_target_label(*synthetic);
+        if (syntheticTarget.selected)
+            scene.selectionBox = scene.selectionBox ? unionBox(*scene.selectionBox, syntheticTarget.box) : syntheticTarget.box;
         scene.syntheticTarget = std::move(syntheticTarget);
     }
 

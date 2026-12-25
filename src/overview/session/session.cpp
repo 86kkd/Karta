@@ -23,6 +23,7 @@
 #include "overview/minimap/runtime.h"
 #include "overview/navigation/logic.h"
 #include "overview/navigation/selection.h"
+#include "overview/render/hooks.h"
 #include "overview/render/state.h"
 #include "overview/session/effects.h"
 
@@ -103,19 +104,6 @@ std::vector<KartaLayoutState::KartaTileNode> karta_tiles_from_model(
     return nodes;
 }
 
-void clear_render_session_state() {
-    if (!renderStateSlot().hasInstance())
-        return;
-
-    auto& state = renderState();
-    for (const auto& [monitorId, _scene] : state.scenes()) {
-        if (const auto monitor = KartaCore::HyprlandRuntime::monitorById(monitorId))
-            g_pHyprRenderer->damageMonitor(monitor);
-    }
-    state.clearSessionState();
-    state.setLastOverviewActive(false);
-}
-
 } // namespace
 
 Session::Session(KartaLayoutState::KartaWorkspaceRepository* repository,
@@ -139,9 +127,13 @@ const Model& Session::model() const {
 }
 
 void Session::damageMonitors() const {
+    if (!g_pHyprRenderer)
+        return;
+
     for (const auto& region : model_.monitors()) {
-        if (region.monitor)
-            g_pHyprRenderer->damageMonitor(region.monitor);
+        const auto liveMonitor = KartaCore::HyprlandRuntime::monitorById(region.monitorId);
+        if (liveMonitor && liveMonitor->m_enabled)
+            g_pHyprRenderer->damageMonitor(liveMonitor);
     }
 }
 
@@ -169,8 +161,117 @@ void Session::markInputHandled() {
     inputHandling_.markHandled();
 }
 
-bool Session::consumeInputHandled(bool released) {
-    return inputHandling_.consume(released);
+bool Session::consumeInputHandled(bool released, std::optional<uint32_t> keycode) {
+    return inputHandling_.consume(released, keycode);
+}
+
+void Session::handleWindowClosed(PHLWINDOW window) {
+    if (!active_ || !window)
+        return;
+
+    auto origin = model_.origin();
+    const bool affectsOrigin = origin.window == window;
+    const bool affectsModel = model_.findByWindow(window).has_value();
+    if (!affectsOrigin && !affectsModel)
+        return;
+
+    if (affectsOrigin) {
+        origin.window = nullptr;
+        model_.setOrigin(origin.monitorId, origin.workspaceId, nullptr);
+    }
+
+    const auto* previous = model_.selection();
+    const auto previousKartaId = previous ? previous->kartaId : viewKartaId_;
+    const auto previousMonitorId = previous ? previous->monitorId : origin.monitorId;
+    const auto previousWindow = (previous && previous->type == TargetType::Window && previous->window != window)
+        ? previous->window
+        : nullptr;
+
+    model_.rebuild(kartaRepo(), pendingKartas_, viewKartaId_, window);
+    if (model_.monitors().empty()) {
+        dismiss();
+        return;
+    }
+
+    bool reselected = false;
+    if (previousWindow) {
+        if (const auto ref = model_.findByWindow(previousWindow, previousKartaId)) {
+            model_.setSelection(*ref);
+            reselected = true;
+        }
+    }
+    if (!reselected && viewKartaId_ != INVALID_KARTA_ID)
+        reselected = selectKarta(viewKartaId_, previousMonitorId);
+    if (!reselected)
+        reselected = selectInitialTarget();
+    if (!reselected || !model_.selection()) {
+        dismiss();
+        return;
+    }
+
+    if (renderStateSlot().hasInstance())
+        renderState().rebuildPreviewAnimations(model_);
+    damageMonitors();
+}
+
+void Session::handleMonitorDisconnected(PHLMONITOR monitor) {
+    if (!monitor)
+        return;
+
+    const int disconnectedId = static_cast<int>(monitor->m_id);
+    if (renderStateSlot().hasInstance()) {
+        auto& state = renderState();
+        state.eraseScene(disconnectedId);
+        state.clearBackdropSnapshotsForMonitor(disconnectedId);
+        state.erasePreviewAnimationsForMonitor(disconnectedId);
+    }
+
+    if (!active_)
+        return;
+
+    auto origin = model_.origin();
+    if (origin.monitorId == disconnectedId) {
+        origin.monitorId = INVALID_MONITOR_ID;
+        origin.window = nullptr;
+        model_.setOrigin(origin.monitorId, origin.workspaceId, origin.window);
+    }
+
+    const auto* previous = model_.selection();
+    const auto previousKartaId = previous ? previous->kartaId : viewKartaId_;
+    const auto previousMonitorId = (previous && previous->monitorId != disconnectedId)
+        ? previous->monitorId
+        : INVALID_MONITOR_ID;
+    const auto previousWindow = (previous && previous->type == TargetType::Window && previous->monitorId != disconnectedId)
+        ? previous->window
+        : nullptr;
+
+    model_.rebuild(kartaRepo(), pendingKartas_, viewKartaId_, nullptr, disconnectedId);
+    if (model_.monitors().empty()) {
+        dismiss();
+        return;
+    }
+
+    bool reselected = false;
+    if (previousWindow) {
+        if (const auto ref = model_.findByWindow(previousWindow, previousKartaId)) {
+            model_.setSelection(*ref);
+            reselected = true;
+        }
+    }
+    if (!reselected && viewKartaId_ != INVALID_KARTA_ID) {
+        const auto preferred = previousMonitorId != INVALID_MONITOR_ID
+            ? std::optional<int>{previousMonitorId}
+            : std::nullopt;
+        reselected = selectKarta(viewKartaId_, preferred);
+    }
+    if (!reselected)
+        reselected = selectInitialTarget();
+    if (!reselected || !model_.selection()) {
+        dismiss();
+        return;
+    }
+
+    damageMonitors();
 }
 
 bool Session::selectInitialTarget() {
@@ -228,12 +329,19 @@ void Session::open() {
     if (active_)
         return;
 
+    auto& repo = kartaRepo();
     const auto origin = SessionEffects::captureOrigin();
-    originKartaId_ = kartaRepo().ensureCurrentVisibleKarta();
+    originKartaId_ = repo.ensureCurrentVisibleKarta();
     viewKartaId_ = originKartaId_;
+    const auto records = repo.kartas();
+    if (viewKartaId_ == INVALID_KARTA_ID) {
+        viewKartaId_ = repo.activeKartaId();
+        if (viewKartaId_ == INVALID_KARTA_ID && !records.empty())
+            viewKartaId_ = records.front().kartaId;
+    }
     previewActiveOrder_.clear();
     previewActiveSeq_ = 0;
-    for (const auto& record : kartaRepo().kartas()) {
+    for (const auto& record : records) {
         if (record.lastActiveOrder > 0) {
             previewActiveOrder_[record.kartaId] = record.lastActiveOrder;
             previewActiveSeq_ = std::max(previewActiveSeq_, record.lastActiveOrder);
@@ -243,7 +351,7 @@ void Session::open() {
         previewActiveOrder_[viewKartaId_] = ++previewActiveSeq_;
     model_.setOrigin(origin.monitorId, origin.workspaceId, origin.window);
     pendingKartas_.clear();
-    model_.rebuild(pendingKartas_, viewKartaId_);
+    model_.rebuild(repo, pendingKartas_, viewKartaId_);
     if (!selectInitialTarget()) {
         clear();
         spdlog::warn("overview_open: no targets available");
@@ -251,12 +359,21 @@ void Session::open() {
     }
 
     if (const auto selectionKartaId = model_.selectionKartaId();
-        selectionKartaId && *selectionKartaId != viewKartaId_) {
+        selectionKartaId && *selectionKartaId != INVALID_KARTA_ID && *selectionKartaId != viewKartaId_) {
         viewKartaId_ = *selectionKartaId;
-        if (viewKartaId_ >= 0)
-            previewActiveOrder_[viewKartaId_] = ++previewActiveSeq_;
-        model_.rebuild(pendingKartas_, viewKartaId_);
-        (void)selectKarta(viewKartaId_, model_.origin().monitorId);
+        previewActiveOrder_[viewKartaId_] = ++previewActiveSeq_;
+        model_.rebuild(repo, pendingKartas_, viewKartaId_);
+        if (!selectKarta(viewKartaId_, model_.origin().monitorId)) {
+            clear();
+            spdlog::warn("overview_open: failed to select viewport karta {}", viewKartaId_);
+            return;
+        }
+    }
+
+    if (!model_.selection()) {
+        clear();
+        spdlog::warn("overview_open: selection resolved to null");
+        return;
     }
 
     active_ = true;
@@ -340,7 +457,7 @@ bool Session::switchPreviewKarta(int kartaId, int preferredMonitorId, bool keepS
     viewKartaId_ = kartaId;
     if (viewKartaId_ >= 0)
         previewActiveOrder_[viewKartaId_] = ++previewActiveSeq_;
-    model_.rebuild(pendingKartas_, viewKartaId_);
+    model_.rebuild(kartaRepo(), pendingKartas_, viewKartaId_);
     if (kartaChanged)
         renderState().rebuildPreviewAnimations(model_);
     const bool selected = selectKarta(kartaId, preferredMonitorId);
@@ -422,6 +539,7 @@ bool Session::selectKartaNumber(int number) {
     int targetId = plan.targetKartaId;
     bool prunePending = true;
     if (plan.action == KartaLayoutState::KartaNavigationAction::CreateSynthetic) {
+        pendingKartas_.clear();
         pendingKartas_.push_back(repo.buildSyntheticKarta(plan.createDirection, plan.anchorKartaId, pendingKartas_));
         targetId = pendingKartas_.back().karta.kartaId;
         prunePending = false;
@@ -438,8 +556,14 @@ bool Session::acceptSelection() {
         return false;
 
     auto selectionCopy = *selection;
+    if (selectionCopy.type == TargetType::Window && (!selectionCopy.window || !selectionCopy.window->mapped())) {
+        selectionCopy.window = nullptr;
+        selectionCopy.type = TargetType::EmptyWorkspace;
+    }
+
     if (selectionCopy.kartaId != INVALID_KARTA_ID) {
         auto& repo = kartaRepo();
+        const auto transitionGuard = repo.beginTransition();
         if (repo.find(selectionCopy.kartaId))
             repo.ensureKartaHasVisibleMembers(selectionCopy.kartaId);
 
@@ -483,12 +607,13 @@ bool Session::acceptSelection() {
 bool Session::restoreOrigin() {
     if (originKartaId_ != INVALID_KARTA_ID) {
         auto& repo = kartaRepo();
+        const auto transitionGuard = repo.beginTransition();
         if (repo.find(originKartaId_))
             repo.ensureKartaHasVisibleMembers(originKartaId_);
         const auto& origin = model_.origin();
         const auto restoreWindow = origin.window && origin.window->mapped();
         auto& controller = workspaceController();
-        if (!controller.activateKarta(originKartaId_, origin.monitorId, !restoreWindow, pendingKartas_, "overview_restore_karta"))
+        if (!controller.activateKarta(originKartaId_, origin.monitorId, !restoreWindow, {}, "overview_restore_karta"))
             return false;
         return restoreWindow ? controller.finalizeKartaTarget(origin.workspaceId, origin.window, false) : true;
     }
@@ -515,7 +640,7 @@ void Session::close(bool acceptSelectionFlag) {
                  static_cast<const void*>(selection && selection->window ? selection->window.get() : nullptr));
     damageMonitors();
     clear();
-    clear_render_session_state();
+    clearRenderSessionState();
     Minimap::reset();
 }
 
@@ -531,7 +656,7 @@ void Session::dismiss() {
                  static_cast<const void*>(selection && selection->window ? selection->window.get() : nullptr));
     damageMonitors();
     clear();
-    clear_render_session_state();
+    clearRenderSessionState();
 }
 
 } // namespace Overview

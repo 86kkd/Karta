@@ -10,5 +10,6 @@ namespace Overview {
 
 bool initializeRendererHooksImpl(HANDLE handle);
 void shutdownRendererHooksImpl(HANDLE handle);
+void clearRenderSessionState();
 
 } // namespace Overview

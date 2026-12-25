@@ -59,6 +59,41 @@ void run_minimap_tests() {
                 "jumping from an off-map upper karta slides selection in from above");
 
     expect_eq(shortAppName("org.mozilla.firefox"), std::string("firefox"), "shortAppName strips reverse-DNS prefix");
+    expect_eq(shortAppName("0123456789abcdef"), std::string("0123456789abcd"), "shortAppName truncates ASCII to 14 bytes");
+    const auto isValidUtf8 = [](const std::string& s) {
+        size_t i = 0;
+        while (i < s.size()) {
+            const auto b = static_cast<unsigned char>(s[i]);
+            size_t len = 1;
+            if ((b & 0x80U) == 0x00U)
+                len = 1;
+            else if ((b & 0xE0U) == 0xC0U)
+                len = 2;
+            else if ((b & 0xF0U) == 0xE0U)
+                len = 3;
+            else if ((b & 0xF8U) == 0xF0U)
+                len = 4;
+            else
+                return false;
+            if (i + len > s.size())
+                return false;
+            for (size_t k = 1; k < len; ++k) {
+                if ((static_cast<unsigned char>(s[i + k]) & 0xC0U) != 0x80U)
+                    return false;
+            }
+            i += len;
+        }
+        return true;
+    };
+    const std::string twoByteBoundary = shortAppName("aaaaaaaaaaaaa\xC3\xA9"); // 13 ASCII + 2-byte 'é' (15 bytes)
+    expect_true(isValidUtf8(twoByteBoundary), "shortAppName never splits 2-byte UTF-8 characters");
+    expect_eq(twoByteBoundary, std::string("aaaaaaaaaaaaa"), "shortAppName backs off before straddling 2-byte character");
+    const std::string cjkTruncated = shortAppName("\xE7\xBB\x88\xE7\xAB\xAF\xE5\xBA\x94\xE7\x94\xA8\xE7\xA8\x8B\xE5\xBA\x8F"); // 6 CJK chars = 18 bytes
+    expect_true(isValidUtf8(cjkTruncated), "shortAppName never splits 3-byte CJK UTF-8 characters");
+    expect_eq(cjkTruncated, std::string("\xE7\xBB\x88\xE7\xAB\xAF\xE5\xBA\x94\xE7\x94\xA8"), "shortAppName keeps complete 3-byte UTF-8 characters within 14 bytes");
+    const std::string emojiTruncated = shortAppName("\xF0\x9F\x94\xA5\xF0\x9F\x94\xA5\xF0\x9F\x94\xA5\xF0\x9F\x94\xA5"); // 4 emojis = 16 bytes
+    expect_true(isValidUtf8(emojiTruncated), "shortAppName never splits 4-byte emoji UTF-8 characters");
+    expect_eq(emojiTruncated.size(), static_cast<size_t>(12), "shortAppName keeps 3 complete 4-byte emojis within 14 bytes");
     expect_eq(summarizeApps({"kitty", "org.mozilla.firefox", "KITTY", "com.mitchellh.ghostty"}, 2),
               std::string("kitty · firefox +1"),
               "summarizeApps deduplicates apps and appends overflow count");
@@ -109,6 +144,53 @@ void run_minimap_tests() {
 
     const auto distant = layout({makeKarta(1, 0, 0), makeKarta(2, 0, -100), makeKarta(3, 100, 0)}, 1, 1, area);
     expect_true(distant.right && distant.up && !distant.left && !distant.down, "off-map kartas indicate their real directions");
+    // Asymmetric sparse/one-sided window clamp must not reserve phantom blank columns.
+    const auto rightOnlyChain = layout({
+        makeKarta(1, 0, 0, true),
+        makeKarta(2, 1, 0),
+        makeKarta(3, 2, 0),
+        makeKarta(4, 3, 0),
+        makeKarta(5, 4, 0),
+        makeKarta(6, 5, 0),
+    }, 1, 1, area, MapMode::OverviewCompact);
+    expect_true(rightOnlyChain.right && !rightOnlyChain.left, "one-sided right chain only flags right overflow");
+    expect_eq(rightOnlyChain.cells.size(), static_cast<size_t>(5), "one-sided right chain fills all 5 visible slots with occupied kartas");
+    expect_near(find(rightOnlyChain, 1).box.x - rightOnlyChain.panel.x,
+                (rightOnlyChain.panel.x + rightOnlyChain.panel.w) - (find(rightOnlyChain, 5).box.x + find(rightOnlyChain, 5).box.w),
+                1e-6,
+                "one-sided right chain has no phantom blank columns on the left");
+
+    const auto leftOnlyChain = layout({
+        makeKarta(1, -5, 0),
+        makeKarta(2, -4, 0),
+        makeKarta(3, -3, 0),
+        makeKarta(4, -2, 0),
+        makeKarta(5, -1, 0),
+        makeKarta(6, 0, 0, true),
+    }, 6, 6, area, MapMode::OverviewCompact);
+    expect_true(leftOnlyChain.left && !leftOnlyChain.right, "one-sided left chain only flags left overflow");
+    expect_eq(leftOnlyChain.cells.size(), static_cast<size_t>(5), "one-sided left chain fills all 5 visible slots with occupied kartas");
+    expect_near(find(leftOnlyChain, 2).box.x - leftOnlyChain.panel.x,
+                (leftOnlyChain.panel.x + leftOnlyChain.panel.w) - (find(leftOnlyChain, 6).box.x + find(leftOnlyChain, 6).box.w),
+                1e-6,
+                "one-sided left chain has no phantom blank columns on the right");
+
+    // Scaled minimap aligns resolveSelectionStartBox step gap with actual rendered cellGap.
+    const KartaCore::Box smallArea{0, 0, 320, 240};
+    const auto scaledMap = layout({
+        makeKarta(1, 0, 0),
+        makeKarta(2, 1, 0),
+        makeKarta(3, 2, 0),
+    }, 1, 1, smallArea, MapMode::DesktopCenter);
+    expect_true(scaledMap.cellGap > 0.0 && scaledMap.cellGap < 14.0, "scaled desktop minimap records a scaled cellGap");
+    const auto scaledFirst = find(scaledMap, 1);
+    const auto scaledSecond = find(scaledMap, 2);
+    const double renderedGap = scaledSecond.box.x - (scaledFirst.box.x + scaledFirst.box.w);
+    expect_near(scaledMap.cellGap, renderedGap, 1e-9, "map.cellGap matches actual rendered inter-cell gap");
+    const auto offscreenSlide = resolveSelectionStartBox(scaledMap, 99, std::pair<int, int>{-5, 0}, scaledFirst);
+    expect_near(scaledFirst.box.x - (offscreenSlide.x + offscreenSlide.w), renderedGap, 1e-9,
+                "resolveSelectionStartBox uses actual scaled gap instead of unscaled constant");
+
     const auto extreme = layout({makeKarta(1, INT_MIN, INT_MIN), makeKarta(2, INT_MAX, INT_MIN), makeKarta(3, INT_MAX, INT_MAX)}, 1, 1, area);
     expect_true(extreme.right && extreme.down, "extreme sparse coordinates do not overflow");
     for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewCompact}) {

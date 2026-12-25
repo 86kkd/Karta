@@ -38,7 +38,9 @@ class Session {
     bool previewKarta(int kartaId);
     uint64_t previewActiveOrder(int kartaId) const;
     void markInputHandled();
-    bool consumeInputHandled(bool released);
+    bool consumeInputHandled(bool released, std::optional<uint32_t> keycode = std::nullopt);
+    void handleWindowClosed(PHLWINDOW window);
+    void handleMonitorDisconnected(PHLMONITOR monitor);
     const Model& model() const;
     void damageMonitors() const;
 

@@ -20,6 +20,62 @@ std::string lowercase_copy(const std::string& text) {
     return out;
 }
 
+bool is_utf8_continuation(unsigned char byte) {
+    return (byte & 0xC0U) == 0x80U;
+}
+
+size_t utf8_lead_length(unsigned char lead) {
+    if ((lead & 0x80U) == 0x00U)
+        return 1;
+    if ((lead & 0xE0U) == 0xC0U)
+        return 2;
+    if ((lead & 0xF0U) == 0xE0U)
+        return 3;
+    if ((lead & 0xF8U) == 0xF0U)
+        return 4;
+    return 1;
+}
+
+// Truncate `text` to at most `maxBytes` bytes without ever splitting a
+// multi-byte UTF-8 codepoint across its continuation bytes (0x80..0xBF).
+std::string truncate_utf8_bytes(const std::string& text, size_t maxBytes) {
+    if (text.size() <= maxBytes)
+        return text;
+
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const auto lead = static_cast<unsigned char>(text[pos]);
+        const size_t expectedLen = utf8_lead_length(lead);
+        size_t actualLen = 1;
+        while (actualLen < expectedLen && pos + actualLen < text.size() &&
+               is_utf8_continuation(static_cast<unsigned char>(text[pos + actualLen]))) {
+            ++actualLen;
+        }
+        if (pos + actualLen > maxBytes)
+            break;
+        pos += actualLen;
+    }
+    return text.substr(0, pos);
+}
+
+std::pair<int64_t, int64_t> clamp_axis_window(int64_t center, int64_t dataMin, int64_t dataMax) {
+    if (dataMax - dataMin <= 4)
+        return {dataMin, dataMax};
+
+    int64_t winMin = center - 2;
+    int64_t winMax = center + 2;
+    if (winMin < dataMin) {
+        const int64_t shift = dataMin - winMin;
+        winMin = dataMin;
+        winMax = std::min(dataMax, winMax + shift);
+    } else if (winMax > dataMax) {
+        const int64_t shift = winMax - dataMax;
+        winMax = dataMax;
+        winMin = std::max(dataMin, winMin - shift);
+    }
+    return {winMin, winMax};
+}
+
 } // namespace
 
 std::string shortAppName(const std::string& appId) {
@@ -30,9 +86,7 @@ std::string shortAppName(const std::string& appId) {
         name = name.substr(dot + 1);
     if (const auto slash = name.rfind('/'); slash != std::string::npos && slash + 1 < name.size())
         name = name.substr(slash + 1);
-    if (name.size() > 14)
-        name.resize(14);
-    return name;
+    return truncate_utf8_bytes(name, 14);
 }
 
 std::string summarizeApps(const std::vector<std::string>& appIds, size_t maxNames) {
@@ -135,14 +189,27 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
             });
         }
     }
+    int64_t dataMinX = 0, dataMaxX = 0, dataMinY = center.y, dataMaxY = center.y;
+    for (const auto& entry : entries) {
+        dataMinX = std::min(dataMinX, entry.x);
+        dataMaxX = std::max(dataMaxX, entry.x);
+        dataMinY = std::min(dataMinY, entry.y);
+        dataMaxY = std::max(dataMaxY, entry.y);
+    }
+    // Keep readable cells instead of shrinking a sparse world into tiny dots,
+    // clamping to an occupied sliding window so no phantom blank columns appear.
+    const auto [winMinX, winMaxX] = clamp_axis_window(0, dataMinX, dataMaxX);
+    const auto [winMinY, winMaxY] = clamp_axis_window(static_cast<int64_t>(center.y), dataMinY, dataMaxY);
+
     int64_t minX = 0, maxX = 0, minY = center.y, maxY = center.y;
     for (const auto& entry : entries) {
-        minX = std::min(minX, entry.x); maxX = std::max(maxX, entry.x);
-        minY = std::min(minY, entry.y); maxY = std::max(maxY, entry.y);
+        if (entry.x < winMinX || entry.x > winMaxX || entry.y < winMinY || entry.y > winMaxY)
+            continue;
+        minX = std::min(minX, entry.x);
+        maxX = std::max(maxX, entry.x);
+        minY = std::min(minY, entry.y);
+        maxY = std::max(maxY, entry.y);
     }
-    // Keep readable cells instead of shrinking a sparse world into tiny dots.
-    if (maxX - minX > 4) { minX = -2; maxX = 2; }
-    if (maxY - minY > 4) { minY = int64_t(center.y) - 2; maxY = int64_t(center.y) + 2; }
     const double columns = static_cast<double>(maxX - minX + 1);
     const double rows = static_cast<double>(maxY - minY + 1);
 
@@ -184,6 +251,7 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
         ? area.y + (area.h - panelH) * 0.5
         : area.y + area.h - panelH - margin;
     map.panel = {panelX, panelY, panelW, panelH};
+    map.cellGap = gap;
 
     const double gridOriginX = map.panel.x + (map.panel.w - gridW) * 0.5;
     const double gridOriginY = map.panel.y + headerH + (map.panel.h - headerH - footerH - gridH) * 0.5;
@@ -192,10 +260,12 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
 
     for (auto entry : entries) {
         auto& cell = entry.cell;
-        if (entry.x < minX || entry.x > maxX || entry.y < minY || entry.y > maxY) {
+        if (entry.x < winMinX || entry.x > winMaxX || entry.y < winMinY || entry.y > winMaxY) {
             if (!cell.create) {
-                map.left |= entry.x < minX; map.right |= entry.x > maxX;
-                map.up |= entry.y < minY; map.down |= entry.y > maxY;
+                map.left |= entry.x < winMinX;
+                map.right |= entry.x > winMaxX;
+                map.up |= entry.y < winMinY;
+                map.down |= entry.y > winMaxY;
             }
             continue;
         }
@@ -241,7 +311,8 @@ KartaCore::Box resolveSelectionStartBox(const Map& map,
         const int dx = fromTile->first - targetCell.karta.x;
         const int dy = fromTile->second - targetCell.karta.y;
         if (dx != 0 || dy != 0) {
-            const double gap = map.mode == MapMode::DesktopCenter ? 14.0 : 8.0;
+            const double defaultGap = map.mode == MapMode::DesktopCenter ? 14.0 : 8.0;
+            const double gap = map.cellGap > 0.0 ? map.cellGap : defaultGap;
             const double stepX = targetCell.box.w + gap;
             const double stepY = targetCell.box.h + gap;
             const double dirX = static_cast<double>(std::clamp(dx, -1, 1));

@@ -54,11 +54,34 @@ CRegion OverviewPassElement::opaqueRegion(Render::CRenderContext&) {
     return {};
 }
 
+KartaMapPassElement::KartaMapPassElement(PHLMONITOR monitor) : monitor_(std::move(monitor)) {
+}
+
+bool KartaMapPassElement::needsLiveBlur(Render::CRenderContext&) {
+    return false;
+}
+
+bool KartaMapPassElement::needsPrecomputeBlur(Render::CRenderContext&) {
+    return false;
+}
+
+ePassElementType KartaMapPassElement::type() {
+    return EK_CUSTOM;
+}
+
 std::optional<CBox> KartaMapPassElement::boundingBox(Render::CRenderContext&) {
-    return monitor_ ? std::optional<CBox>{CBox{{}, monitor_->m_transformedSize}} : std::nullopt;
+    if (!monitor_)
+        return std::nullopt;
+    return CBox{{}, monitor_->m_size};
+}
+
+CRegion KartaMapPassElement::opaqueRegion(Render::CRenderContext&) {
+    return {};
 }
 
 std::vector<UP<IPassElement>> KartaMapPassElement::draw(Render::CRenderContext& ctx) {
+    if (!monitor_)
+        return {};
     const auto now = std::chrono::steady_clock::now();
     if (Minimap::visible(monitor_, now))
         drawKartaMap(ctx, Minimap::renderMapForMonitor(monitor_, now), Minimap::alpha(now), monitor_->m_scale, renderState());

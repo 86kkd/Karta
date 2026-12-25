@@ -81,23 +81,29 @@ std::vector<KartaCore::Box> projectGlobalBoxesToContent(std::span<const KartaCor
                                                            const KartaCore::Box& contentBox,
                                                            double originX,
                                                            double originY) {
-    std::vector<KartaCore::Box> localized;
-    localized.reserve(sourceBoxes.size());
-    for (const auto& sourceBox : sourceBoxes)
-        localized.push_back(translateBox(sourceBox, -originX, -originY));
-
-    const auto projectedLocal = projectBoxesToContent(localized, translateBox(contentBox, -originX, -originY));
-
-    std::vector<KartaCore::Box> projected;
-    projected.reserve(projectedLocal.size());
-    for (const auto& box : projectedLocal)
-        projected.push_back(translateBox(box, originX, originY));
-
-    return projected;
+    // Projection is translation-invariant with respect to the shared monitor
+    // origin: shifting source boxes and contentBox by (-origin) and shifting
+    // the output back by (+origin) cancels algebraically.
+    (void)originX;
+    (void)originY;
+    return projectBoxesToContent(sourceBoxes, contentBox);
 }
 
 KartaCore::Box buildEmptyWorkspacePreviewBox(const KartaCore::Box& contentBox) {
     return insetBox(contentBox, std::max(12.0, contentBox.w * 0.12), std::max(12.0, contentBox.h * 0.14));
+}
+
+std::optional<KartaCore::Box> computeSelectionBox(std::span<const SelectionCandidateBox> targets,
+                                                  const std::optional<SelectionCandidateBox>& syntheticTarget) {
+    std::optional<KartaCore::Box> result;
+    for (const auto& target : targets) {
+        if (!target.selected)
+            continue;
+        result = result ? unionBox(*result, target.box) : target.box;
+    }
+    if (syntheticTarget && syntheticTarget->selected)
+        result = result ? unionBox(*result, syntheticTarget->box) : syntheticTarget->box;
+    return result;
 }
 
 } // namespace Overview

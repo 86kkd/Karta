@@ -7,23 +7,62 @@
 namespace Overview {
 
 void InputHandlingState::markHandled() {
+    if (lastPressedKeycode_) {
+        handledPressedKeycodes_.insert(*lastPressedKeycode_);
+        lastPressedKeycode_.reset();
+        return;
+    }
+
     handled_ = true;
-    pendingRelease_ = true;
+    pendingAnonymousRelease_ = true;
 }
 
-bool InputHandlingState::consume(bool released) {
-    const auto handled = handled_ || (released && pendingRelease_);
+void InputHandlingState::markHandled(uint32_t keycode) {
+    handledPressedKeycodes_.insert(keycode);
+    if (lastPressedKeycode_ && *lastPressedKeycode_ == keycode)
+        lastPressedKeycode_.reset();
+}
+
+bool InputHandlingState::consume(bool released, std::optional<uint32_t> keycode) {
+    if (!released) {
+        if (handled_) {
+            handled_ = false;
+            if (keycode) {
+                handledPressedKeycodes_.insert(*keycode);
+                pendingAnonymousRelease_ = false;
+            }
+            lastPressedKeycode_.reset();
+            return true;
+        }
+
+        if (keycode) {
+            lastPressedKeycode_ = keycode;
+            if (handledPressedKeycodes_.contains(*keycode))
+                return true;
+        }
+        return false;
+    }
+
+    if (keycode) {
+        if (lastPressedKeycode_ && *lastPressedKeycode_ == *keycode)
+            lastPressedKeycode_.reset();
+        if (handledPressedKeycodes_.erase(*keycode) > 0) {
+            handled_ = false;
+            return true;
+        }
+    }
+
+    const auto handled = handled_ || pendingAnonymousRelease_;
     handled_ = false;
-
-    if (released)
-        pendingRelease_ = false;
-
+    pendingAnonymousRelease_ = false;
     return handled;
 }
 
 void InputHandlingState::reset() {
     handled_ = false;
-    pendingRelease_ = false;
+    pendingAnonymousRelease_ = false;
+    lastPressedKeycode_.reset();
+    handledPressedKeycodes_.clear();
 }
 
 InitialSelectionChoice chooseInitialSelectionChoice(bool hasTargets,
@@ -53,13 +92,13 @@ InitialSelectionChoice chooseInitialSelectionChoice(bool hasTargets,
 
 bool shouldCloseOverviewOnKeyRelease(bool overviewActive,
                                      bool released,
-                                     bool updateModsOnly,
+                                     bool updatesModifiers,
                                      bool handledByOverview,
                                      bool noModifiersRemaining) {
     if (!overviewActive || !released || handledByOverview)
         return false;
 
-    if (!updateModsOnly)
+    if (!updatesModifiers)
         return true;
 
     return noModifiersRemaining;

@@ -94,8 +94,11 @@ Target makeEmptyTarget(int kartaId, WORKSPACEID workspaceId, int monitorId, bool
 class Model {
   public:
     void clear();
-    void rebuild(const std::vector<KartaLayoutState::SyntheticKartaWorkspace>& synthetics = {},
-                 int viewportKartaId = INVALID_KARTA_ID);
+    void rebuild(KartaLayoutState::KartaWorkspaceRepository& kartaRepo,
+                 const std::vector<KartaLayoutState::SyntheticKartaWorkspace>& synthetics = {},
+                 int viewportKartaId = INVALID_KARTA_ID,
+                 PHLWINDOW excludingWindow = nullptr,
+                 int excludingMonitorId = INVALID_MONITOR_ID);
 
     void setOrigin(int monitorId, WORKSPACEID workspaceId, PHLWINDOW window);
     const OriginState& origin() const;
@@ -120,7 +123,6 @@ class Model {
     std::optional<TargetRef> findByWindow(PHLWINDOW window, int kartaId = INVALID_KARTA_ID) const;
     std::optional<TargetRef> findByWorkspace(WORKSPACEID workspaceId, int kartaId = INVALID_KARTA_ID) const;
     std::optional<TargetRef> firstTargetInKarta(int kartaId, std::optional<int> preferredMonitorId = std::nullopt) const;
-    std::optional<int> findAdjacentKarta(int kartaId, Direction direction) const;
     std::optional<TargetRef> firstTarget() const;
 
   private:

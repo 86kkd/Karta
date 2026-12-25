@@ -29,5 +29,5 @@ bool animating(PHLMONITOR monitor, steady_tp now);
 double alpha(steady_tp now);
 Map mapForMonitor(PHLMONITOR monitor);
 RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now = std::chrono::steady_clock::now());
-void click(double globalX, double globalY);
+void click(double globalX, double globalY, const Map* precomputedMap = nullptr);
 } // namespace Overview::Minimap

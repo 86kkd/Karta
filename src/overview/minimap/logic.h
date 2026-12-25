@@ -37,6 +37,7 @@ struct Cell {
 struct Map {
     MapMode           mode = MapMode::OverviewCompact;
     KartaCore::Box    panel;
+    double            cellGap = 0.0;
     std::vector<Cell> cells;
     bool              left = false, right = false, up = false, down = false;
 };

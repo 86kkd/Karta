@@ -68,6 +68,8 @@ void attach_preview_damage_callback(PHLANIMVAR<Vector2D>& animation, int monitor
         return;
 
     animation->setUpdateCallback([monitorId](auto) {
+        if (!g_pHyprRenderer)
+            return;
         if (const auto monitor = KartaCore::HyprlandRuntime::monitorById(monitorId))
             g_pHyprRenderer->damageMonitor(monitor);
     });
@@ -86,7 +88,6 @@ void RenderState::clearSessionState() {
 
 void RenderState::clearAll() {
     clearSessionState();
-    textCache_.clear();
     lastOverviewActive_ = false;
 }
 
@@ -122,8 +123,8 @@ double RenderState::overlayProgress(int monitorId, steady_tp now, bool overviewA
     return easeOutCubic(elapsed / std::chrono::duration<double>(kOpenDuration).count());
 }
 
-void RenderState::setScene(int monitorId, const SceneMonitor& scene) {
-    liveScenes_[monitorId] = scene;
+void RenderState::setScene(int monitorId, SceneMonitor scene) {
+    liveScenes_[monitorId] = std::move(scene);
 }
 
 void RenderState::eraseScene(int monitorId) {
@@ -145,6 +146,10 @@ const std::unordered_map<int, SceneMonitor>& RenderState::scenes() const {
 
 void RenderState::clearBackdropSnapshots() {
     backdropSnapshots_.clear();
+}
+
+void RenderState::clearBackdropSnapshotsForMonitor(int monitorId) {
+    backdropSnapshots_.erase(monitorId);
 }
 
 void RenderState::appendBackdropSnapshot(int monitorId, SP<Render::IFramebuffer> snapshot) {
@@ -195,10 +200,14 @@ KartaCore::Box RenderState::animatedSelectionBox(const KartaCore::Box& selection
     if (it == selectionPulses_.end())
         return selectionBox;
 
-    const auto elapsed = std::chrono::duration<double>(now - it->second.transition.startedAt).count();
-    const auto t = clamp01(elapsed / std::chrono::duration<double>(kSelectionDuration).count());
-    const auto eased = easeOutCubic(t);
-    const auto sliding = lerpBox(it->second.transition.from, selectionBox, eased);
+    const BoxTransition liveTransition{
+        .from = it->second.transition.from,
+        .to = selectionBox,
+        .startedAt = it->second.transition.startedAt,
+    };
+    const auto sliding = evaluateBoxTransition(liveTransition, now, kSelectionDuration);
+    const auto elapsed = std::chrono::duration<double>(now - liveTransition.startedAt).count();
+    const auto eased = easeOutCubic(elapsed / std::chrono::duration<double>(kSelectionDuration).count());
     const auto pulse = 1.0 + 0.03 * (1.0 - eased);
     return centerScaleBox(sliding, pulse);
 }
@@ -236,17 +245,32 @@ void RenderState::rebuildPreviewAnimations(const Model& model) {
                 animation.monitorId = monitor->m_id;
                 animation.window = target.window;
 
-                Animation::mgr()->createAnimation(box_position(startBox), animation.position, config, AVARDAMAGE_NONE);
-                Animation::mgr()->createAnimation(box_size(startBox), animation.size, config, AVARDAMAGE_NONE);
-                attach_preview_damage_callback(animation.position, monitor->m_id);
-                attach_preview_damage_callback(animation.size, monitor->m_id);
+                const auto startPos = box_position(startBox);
+                const auto goalPos = box_position(goalBox);
+                const auto startSize = box_size(startBox);
+                const auto goalSize = box_size(goalBox);
 
-                *animation.position = box_position(goalBox);
-                *animation.size = box_size(goalBox);
+                Animation::mgr()->createAnimation(startPos, animation.position, config, AVARDAMAGE_NONE);
+                Animation::mgr()->createAnimation(startSize, animation.size, config, AVARDAMAGE_NONE);
+                // Attach at most one damage callback per window so position +
+                // size ticks do not double-damage the monitor every frame.
+                if (startPos != goalPos)
+                    attach_preview_damage_callback(animation.position, monitor->m_id);
+                else if (startSize != goalSize)
+                    attach_preview_damage_callback(animation.size, monitor->m_id);
+
+                *animation.position = goalPos;
+                *animation.size = goalSize;
                 previewAnimations_[previewKey(target.kartaId, monitor->m_id, window_key(target.window))] = std::move(animation);
             }
         }
     }
+}
+
+void RenderState::erasePreviewAnimationsForMonitor(int monitorId) {
+    std::erase_if(previewAnimations_, [monitorId](const auto& entry) {
+        return entry.second.monitorId == monitorId;
+    });
 }
 
 bool RenderState::previewAnimationActive(int monitorId) const {

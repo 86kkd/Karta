@@ -29,12 +29,22 @@ class OverviewPassElement : public IPassElement {
     PHLMONITOR monitor_;
 };
 
-class KartaMapPassElement : public OverviewPassElement {
+class KartaMapPassElement : public IPassElement {
   public:
-    explicit KartaMapPassElement(PHLMONITOR monitor) : OverviewPassElement(monitor), monitor_(monitor) {}
+    explicit KartaMapPassElement(PHLMONITOR monitor);
+    ~KartaMapPassElement() override = default;
+
     std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override;
+    bool                needsLiveBlur(Render::CRenderContext& ctx) override;
+    bool                needsPrecomputeBlur(Render::CRenderContext& ctx) override;
+    ePassElementType    type() override;
     std::optional<CBox> boundingBox(Render::CRenderContext& ctx) override;
-    const char* passName() override { return "KartaMapPassElement"; }
+    CRegion             opaqueRegion(Render::CRenderContext& ctx) override;
+
+    const char*         passName() override {
+        return "KartaMapPassElement";
+    }
+
   private:
     PHLMONITOR monitor_;
 };

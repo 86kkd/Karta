@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <hyprland/src/Compositor.hpp>
@@ -32,8 +33,8 @@
 #include <hyprland/src/render/pass/TexPassElement.hpp>
 #include <hyprland/src/xwayland/XSurface.hpp>
 
-#include "overview/scene/geometry_utils.h"
 #include "overview/render/style.h"
+#include "overview/scene/geometry_utils.h"
 
 namespace Overview {
 namespace {
@@ -45,6 +46,44 @@ using Render::GL::g_pHyprOpenGL;
 // Render APIs expect integer-ish boxes; overview layout math works in doubles.
 int iround(double value) {
     return static_cast<int>(std::lround(value));
+}
+
+// OpenGL consumes monitor pixel coordinates, while scene/map geometry and input
+// use logical workarea coordinates. Scale once at the draw boundary via this
+// shared helper for both overview scenes and the karta minimap.
+struct PixelSpace {
+    double scale = 1.0;
+
+    explicit PixelSpace(double s) : scale((std::isfinite(s) && s > 0.0) ? s : 1.0) {}
+
+    Box box(const Box& b) const {
+        return {b.x * scale, b.y * scale, b.w * scale, b.h * scale};
+    }
+
+    int length(double value) const {
+        return std::max(0, iround(value * scale));
+    }
+
+    int positiveLength(double value) const {
+        return std::max(1, iround(value * scale));
+    }
+
+    int fontPt(int pt) const {
+        return std::max(1, iround(static_cast<double>(pt) * scale));
+    }
+
+    double borderWidth(double width) const {
+        return width * scale;
+    }
+};
+
+size_t utf8_codepoint_count(std::string_view text) {
+    size_t count = 0;
+    for (unsigned char byte : text) {
+        if ((byte & 0xC0U) != 0x80U)
+            ++count;
+    }
+    return count;
 }
 
 CBox to_cbox(const Box& box) {
@@ -64,20 +103,24 @@ std::string text_cache_key(const std::string& text, const CHyprColor& color, int
 }
 
 SP<Render::ITexture> get_text_texture(RenderState& state, const std::string& text, const CHyprColor& color, int pt, int maxWidth = 0, int weight = 400) {
-    if (text.empty())
+    if (text.empty() || !g_pHyprRenderer)
         return nullptr;
 
-    const auto key = text_cache_key(text, color, pt, maxWidth, weight);
+    const int safePt = std::max(1, pt);
+    const auto key = text_cache_key(text, color, safePt, maxWidth, weight);
     if (const auto texture = state.findTextTexture(key))
         return texture;
 
-    auto texture = g_pHyprRenderer->renderText(text, color.stripA(), pt, false, "", maxWidth, weight);
+    auto texture = g_pHyprRenderer->renderText(text, color.stripA(), safePt, false, "", maxWidth, weight);
     if (texture)
         state.storeTextTexture(key, texture);
     return texture;
 }
 
 void draw_text(Render::CRenderContext& ctx, RenderState& state, const std::string& text, const Box& box, const Box& bounds, const CHyprColor& color, int pt, int weight = 400, int stableMaxWidth = 0) {
+    if (!g_pHyprOpenGL)
+        return;
+
     const auto clipped = intersectBox(box, bounds);
     if (!clipped || clipped->w <= 4.0 || clipped->h <= 4.0)
         return;
@@ -97,28 +140,44 @@ void draw_text(Render::CRenderContext& ctx, RenderState& state, const std::strin
         width,
         height,
     };
-    const auto finalBox = intersectBox(drawBox, bounds);
-    if (!finalBox)
+    const auto quad = clipTextureQuad(drawBox, bounds);
+    if (!quad)
         return;
 
+    const auto renderStateGuard = ctx.saveDrawState();
     CHyprOpenGLImpl::STextureRenderData data;
     data.a = static_cast<float>(color.a);
     data.blockBlurOptimization = true;
-    g_pHyprOpenGL->renderTexture(ctx, texture, to_cbox(*finalBox), data);
+    if (quad->useCustomUV) {
+        const Vector2D uvTL{quad->uvTopLeftX, quad->uvTopLeftY};
+        const Vector2D uvBR{quad->uvBottomRightX, quad->uvBottomRightY};
+        ctx.m_data.primarySurfaceUVTopLeft = uvTL;
+        ctx.m_data.primarySurfaceUVBottomRight = uvBR;
+        data.primarySurfaceUVTopLeft = uvTL;
+        data.primarySurfaceUVBottomRight = uvBR;
+        data.allowCustomUV = true;
+    }
+    g_pHyprOpenGL->renderTexture(ctx, texture, to_cbox(quad->box), data);
 }
 
 void draw_rect(Render::CRenderContext& ctx, const Box& box, const Box& bounds, const CHyprColor& color, int round, float roundingPower = 2.0F) {
+    if (!g_pHyprOpenGL)
+        return;
+
     const auto clipped = intersectBox(box, bounds);
     if (!clipped)
         return;
 
     CHyprOpenGLImpl::SRectRenderData data;
-    data.round = round;
+    data.round = std::max(0, round);
     data.roundingPower = roundingPower;
     g_pHyprOpenGL->renderRect(ctx, to_cbox(*clipped), color, data);
 }
 
 void draw_outline_panel(Render::CRenderContext& ctx, const Box& box, const Box& bounds, const CHyprColor& color, int round, float roundingPower = 2.0F, double borderWidth = Style::kOutlineBorderWidth) {
+    if (!g_pHyprOpenGL)
+        return;
+
     const auto clipped = intersectBox(box, bounds);
     if (!clipped || clipped->w <= 2.0 || clipped->h <= 2.0 || borderWidth <= 0.0)
         return;
@@ -143,9 +202,10 @@ Box scaled_target_box(const Box& box, double overlayAlpha) {
 }
 
 // Snapshot previews try to mimic the live window's rounded-corner style after
-// the preview has been scaled down into overview space.
-PreviewShape preview_shape_for_window(const SceneTarget& target, const Box& box) {
+// the preview has been scaled down into overview space, expressed in output pixels.
+PreviewShape preview_shape_for_window(const SceneTarget& target, const Box& logicalBox, const PixelSpace& px) {
     PreviewShape shape;
+    shape.round = px.length(Style::kDefaultRound);
     if (!target.window)
         return shape;
 
@@ -153,10 +213,11 @@ PreviewShape preview_shape_for_window(const SceneTarget& target, const Box& box)
     if (sourceBox.w <= 1.0 || sourceBox.h <= 1.0)
         return shape;
 
-    const auto scale = std::min(box.w / std::max(1.0, sourceBox.w),
-                                box.h / std::max(1.0, sourceBox.h));
-    const auto maxRound = std::max(4, iround(std::min(box.w, box.h) * 0.5));
-    shape.round = std::clamp(iround(target.window->presentation().rounding() * scale), 4, maxRound);
+    const auto previewScale = std::min(logicalBox.w / std::max(1.0, sourceBox.w),
+                                       logicalBox.h / std::max(1.0, sourceBox.h));
+    const auto minRoundPx = px.positiveLength(4.0);
+    const auto maxRoundPx = std::max(minRoundPx, iround(std::min(logicalBox.w, logicalBox.h) * px.scale * 0.5));
+    shape.round = std::clamp(px.length(target.window->presentation().rounding() * previewScale), minRoundPx, maxRoundPx);
     shape.roundingPower = target.window->presentation().roundingPower();
     return shape;
 }
@@ -181,28 +242,53 @@ CBox preview_surface_source_box(PHLWINDOW window) {
     return window->getWindowMainSurfaceBox();
 }
 
+// Per Wayland wp_viewport, viewport.source is in surface-local coordinates
+// (post-transform, divided by buffer scale), which Hyprland exposes via
+// `m_current.sourceSize()`. Fall back to raw bufferSize only if unavailable.
+Vector2D surface_viewport_denom(SP<CWLSurfaceResource> surface) {
+    if (!surface)
+        return {};
+
+    const auto sourceSize = surface->m_current.sourceSize();
+    if (sourceSize.x > 0.0 && sourceSize.y > 0.0)
+        return sourceSize;
+
+    return surface->m_current.bufferSize;
+}
+
 Vector2D surface_uv_top_left(SP<CWLSurfaceResource> surface) {
-    if (!surface || !surface->m_current.viewport.hasSource || surface->m_current.bufferSize.x <= 0.0 || surface->m_current.bufferSize.y <= 0.0)
+    if (!surface || !surface->m_current.viewport.hasSource)
         return Vector2D(-1, -1);
 
-    return Vector2D(surface->m_current.viewport.source.x / surface->m_current.bufferSize.x,
-                    surface->m_current.viewport.source.y / surface->m_current.bufferSize.y);
+    const auto& src = surface->m_current.viewport.source;
+    const auto denom = surface_viewport_denom(surface);
+    if (denom.x <= 0.0 || denom.y <= 0.0 || src.width <= 0.0 || src.height <= 0.0)
+        return Vector2D(-1, -1);
+
+    return Vector2D(std::clamp(src.x / denom.x, 0.0, 1.0),
+                    std::clamp(src.y / denom.y, 0.0, 1.0));
 }
 
 Vector2D surface_uv_bottom_right(SP<CWLSurfaceResource> surface) {
-    if (!surface || !surface->m_current.viewport.hasSource || surface->m_current.bufferSize.x <= 0.0 || surface->m_current.bufferSize.y <= 0.0)
+    if (!surface || !surface->m_current.viewport.hasSource)
         return Vector2D(-1, -1);
 
-    return Vector2D((surface->m_current.viewport.source.x + surface->m_current.viewport.source.width) / surface->m_current.bufferSize.x,
-                    (surface->m_current.viewport.source.y + surface->m_current.viewport.source.height) / surface->m_current.bufferSize.y);
+    const auto& src = surface->m_current.viewport.source;
+    const auto denom = surface_viewport_denom(surface);
+    if (denom.x <= 0.0 || denom.y <= 0.0 || src.width <= 0.0 || src.height <= 0.0)
+        return Vector2D(-1, -1);
+
+    return Vector2D(std::clamp((src.x + src.width) / denom.x, 0.0, 1.0),
+                    std::clamp((src.y + src.height) / denom.y, 0.0, 1.0));
 }
 
 // Overview draws directly from the window's live wl_surface tree. This avoids
 // depending on Hyprland's private snapshot framebuffer cache, which is no
 // longer exposed through the current render API.
 bool draw_live_window_surface_tree(Render::CRenderContext& ctx, PHLWINDOW window, const Box& box, const Box& bounds,
-                                   float alpha, bool requireSameMonitor, std::optional<int> roundOverride = std::nullopt) {
-    if (!window || alpha <= 0.0F)
+                                   float alpha, bool requireSameMonitor,
+                                   std::optional<PreviewShape> shapeOverride = std::nullopt) {
+    if (!g_pHyprOpenGL || !window || !window->mapped() || alpha <= 0.0F)
         return false;
 
     const auto clipped = intersectBox(box, bounds);
@@ -232,47 +318,60 @@ bool draw_live_window_surface_tree(Render::CRenderContext& ctx, PHLWINDOW window
     if (sourceBox.width <= 1.0 || sourceBox.height <= 1.0)
         return false;
 
-    const auto scale = std::min(clipped->w / std::max(1.0, sourceBox.width),
-                                clipped->h / std::max(1.0, sourceBox.height));
+    const auto scale = std::min(box.w / std::max(1.0, sourceBox.width),
+                                box.h / std::max(1.0, sourceBox.height));
     if (!std::isfinite(scale) || scale <= 0.0)
         return false;
 
-    const auto centeredTarget = CBox{
-        clipped->x + (clipped->w - sourceBox.width * scale) * 0.5,
-        clipped->y + (clipped->h - sourceBox.height * scale) * 0.5,
+    const Box centeredBox{
+        box.x + (box.w - sourceBox.width * scale) * 0.5,
+        box.y + (box.h - sourceBox.height * scale) * 0.5,
         sourceBox.width * scale,
         sourceBox.height * scale,
     };
+
+    const auto surfaceUVTL = surface_uv_top_left(mainSurface);
+    const auto surfaceUVBR = surface_uv_bottom_right(mainSurface);
+    const auto mainQuad = clipTextureQuad(centeredBox, bounds, surfaceUVTL.x, surfaceUVTL.y, surfaceUVBR.x, surfaceUVBR.y);
+    if (!mainQuad)
+        return false;
 
     // Save every mutable render-state field we touch so overview drawing leaves
     // the surrounding render pass exactly as it found it.
     const auto renderStateGuard = ctx.saveDrawState();
 
-    // Use explicit viewport UVs when the surface has a source crop; otherwise
-    // leave custom UV disabled so Hyprland samples the full texture.
-    const auto surfaceUVTL = surface_uv_top_left(mainSurface);
-    const auto surfaceUVBR = surface_uv_bottom_right(mainSurface);
-    ctx.m_data.primarySurfaceUVTopLeft = surfaceUVTL;
-    ctx.m_data.primarySurfaceUVBottomRight = surfaceUVBR;
+    const Vector2D mainFinalUVTL{mainQuad->uvTopLeftX, mainQuad->uvTopLeftY};
+    const Vector2D mainFinalUVBR{mainQuad->uvBottomRightX, mainQuad->uvBottomRightY};
+    ctx.m_data.primarySurfaceUVTopLeft = mainFinalUVTL;
+    ctx.m_data.primarySurfaceUVBottomRight = mainFinalUVBR;
     ctx.m_data.currentWindow = nullptr;
 
     PreviewShape shape;
-    if (roundOverride) {
-        shape.round = std::clamp(*roundOverride, 0, std::max(0, iround(std::min(centeredTarget.width, centeredTarget.height) * 0.5)));
-        shape.roundingPower = 2.0F;
+    if (shapeOverride) {
+        shape.round = std::clamp(shapeOverride->round, 0, std::max(0, iround(std::min(mainQuad->box.w, mainQuad->box.h) * 0.5)));
+        shape.roundingPower = shapeOverride->roundingPower;
     } else {
         SceneTarget targetStub;
         targetStub.window = window;
-        shape = preview_shape_for_window(targetStub, {centeredTarget.x, centeredTarget.y, centeredTarget.width, centeredTarget.height});
+        const PixelSpace px(monitor->m_scale);
+        const Box logicalCentered{
+            centeredBox.x / px.scale,
+            centeredBox.y / px.scale,
+            centeredBox.w / px.scale,
+            centeredBox.h / px.scale,
+        };
+        shape = preview_shape_for_window(targetStub, logicalCentered, px);
     }
 
     CHyprOpenGLImpl::STextureRenderData data;
     data.a = alpha;
     data.round = shape.round;
     data.roundingPower = shape.roundingPower;
-    data.allowCustomUV = surfaceUVTL.x >= 0.0 && surfaceUVBR.x >= 0.0;
+    data.allowCustomUV = mainQuad->useCustomUV;
+    data.primarySurfaceUVTopLeft = mainFinalUVTL;
+    data.primarySurfaceUVBottomRight = mainFinalUVBR;
     data.blockBlurOptimization = true;
-    g_pHyprOpenGL->renderTexture(ctx, texture, centeredTarget, data);
+    g_pHyprOpenGL->renderTexture(ctx, texture, to_cbox(mainQuad->box), data);
 
     rootResource->breadthfirst(
         [&](SP<CWLSurfaceResource> surface, const Vector2D& offset, void*) {
@@ -283,35 +382,39 @@ bool draw_live_window_surface_tree(Render::CRenderContext& ctx, PHLWINDOW window
             if (!subsurfaceTexture || surface->m_current.size.x <= 1.0 || surface->m_current.size.y <= 1.0)
                 return;
 
-            const auto drawBox = CBox{
-                centeredTarget.x + offset.x * scale,
-                centeredTarget.y + offset.y * scale,
+            const Box drawBox{
+                centeredBox.x + offset.x * scale,
+                centeredBox.y + offset.y * scale,
                 std::max(1.0, surface->m_current.size.x * scale),
                 std::max(1.0, surface->m_current.size.y * scale),
             };
-            const auto clippedDrawBox = intersectBox({drawBox.x, drawBox.y, drawBox.width, drawBox.height}, bounds);
-            if (!clippedDrawBox)
-                return;
-
             const auto subUVTL = surface_uv_top_left(surface);
             const auto subUVBR = surface_uv_bottom_right(surface);
-            ctx.m_data.primarySurfaceUVTopLeft = subUVTL;
-            ctx.m_data.primarySurfaceUVBottomRight = subUVBR;
+            const auto subQuad = clipTextureQuad(drawBox, bounds, subUVTL.x, subUVTL.y, subUVBR.x, subUVBR.y);
+            if (!subQuad)
+                return;
+
+            const Vector2D finalSubUVTL{subQuad->uvTopLeftX, subQuad->uvTopLeftY};
+            const Vector2D finalSubUVBR{subQuad->uvBottomRightX, subQuad->uvBottomRightY};
+            ctx.m_data.primarySurfaceUVTopLeft = finalSubUVTL;
+            ctx.m_data.primarySurfaceUVBottomRight = finalSubUVBR;
             ctx.m_data.currentWindow = nullptr;
 
             CHyprOpenGLImpl::STextureRenderData subsurfaceData;
             subsurfaceData.a = alpha;
-            subsurfaceData.allowCustomUV = subUVTL.x >= 0.0 && subUVBR.x >= 0.0;
+            subsurfaceData.allowCustomUV = subQuad->useCustomUV;
+            subsurfaceData.primarySurfaceUVTopLeft = finalSubUVTL;
+            subsurfaceData.primarySurfaceUVBottomRight = finalSubUVBR;
             subsurfaceData.blockBlurOptimization = true;
-            g_pHyprOpenGL->renderTexture(ctx, subsurfaceTexture, to_cbox(*clippedDrawBox), subsurfaceData);
+            g_pHyprOpenGL->renderTexture(ctx, subsurfaceTexture, to_cbox(subQuad->box), subsurfaceData);
         },
         nullptr);
 
     return true;
 }
 
-bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& target, const Box& box, const Box& bounds) {
-    return draw_live_window_surface_tree(ctx, target.window, box, bounds, 1.0F, true);
+bool draw_window_surface_tree(Render::CRenderContext& ctx, const SceneTarget& target, const Box& boxPx, const Box& boundsPx, const PreviewShape& shapePx) {
+    return draw_live_window_surface_tree(ctx, target.window, boxPx, boundsPx, 1.0F, true, shapePx);
 }
 
 Box title_backdrop_box(const Box& previewBox) {
@@ -333,310 +436,248 @@ Box title_text_box(const Box& titleBackdrop) {
     };
 }
 
-void draw_window_preview(Render::CRenderContext& ctx, RenderState& state, const SceneTarget& target, const Box& drawBox, const Box& bounds, double overlayAlpha) {
+void draw_window_preview(Render::CRenderContext& ctx, RenderState& state, const SceneTarget& target, const Box& drawBox, const Box& bounds, double overlayAlpha, const PixelSpace& px) {
+    if (!g_pHyprOpenGL)
+        return;
+
     // The preview draw order is:
     // 1. shadow
     // 2. live surface, then matte fallback
     // 3. outline
     // 4. title backdrop + text
     const auto previewBox = insetBox(drawBox, Style::kPreviewInset, Style::kPreviewInset);
-    const auto previewShape = preview_shape_for_window(target, previewBox);
+    const auto previewBoxPx = px.box(previewBox);
+    const auto drawBoxPx = px.box(drawBox);
+    const auto boundsPx = px.box(bounds);
+    const auto previewShape = preview_shape_for_window(target, previewBox, px);
     // Selection is outlined once around the whole stack, not around each card.
     const auto border = Style::previewBorder(false, static_cast<float>(0.92 * overlayAlpha));
     const auto shadowAlpha = target.selected ? 0.22F : 0.14F;
-    if (const auto shadowBox = intersectBox(previewBox, bounds); shadowBox && shadowBox->w > 4.0 && shadowBox->h > 4.0) {
-        const Config::CGradientValueData shadowGradient(Style::previewShadow(shadowAlpha * overlayAlpha));
+    if (const auto shadowBox = intersectBox(previewBoxPx, boundsPx); shadowBox && shadowBox->w > 4.0 && shadowBox->h > 4.0) {
+        const Config::CGradientValueData shadowGradient(Style::previewShadow(shadowAlpha * static_cast<float>(overlayAlpha)));
         const auto presentation = target.window ? target.window->presentation().renderPresentation() : Render::SWindowRenderPresentation{};
-        g_pHyprOpenGL->renderRoundedShadow(ctx, to_cbox(*shadowBox), previewShape.round, previewShape.roundingPower, 18,
+        g_pHyprOpenGL->renderRoundedShadow(ctx, to_cbox(*shadowBox), previewShape.round, previewShape.roundingPower, px.positiveLength(18.0),
                                            shadowGradient, 1.0F, presentation);
     }
 
-    if (!draw_window_surface_tree(ctx, target, previewBox, bounds)) {
-        draw_rect(ctx, previewBox,
-                  bounds,
+    if (!draw_window_surface_tree(ctx, target, previewBoxPx, boundsPx, previewShape)) {
+        draw_rect(ctx, previewBoxPx,
+                  boundsPx,
                   Style::previewFallbackFill(target.selected, static_cast<float>((target.selected ? 0.82 : 0.74) * overlayAlpha)),
                   previewShape.round,
                   previewShape.roundingPower);
     }
 
-    draw_outline_panel(ctx, drawBox, bounds, border, previewShape.round + 2, previewShape.roundingPower);
+    draw_outline_panel(ctx, drawBoxPx, boundsPx, border, previewShape.round + px.length(2.0), previewShape.roundingPower,
+                       px.borderWidth(Style::kOutlineBorderWidth));
 
     const auto titleBackdrop = title_backdrop_box(previewBox);
-    if (titleBackdrop.w > 8.0 && titleBackdrop.h > 8.0)
-        draw_rect(ctx, titleBackdrop,
-                  bounds,
+    if (titleBackdrop.w > 8.0 && titleBackdrop.h > 8.0) {
+        draw_rect(ctx, px.box(titleBackdrop),
+                  boundsPx,
                   Style::titleBackdrop(static_cast<float>(0.72 * overlayAlpha)),
-                  Style::kTitleBackdropRound);
+                  px.length(Style::kTitleBackdropRound));
+    }
     // Rasterize title text against the steady-state card width so opening and
     // preview transitions scale one cached texture instead of creating a new
     // texture on every animated frame.
     const auto steadyTextBox = title_text_box(title_backdrop_box(insetBox(target.box, Style::kPreviewInset, Style::kPreviewInset)));
-    const auto steadyClipped = intersectBox(steadyTextBox, bounds);
-    const int stableTextMaxWidth = steadyClipped && steadyClipped->w > 4.0
-        ? std::max(1, iround(steadyClipped->w))
+    const auto steadyClippedPx = intersectBox(px.box(steadyTextBox), boundsPx);
+    const int stableTextMaxWidth = steadyClippedPx && steadyClippedPx->w > 4.0
+        ? std::max(1, iround(steadyClippedPx->w))
         : 0;
     draw_text(ctx, state,
               target.label,
-              title_text_box(titleBackdrop),
-              bounds,
+              px.box(title_text_box(titleBackdrop)),
+              boundsPx,
               Style::titleText(static_cast<float>(overlayAlpha)),
-              15,
+              px.fontPt(15),
               500,
               stableTextMaxWidth);
 }
 
-} // namespace
+void draw_empty_target_card(Render::CRenderContext& ctx, RenderState& state, const SceneTarget& target, const Box& drawBox, const Box& bounds, double overlayAlpha, const PixelSpace& px) {
+    if (!g_pHyprOpenGL)
+        return;
 
-void snapshotBackdropLayers(const Model& model, RenderState& state) {
-    // The backdrop is captured separately from window targets so overview can
-    // recreate "wallpaper beneath previews" without mutating the normal window
-    // render order.
-    state.clearBackdropSnapshots();
+    const auto cardBox = insetBox(drawBox, Style::kPreviewInset, Style::kPreviewInset);
+    const auto cardBoxPx = px.box(cardBox);
+    const auto boundsPx = px.box(bounds);
+    const int roundPx = px.length(Style::kEmptyTargetRound);
 
-    for (const auto& region : model.monitors()) {
-        auto monitor = region.monitor;
-        if (!monitor)
-            continue;
+    const float fillAlpha = static_cast<float>((target.selected ? 0.44 : 0.30) * overlayAlpha);
+    draw_rect(ctx, cardBoxPx, boundsPx, Style::previewFallbackFill(target.selected, fillAlpha), roundPx);
 
-        const auto snapshotLayerList = [&](const auto& layerList) {
-            for (const auto& layerRef : layerList) {
-                auto layer = layerRef.lock();
-                if (!layer || !layer->mapped())
-                    continue;
+    const float borderAlpha = static_cast<float>((target.selected ? 0.90 : 0.72) * overlayAlpha);
+    draw_outline_panel(ctx, px.box(drawBox), boundsPx,
+                       Style::previewBorder(target.selected, borderAlpha),
+                       roundPx + px.length(2.0),
+                       2.0F,
+                       px.borderWidth(Style::kOutlineBorderWidth));
 
-                auto snapshot = g_pHyprRenderer->makeSnapshotFB(layer);
-                if (!snapshot || !snapshot->isAllocated() || !snapshot->getTexture())
-                    continue;
-
-                state.appendBackdropSnapshot(monitor->m_id, std::move(snapshot));
-            }
+    if (!target.label.empty() && cardBox.w > 48.0 && cardBox.h > 28.0) {
+        const double labelW = std::min(cardBox.w - 32.0, std::max(120.0, cardBox.w * 0.60));
+        const double labelH = std::clamp(cardBox.h * 0.10, 20.0, 32.0);
+        const Box labelBox{
+            cardBox.x + (cardBox.w - labelW) * 0.5,
+            cardBox.y + (cardBox.h - labelH) * 0.5,
+            labelW,
+            labelH,
         };
-
-        snapshotLayerList(monitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND]);
-        snapshotLayerList(monitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM]);
+        const Box backdropBox{
+            labelBox.x - 10.0,
+            labelBox.y - 4.0,
+            labelBox.w + 20.0,
+            labelBox.h + 8.0,
+        };
+        draw_rect(ctx, px.box(backdropBox), boundsPx,
+                  Style::titleBackdrop(static_cast<float>(0.68 * overlayAlpha)),
+                  px.length(Style::kTitleBackdropRound));
+        draw_text(ctx, state, target.label, px.box(labelBox), boundsPx,
+                  Style::titleText(static_cast<float>(0.90 * overlayAlpha)),
+                  px.fontPt(16), 500);
     }
 }
 
-void enqueueMonitorBackdrop(Render::CRenderContext& ctx, PHLMONITOR monitor, const RenderState& state) {
-    if (!monitor)
+struct MinimapDrawStyle {
+    bool  desktopCenter = false;
+    float alpha = 1.0F;
+    int   panelRound = 12;
+    int   cardRound = 7;
+};
+
+void draw_scaled_rect(Render::CRenderContext& ctx, const PixelSpace& px, const Box& b, const Box& clip, const CHyprColor& color, int round) {
+    draw_rect(ctx, px.box(b), px.box(clip), color, px.length(round));
+}
+
+void draw_scaled_text(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px, const std::string& label, const Box& b, const Box& clip, const CHyprColor& color, int pt, int weight = 400) {
+    draw_text(ctx, state, label, px.box(b), px.box(clip), color, px.fontPt(pt), weight);
+}
+
+void draw_scaled_outline(Render::CRenderContext& ctx, const PixelSpace& px, const Box& b, const Box& clip, const CHyprColor& color, int round, double borderWidth = 2.0) {
+    draw_outline_panel(ctx, px.box(b), px.box(clip), color, px.length(round), 2.0F, px.borderWidth(borderWidth));
+}
+
+void draw_minimap_panel_chrome(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px, const Box& bounds, const MinimapDrawStyle& style) {
+    const Config::CGradientValueData shadowGradient(Style::previewShadow((style.desktopCenter ? 0.42F : 0.30F) * style.alpha));
+    g_pHyprOpenGL->renderRoundedShadow(ctx, to_cbox(px.box(bounds)), px.length(style.panelRound), 2.0F,
+                                       px.positiveLength(style.desktopCenter ? 24.0 : 16.0),
+                                       shadowGradient, 1.0F, Render::SWindowRenderPresentation{});
+
+    draw_scaled_rect(ctx, px, bounds, bounds, Style::titleBackdrop((style.desktopCenter ? 0.94F : 0.92F) * style.alpha), style.panelRound);
+    draw_scaled_outline(ctx, px, bounds, bounds, Style::previewBorder(false, 0.72F * style.alpha), style.panelRound, 1.25);
+
+    const std::string header = style.desktopCenter ? "KARTA WORKSPACES" : "KARTA MAP";
+    draw_scaled_text(ctx, state, px, header,
+                     {bounds.x + (style.desktopCenter ? 18.0 : 12.0), bounds.y + (style.desktopCenter ? 10.0 : 7.0),
+                      bounds.w - (style.desktopCenter ? 36.0 : 24.0), style.desktopCenter ? 18.0 : 15.0},
+                     bounds, Style::titleText(style.alpha), style.desktopCenter ? 14 : 12, 600);
+}
+
+void draw_minimap_cell_thumbnails(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px,
+                                  const Minimap::RenderCell& renderCell, const Box& bounds, const MinimapDrawStyle& style) {
+    const auto& preview = renderCell.cell.previewBox;
+    if (preview.w <= 6.0 || preview.h <= 6.0)
         return;
 
-    // Queue every backdrop operation in render-pass order. Drawing a live layer
-    // texture here would happen before the queued clear executes and the clear
-    // would erase it when the pass is rendered.
-    g_pHyprRenderer->addPassElement(ctx, makeUnique<CClearPassElement>(CClearPassElement::SClearData{
-        Style::matteBackground(),
-    }));
+    auto wellColor = Style::matteBackground();
+    wellColor.a = 0.62F * style.alpha;
+    draw_scaled_rect(ctx, px, preview, bounds, wellColor, std::max(2, style.cardRound - 3));
 
-    const auto* snapshots = state.backdropSnapshotsForMonitor(monitor->m_id);
-    if (!snapshots)
-        return;
+    const auto previewPixels = px.box(preview);
+    const PreviewShape thumbShape{
+        .round = std::max(2, px.length(style.desktopCenter ? 4.0 : 2.5)),
+        .roundingPower = 2.0F,
+    };
+    for (const auto& thumb : renderCell.windows) {
+        const auto thumbPixels = px.box(thumb.box);
+        if (!draw_live_window_surface_tree(ctx, thumb.window, thumbPixels, previewPixels, style.alpha, false, thumbShape)) {
+            draw_scaled_rect(ctx, px, thumb.box, preview, Style::previewFallbackFill(true, 0.82F * style.alpha), style.desktopCenter ? 4 : 2);
+        }
+        draw_scaled_outline(ctx, px, thumb.box, preview, Style::previewBorder(false, 0.55F * style.alpha), style.desktopCenter ? 4 : 2, 1.0);
+    }
 
-    const CRegion damage{0, 0, monitor->m_transformedSize.x, monitor->m_transformedSize.y};
-    for (const auto& snapshot : *snapshots) {
-        if (!snapshot || !snapshot->isAllocated())
-            continue;
-
-        const auto texture = snapshot->getTexture();
-        if (!texture)
-            continue;
-
-        CTexPassElement::SRenderData data;
-        data.tex = texture;
-        data.box = CBox{0, 0, monitor->m_transformedSize.x, monitor->m_transformedSize.y};
-        data.damage = damage;
-        data.a = 1.0F;
-        data.blockBlurOptimization = true;
-        g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
+    if (renderCell.windows.empty() && style.desktopCenter && preview.w > 48.0 && preview.h > 22.0) {
+        draw_scaled_text(ctx, state, px, "Empty",
+                         {preview.x + (preview.w - 48.0) * 0.5, preview.y + (preview.h - 16.0) * 0.5, 48.0, 16.0},
+                         preview, Style::titleText(0.45F * style.alpha), 12, 400);
     }
 }
 
-void drawSceneMonitor(Render::CRenderContext& ctx, const SceneMonitor& scene, steady_tp now, RenderState& state) {
-    const auto progress = state.overlayProgress(scene.monitorId, now, true);
-    if (progress <= 0.0)
-        return;
+void draw_minimap_cell_labels(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px,
+                              const Minimap::Cell& cell, const Box& bounds, const MinimapDrawStyle& style) {
+    const auto& b = cell.box;
+    const auto& preview = cell.previewBox;
+    const std::string badge = std::to_string(cell.number) + (cell.karta.synthetic || cell.karta.temporary ? "*" : "");
+    if (style.desktopCenter) {
+        const double stripTop = preview.y + preview.h + 3.0;
+        const double stripH = std::max(12.0, b.y + b.h - stripTop - 3.0);
+        const double pillW = std::min(b.w - 10.0, std::max(20.0, static_cast<double>(utf8_codepoint_count(badge)) * 9.0 + 10.0));
+        const Box pill{b.x + 5.0, stripTop, pillW, stripH};
+        draw_scaled_rect(ctx, px, pill, b,
+                         cell.current || cell.selected ? Style::previewFallbackFill(true, 0.96F * style.alpha) : Style::titleBackdrop(0.86F * style.alpha),
+                         4);
+        draw_scaled_text(ctx, state, px, badge,
+                         {pill.x + 4.0, pill.y + 1.0, std::max(8.0, pill.w - 8.0), std::max(8.0, pill.h - 2.0)},
+                         b, Style::titleText(style.alpha), 12, 600);
 
-    std::optional<Box> selectionBox;
-
-    // Draw window targets, then one monitor-local selection outline on top.
-    for (const auto& workspace : scene.workspaces) {
-        for (const auto& target : workspace.targets) {
-            if (target.type != TargetType::Window)
-                continue;
-            const auto previewBox = state.animatedPreviewBox(target.kartaId, scene.monitorId, target.window, target.box);
-            const auto drawBox = scaled_target_box(previewBox, progress);
-            draw_window_preview(ctx, state, target, drawBox, scene.box, progress);
-            if (target.selected)
-                selectionBox = selectionBox ? unionBox(*selectionBox, previewBox) : previewBox;
+        const std::string caption = !cell.karta.summary.empty()
+            ? cell.karta.summary
+            : (cell.karta.windowCount == 0 ? "Empty" : std::to_string(cell.karta.windowCount) + "w");
+        const double captionX = pill.x + pill.w + 6.0;
+        const double captionW = b.x + b.w - 6.0 - captionX;
+        if (captionW > 18.0) {
+            draw_scaled_text(ctx, state, px, caption, {captionX, stripTop + 1.0, captionW, std::max(10.0, stripH - 2.0)},
+                             b, Style::titleText(0.92F * style.alpha), 12, 500);
         }
+    } else {
+        const std::string compactLabel = !cell.karta.summary.empty() && b.w >= 72.0
+            ? badge + " " + cell.karta.summary
+            : badge;
+        const double pillW = std::min(b.w - 10.0, std::max(20.0, static_cast<double>(utf8_codepoint_count(compactLabel)) * 6.8 + 10.0));
+        const double pillH = std::min(b.h - 6.0, 17.0);
+        const Box pill{b.x + 4.0, b.y + 4.0, pillW, pillH};
+        draw_scaled_rect(ctx, px, pill, b, Style::titleBackdrop(0.84F * style.alpha), 4);
+        draw_scaled_text(ctx, state, px, compactLabel,
+                         {pill.x + 4.0, pill.y + 1.0, std::max(8.0, pill.w - 8.0), std::max(8.0, pill.h - 2.0)},
+                         b, Style::titleText(style.alpha), 11, 600);
     }
 
-    if (!selectionBox && scene.selectionBox)
-        selectionBox = *scene.selectionBox;
-
-    if (selectionBox) {
-        const auto animatedSelectionBox = scaled_target_box(
-            state.animatedSelectionBox(*selectionBox, scene.monitorId, now), progress);
-        draw_outline_panel(ctx, centerScaleBox(animatedSelectionBox, Style::kSelectionOutlineScale),
-                           scene.box,
-                           Style::selectionOutline(static_cast<float>(0.96 * progress)),
-                           18,
-                           2.0F);
+    if (cell.current) {
+        const double dot = style.desktopCenter ? 6.0 : 4.0;
+        draw_scaled_rect(ctx, px, {b.x + b.w - dot - 5.0, b.y + 5.0, dot, dot}, bounds, Style::titleText(style.alpha), iround(dot * 0.5));
     }
 }
 
-// Both the centered desktop HUD and compact overview map share this thumbnail
-// card renderer. Hit-testing consumes the unmodified logical boxes from `map`.
-void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderMap, double alpha, double scale, RenderState& state) {
-    const auto& map = renderMap.map;
-    if (renderMap.cells.empty() || alpha <= 0)
+void draw_minimap_cell(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px,
+                       const Minimap::RenderCell& renderCell, const Box& bounds, const MinimapDrawStyle& style) {
+    const auto& cell = renderCell.cell;
+    const auto& b = cell.box;
+    const bool ephemeral = cell.create || cell.karta.synthetic || cell.karta.temporary;
+
+    if (ephemeral) {
+        // Translucent fill + muted outline cleanly distinguishes temporary,
+        // synthetic, and creation destinations in two draw calls (no per-dash loop).
+        draw_scaled_rect(ctx, px, b, bounds, Style::previewFallbackFill(false, 0.34F * style.alpha), style.cardRound);
+        draw_scaled_outline(ctx, px, b, bounds, Style::previewBorder(false, 0.65F * style.alpha), style.cardRound, 1.25);
+    } else {
+        draw_scaled_rect(ctx, px, b, bounds, Style::previewFallbackFill(cell.current, 0.90F * style.alpha), style.cardRound);
+        draw_scaled_outline(ctx, px, b, bounds, Style::previewBorder(cell.current, 0.80F * style.alpha), style.cardRound, 1.0);
+    }
+
+    if (cell.create) {
+        const double plusSize = std::clamp(std::min(b.w, b.h) * 0.42, 12.0, style.desktopCenter ? 26.0 : 18.0);
+        draw_scaled_text(ctx, state, px, "+",
+                         {b.x + (b.w - plusSize) * 0.5, b.y + (b.h - plusSize) * 0.5, plusSize, plusSize},
+                         bounds, Style::titleText(0.90F * style.alpha), style.desktopCenter ? 20 : 14, 600);
         return;
-
-    const bool desktopCenter = map.mode == Minimap::MapMode::DesktopCenter;
-    // OpenGL consumes monitor pixel coordinates, while map geometry and input
-    // use logical workarea coordinates. Scale exactly once, at this boundary.
-    const auto pixels = [scale](const Box& b) { return Box{b.x * scale, b.y * scale, b.w * scale, b.h * scale}; };
-    const auto rect = [&](Render::CRenderContext& context, const Box& b, const Box& clip, const CHyprColor& color, int round) {
-        draw_rect(context, pixels(b), pixels(clip), color, iround(round * scale));
-    };
-    const auto text = [&](Render::CRenderContext& context, RenderState& cache, const std::string& label, const Box& b,
-                          const Box& clip, const CHyprColor& color, int pt, int weight = 400) {
-        draw_text(context, cache, label, pixels(b), pixels(clip), color, iround(pt * scale), weight);
-    };
-    const auto outline = [&](Render::CRenderContext& context, const Box& b, const Box& clip, const CHyprColor& color, int round, double borderWidth = 2.0) {
-        draw_outline_panel(context, pixels(b), pixels(clip), color, iround(round * scale), 2.0F, borderWidth * scale);
-    };
-
-    const auto& bounds = map.panel;
-    const float a = static_cast<float>(alpha);
-    const int panelRound = desktopCenter ? 16 : 12;
-    const int cardRound = desktopCenter ? 10 : 7;
-
-    {
-        const Config::CGradientValueData shadowGradient(Style::previewShadow((desktopCenter ? 0.42F : 0.30F) * a));
-        g_pHyprOpenGL->renderRoundedShadow(ctx, to_cbox(pixels(bounds)), iround(panelRound * scale), 2.0F,
-                                           std::max(1, iround((desktopCenter ? 24 : 16) * scale)),
-                                           shadowGradient, 1.0F, Render::SWindowRenderPresentation{});
     }
 
-    rect(ctx, bounds, bounds, Style::titleBackdrop((desktopCenter ? 0.94F : 0.92F) * a), panelRound);
-    outline(ctx, bounds, bounds, Style::previewBorder(false, 0.72F * a), panelRound, 1.25);
+    draw_minimap_cell_thumbnails(ctx, state, px, renderCell, bounds, style);
+    draw_minimap_cell_labels(ctx, state, px, cell, bounds, style);
+}
 
-    const std::string header = desktopCenter ? "KARTA WORKSPACES" : "KARTA MAP";
-    text(ctx, state, header,
-         {bounds.x + (desktopCenter ? 18.0 : 12.0), bounds.y + (desktopCenter ? 10.0 : 7.0),
-          bounds.w - (desktopCenter ? 36.0 : 24.0), desktopCenter ? 18.0 : 15.0},
-         bounds, Style::titleText(a), desktopCenter ? 14 : 12, 600);
-
-    for (const auto& renderCell : renderMap.cells) {
-        const auto& cell = renderCell.cell;
-        const auto& b = cell.box;
-        const bool dashed = cell.create || cell.karta.synthetic || cell.karta.temporary;
-
-        if (dashed) {
-            rect(ctx, b, bounds, Style::previewFallbackFill(false, 0.34F * a), cardRound);
-            // Dashed edges distinguish temporary/possible destinations from
-            // retained kartas even without color perception.
-            for (double x = b.x + 2.0; x < b.x + b.w - 2.0; x += 8.0) {
-                const double w = std::min(4.0, b.x + b.w - 2.0 - x);
-                rect(ctx, {x, b.y, w, 1.0}, bounds, Style::previewBorder(false, 0.90F * a), 0);
-                rect(ctx, {x, b.y + b.h - 1.0, w, 1.0}, bounds, Style::previewBorder(false, 0.90F * a), 0);
-            }
-            for (double y = b.y + 2.0; y < b.y + b.h - 2.0; y += 8.0) {
-                const double h = std::min(4.0, b.y + b.h - 2.0 - y);
-                rect(ctx, {b.x, y, 1.0, h}, bounds, Style::previewBorder(false, 0.90F * a), 0);
-                rect(ctx, {b.x + b.w - 1.0, y, 1.0, h}, bounds, Style::previewBorder(false, 0.90F * a), 0);
-            }
-        } else {
-            rect(ctx, b, bounds, Style::previewFallbackFill(cell.current, 0.90F * a), cardRound);
-            outline(ctx, b, bounds, Style::previewBorder(cell.current, 0.80F * a), cardRound, 1.0);
-        }
-
-        if (cell.create) {
-            const double plusSize = std::clamp(std::min(b.w, b.h) * 0.42, 12.0, desktopCenter ? 26.0 : 18.0);
-            text(ctx, state, "+",
-                 {b.x + (b.w - plusSize) * 0.5, b.y + (b.h - plusSize) * 0.5, plusSize, plusSize},
-                 bounds, Style::titleText(0.90F * a), desktopCenter ? 20 : 14, 600);
-            continue;
-        }
-
-        const auto& preview = cell.previewBox;
-        if (preview.w > 6.0 && preview.h > 6.0) {
-            auto wellColor = Style::matteBackground();
-            wellColor.a = 0.62F * a;
-            rect(ctx, preview, bounds, wellColor, std::max(2, cardRound - 3));
-
-            const auto previewPixels = pixels(preview);
-            const int thumbRound = std::max(2, iround((desktopCenter ? 4.0 : 2.5) * scale));
-            for (const auto& thumb : renderCell.windows) {
-                const auto thumbPixels = pixels(thumb.box);
-                if (!draw_live_window_surface_tree(ctx, thumb.window, thumbPixels, previewPixels, a, false, thumbRound)) {
-                    rect(ctx, thumb.box, preview, Style::previewFallbackFill(true, 0.82F * a), desktopCenter ? 4 : 2);
-                }
-                outline(ctx, thumb.box, preview, Style::previewBorder(false, 0.55F * a), desktopCenter ? 4 : 2, 1.0);
-            }
-
-            if (renderCell.windows.empty() && desktopCenter && preview.w > 48.0 && preview.h > 22.0) {
-                text(ctx, state, "Empty",
-                     {preview.x + (preview.w - 48.0) * 0.5, preview.y + (preview.h - 16.0) * 0.5, 48.0, 16.0},
-                     preview, Style::titleText(0.45F * a), 12, 400);
-            }
-        }
-
-        const std::string badge = std::to_string(cell.number) + (cell.karta.synthetic || cell.karta.temporary ? "*" : "");
-        if (desktopCenter) {
-            const double stripTop = preview.y + preview.h + 3.0;
-            const double stripH = std::max(12.0, b.y + b.h - stripTop - 3.0);
-            const double pillW = std::min(b.w - 10.0, std::max(20.0, badge.size() * 9.0 + 10.0));
-            const Box pill{b.x + 5.0, stripTop, pillW, stripH};
-            rect(ctx, pill, b,
-                 cell.current || cell.selected ? Style::previewFallbackFill(true, 0.96F * a) : Style::titleBackdrop(0.86F * a),
-                 4);
-            text(ctx, state, badge,
-                 {pill.x + 4.0, pill.y + 1.0, std::max(8.0, pill.w - 8.0), std::max(8.0, pill.h - 2.0)},
-                 b, Style::titleText(a), 12, 600);
-
-            const std::string caption = !cell.karta.summary.empty()
-                ? cell.karta.summary
-                : (cell.karta.windowCount == 0 ? "Empty" : std::to_string(cell.karta.windowCount) + "w");
-            const double captionX = pill.x + pill.w + 6.0;
-            const double captionW = b.x + b.w - 6.0 - captionX;
-            if (captionW > 18.0) {
-                text(ctx, state, caption, {captionX, stripTop + 1.0, captionW, std::max(10.0, stripH - 2.0)},
-                     b, Style::titleText(0.92F * a), 12, 500);
-            }
-        } else {
-            const std::string compactLabel = !cell.karta.summary.empty() && b.w >= 72.0
-                ? badge + " " + cell.karta.summary
-                : badge;
-            const double pillW = std::min(b.w - 10.0, std::max(20.0, compactLabel.size() * 6.8 + 10.0));
-            const double pillH = std::min(b.h - 6.0, 17.0);
-            const Box pill{b.x + 4.0, b.y + 4.0, pillW, pillH};
-            rect(ctx, pill, b, Style::titleBackdrop(0.84F * a), 4);
-            text(ctx, state, compactLabel,
-                 {pill.x + 4.0, pill.y + 1.0, std::max(8.0, pill.w - 8.0), std::max(8.0, pill.h - 2.0)},
-                 b, Style::titleText(a), 11, 600);
-        }
-
-        if (cell.current) {
-            const double dot = desktopCenter ? 6.0 : 4.0;
-            rect(ctx, {b.x + b.w - dot - 5.0, b.y + 5.0, dot, dot}, bounds, Style::titleText(a), iround(dot * 0.5));
-        }
-    }
-
-    std::optional<Box> selectionOutline = renderMap.selectionOutlineBox;
-    if (!selectionOutline) {
-        for (const auto& rc : renderMap.cells) {
-            if (rc.cell.selected) {
-                selectionOutline = rc.cell.box;
-                break;
-            }
-        }
-    }
-    if (selectionOutline) {
-        outline(ctx, *selectionOutline, bounds, Style::selectionOutline(a), cardRound, desktopCenter ? 2.5 : 2.0);
-    }
-
+std::string build_minimap_footer_text(const Minimap::RenderMap& renderMap) {
     std::string footer;
     for (const auto& rc : renderMap.cells) {
         if (rc.cell.current) {
@@ -654,14 +695,179 @@ void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderM
     }
     if (footer.empty())
         footer = "Karta map";
+    const auto& map = renderMap.map;
     if (map.left) footer += " <";
     if (map.up) footer += " ^";
     if (map.down) footer += " v";
     if (map.right) footer += " >";
-    text(ctx, state, footer,
-         {bounds.x + (desktopCenter ? 18.0 : 12.0), bounds.y + bounds.h - (desktopCenter ? 26.0 : 20.0),
-          bounds.w - (desktopCenter ? 36.0 : 24.0), desktopCenter ? 18.0 : 15.0},
-         bounds, Style::titleText(0.92F * a), desktopCenter ? 13 : 11, 500);
+    return footer;
+}
+
+} // namespace
+
+void snapshotBackdropLayersForMonitor(PHLMONITOR monitor, RenderState& state) {
+    if (!monitor || !g_pHyprRenderer || g_pHyprRenderer->context().m_renderingSnapshot)
+        return;
+
+    state.clearBackdropSnapshotsForMonitor(static_cast<int>(monitor->m_id));
+
+    const auto snapshotLayerList = [&](const auto& layerList) {
+        for (const auto& layerRef : layerList) {
+            auto layer = layerRef.lock();
+            if (!layer || !layer->mapped())
+                continue;
+
+            auto snapshot = g_pHyprRenderer->makeSnapshotFB(layer);
+            if (!snapshot || !snapshot->isAllocated() || !snapshot->getTexture())
+                continue;
+
+            state.appendBackdropSnapshot(static_cast<int>(monitor->m_id), std::move(snapshot));
+        }
+    };
+
+    snapshotLayerList(monitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND]);
+    snapshotLayerList(monitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM]);
+}
+
+void snapshotBackdropLayers(const Model& model, RenderState& state) {
+    // The backdrop is captured separately from window targets so overview can
+    // recreate "wallpaper beneath previews" without mutating the normal window
+    // render order.
+    state.clearBackdropSnapshots();
+    if (!g_pHyprRenderer || g_pHyprRenderer->context().m_renderingSnapshot)
+        return;
+
+    for (const auto& region : model.monitors())
+        snapshotBackdropLayersForMonitor(region.monitor, state);
+}
+
+void enqueueMonitorBackdrop(Render::CRenderContext& ctx, PHLMONITOR monitor, const RenderState& state) {
+    if (!monitor || !g_pHyprRenderer)
+        return;
+
+    // Queue every backdrop operation in render-pass order. Drawing a live layer
+    // texture here would happen before the queued clear executes and the clear
+    // would erase it when the pass is rendered.
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CClearPassElement>(CClearPassElement::SClearData{
+        Style::matteBackground(),
+    }));
+
+    const auto* snapshots = state.backdropSnapshotsForMonitor(monitor->m_id);
+    if (!snapshots)
+        return;
+
+    const CRegion damage{0, 0, monitor->m_transformedSize.x, monitor->m_transformedSize.y};
+    for (const auto& snapshot : *snapshots) {
+        if (!snapshot || !snapshot->isAllocated() || snapshot->m_size != monitor->m_transformedSize)
+            continue;
+
+        const auto texture = snapshot->getTexture();
+        if (!texture)
+            continue;
+
+        CTexPassElement::SRenderData data;
+        data.tex = texture;
+        data.box = CBox{0, 0, monitor->m_transformedSize.x, monitor->m_transformedSize.y};
+        data.damage = damage;
+        data.a = 1.0F;
+        data.blockBlurOptimization = true;
+        g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
+    }
+}
+
+void drawSceneMonitor(Render::CRenderContext& ctx, const SceneMonitor& scene, double scale, steady_tp now, RenderState& state) {
+    if (!g_pHyprOpenGL)
+        return;
+
+    const auto progress = state.overlayProgress(scene.monitorId, now, true);
+    if (progress <= 0.0)
+        return;
+
+    const PixelSpace px(scale);
+    std::optional<Box> selectionBox;
+
+    // Draw window and empty-workspace targets, then one monitor-local selection outline on top.
+    for (const auto& workspace : scene.workspaces) {
+        for (const auto& target : workspace.targets) {
+            if (target.type == TargetType::Window) {
+                const auto previewBox = state.animatedPreviewBox(target.kartaId, scene.monitorId, target.window, target.box);
+                const auto drawBox = scaled_target_box(previewBox, progress);
+                draw_window_preview(ctx, state, target, drawBox, scene.box, progress, px);
+                if (target.selected)
+                    selectionBox = selectionBox ? unionBox(*selectionBox, previewBox) : previewBox;
+            } else if (target.type == TargetType::EmptyWorkspace) {
+                const auto drawBox = scaled_target_box(target.box, progress);
+                draw_empty_target_card(ctx, state, target, drawBox, scene.box, progress, px);
+                if (target.selected)
+                    selectionBox = selectionBox ? unionBox(*selectionBox, target.box) : target.box;
+            }
+        }
+    }
+
+    if (scene.syntheticTarget) {
+        const auto& target = *scene.syntheticTarget;
+        const auto drawBox = scaled_target_box(target.box, progress);
+        draw_empty_target_card(ctx, state, target, drawBox, scene.box, progress, px);
+        if (target.selected)
+            selectionBox = selectionBox ? unionBox(*selectionBox, target.box) : target.box;
+    }
+
+    if (!selectionBox && scene.selectionBox)
+        selectionBox = *scene.selectionBox;
+
+    if (selectionBox) {
+        const auto animatedSelectionBox = scaled_target_box(
+            state.animatedSelectionBox(*selectionBox, scene.monitorId, now), progress);
+        draw_outline_panel(ctx,
+                           px.box(centerScaleBox(animatedSelectionBox, Style::kSelectionOutlineScale)),
+                           px.box(scene.box),
+                           Style::selectionOutline(static_cast<float>(0.96 * progress)),
+                           px.length(18.0),
+                           2.0F,
+                           px.borderWidth(Style::kOutlineBorderWidth));
+    }
+}
+
+// Both the centered desktop HUD and compact overview map share this thumbnail
+// card renderer. Hit-testing consumes the unmodified logical boxes from `map`.
+void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderMap, double alpha, double scale, RenderState& state) {
+    if (!g_pHyprOpenGL || renderMap.cells.empty() || alpha <= 0.0)
+        return;
+
+    const auto& map = renderMap.map;
+    const PixelSpace px(scale);
+    const MinimapDrawStyle style{
+        .desktopCenter = map.mode == Minimap::MapMode::DesktopCenter,
+        .alpha = static_cast<float>(alpha),
+        .panelRound = map.mode == Minimap::MapMode::DesktopCenter ? 16 : 12,
+        .cardRound = map.mode == Minimap::MapMode::DesktopCenter ? 10 : 7,
+    };
+    const auto& bounds = map.panel;
+
+    draw_minimap_panel_chrome(ctx, state, px, bounds, style);
+
+    for (const auto& renderCell : renderMap.cells)
+        draw_minimap_cell(ctx, state, px, renderCell, bounds, style);
+
+    std::optional<Box> selectionOutline = renderMap.selectionOutlineBox;
+    if (!selectionOutline) {
+        for (const auto& rc : renderMap.cells) {
+            if (rc.cell.selected) {
+                selectionOutline = rc.cell.box;
+                break;
+            }
+        }
+    }
+    if (selectionOutline) {
+        draw_scaled_outline(ctx, px, *selectionOutline, bounds, Style::selectionOutline(style.alpha),
+                            style.cardRound, style.desktopCenter ? 2.5 : 2.0);
+    }
+
+    const auto footer = build_minimap_footer_text(renderMap);
+    draw_scaled_text(ctx, state, px, footer,
+                     {bounds.x + (style.desktopCenter ? 18.0 : 12.0), bounds.y + bounds.h - (style.desktopCenter ? 26.0 : 20.0),
+                      bounds.w - (style.desktopCenter ? 36.0 : 24.0), style.desktopCenter ? 18.0 : 15.0},
+                     bounds, Style::titleText(0.92F * style.alpha), style.desktopCenter ? 13 : 11, 500);
 }
 
 } // namespace Overview

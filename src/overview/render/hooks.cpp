@@ -13,17 +13,17 @@
 #include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#include <linux/input-event-codes.h>
 #include <spdlog/spdlog.h>
 
 #include "core/hyprland_runtime.h"
 #include "overview/minimap/runtime.h"
-#include <linux/input-event-codes.h>
-#include "overview/render/pass_element.h"
+#include "overview/navigation/selection.h"
 #include "overview/render/draw.h"
+#include "overview/render/pass_element.h"
 #include "overview/render/state.h"
 #include "overview/scene/scene.h"
 #include "overview/session/session.h"
-#include "overview/navigation/selection.h"
 
 namespace Overview {
 namespace {
@@ -32,18 +32,23 @@ CHyprSignalListener g_renderPreListener = nullptr;
 CHyprSignalListener g_renderStageListener = nullptr;
 CHyprSignalListener g_keyboardKeyListener = nullptr;
 CHyprSignalListener g_mapButtonListener = nullptr;
+CHyprSignalListener g_windowCloseListener = nullptr;
+CHyprSignalListener g_monitorRemovedListener = nullptr;
+CHyprSignalListener g_monitorDestroyListener = nullptr;
 bool g_mapPressed = false;
 
-bool no_overview_modifiers_remaining() {
-    constexpr Input::ModifierMask kTransientModifierMask =
-        Input::HL_MODIFIER_SHIFT |
-        Input::HL_MODIFIER_CTRL |
-        Input::HL_MODIFIER_ALT |
-        Input::HL_MODIFIER_MOD2 |
-        Input::HL_MODIFIER_MOD3 |
-        Input::HL_MODIFIER_META |
-        Input::HL_MODIFIER_MOD5;
+void clear_all_listeners() {
+    g_renderPreListener = nullptr;
+    g_renderStageListener = nullptr;
+    g_keyboardKeyListener = nullptr;
+    g_mapButtonListener = nullptr;
+    g_windowCloseListener = nullptr;
+    g_monitorRemovedListener = nullptr;
+    g_monitorDestroyListener = nullptr;
+    g_mapPressed = false;
+}
 
+bool no_overview_modifiers_remaining() {
     if (!g_pSeatManager)
         return true;
 
@@ -51,33 +56,57 @@ bool no_overview_modifiers_remaining() {
     if (!keyboard)
         return true;
 
-    // Hold-to-preview overview should commit once the last transient modifier
-    // (super/alt/ctrl/shift-style keys) has been released.
-    return !static_cast<bool>(keyboard->getModifiers() & kTransientModifierMask);
+    // Hold-to-preview overview commits once the last transient modifier
+    // (super/alt/ctrl/shift-style keys) has been released, ignoring lock state
+    // such as NumLock (MOD2) and CapsLock.
+    return noTransientOverviewModifiersRemaining(keyboard->getModifiers());
+}
+
+void damage_monitor_safe(PHLMONITOR monitor) {
+    if (monitor && g_pHyprRenderer)
+        g_pHyprRenderer->damageMonitor(monitor);
 }
 
 void damage_monitor_if_animating(PHLMONITOR monitor, steady_tp now) {
-    if (!monitor)
+    if (!monitor || !g_pHyprRenderer)
         return;
 
-    auto& state = renderState();
-    if (state.previewAnimationActive(monitor->m_id)) {
-        g_pHyprRenderer->damageMonitor(monitor);
-        return;
-    }
+    if (renderStateSlot().hasInstance()) {
+        auto& state = renderState();
+        if (state.previewAnimationActive(monitor->m_id)) {
+            g_pHyprRenderer->damageMonitor(monitor);
+            return;
+        }
 
-    if (state.openingAnimationActive(monitor->m_id, now, session().active())) {
-        g_pHyprRenderer->damageMonitor(monitor);
-        return;
-    }
+        const bool overviewActive = sessionSlot().hasInstance() && session().active();
+        if (state.openingAnimationActive(monitor->m_id, now, overviewActive)) {
+            g_pHyprRenderer->damageMonitor(monitor);
+            return;
+        }
 
-    if (state.selectionAnimationActive(monitor->m_id, now)) {
-        g_pHyprRenderer->damageMonitor(monitor);
-        return;
+        if (state.selectionAnimationActive(monitor->m_id, now)) {
+            g_pHyprRenderer->damageMonitor(monitor);
+            return;
+        }
     }
 
     if (Minimap::animating(monitor, now))
         g_pHyprRenderer->damageMonitor(monitor);
+}
+
+bool backdrop_snapshots_stale(PHLMONITOR monitor, const RenderState& state) {
+    if (!monitor)
+        return false;
+
+    const auto* snapshots = state.backdropSnapshotsForMonitor(static_cast<int>(monitor->m_id));
+    if (!snapshots)
+        return false;
+
+    for (const auto& snapshot : *snapshots) {
+        if (!snapshot || !snapshot->isAllocated() || snapshot->m_size != monitor->m_transformedSize)
+            return true;
+    }
+    return false;
 }
 
 void handle_session_transition(steady_tp now) {
@@ -95,20 +124,14 @@ void handle_session_transition(steady_tp now) {
         snapshotBackdropLayers(overview.model(), state);
         for (const auto& region : overview.model().monitors()) {
             state.markOpened(region.monitorId, now);
-            if (region.monitor)
-                g_pHyprRenderer->damageMonitor(region.monitor);
+            damage_monitor_safe(region.monitor);
         }
+        state.setLastOverviewActive(true);
         spdlog::info("overview_renderer: enabled monitors={}", overview.model().monitors().size());
     } else {
-        for (const auto& [monitorId, _scene] : state.scenes()) {
-            if (const auto monitor = KartaCore::HyprlandRuntime::monitorById(monitorId))
-                g_pHyprRenderer->damageMonitor(monitor);
-        }
-        state.clearSessionState();
+        clearRenderSessionState();
         spdlog::info("overview_renderer: disabled monitors=0");
     }
-
-    state.setLastOverviewActive(overviewActive);
 }
 
 void update_live_scene_for_monitor(PHLMONITOR monitor, steady_tp now) {
@@ -116,51 +139,93 @@ void update_live_scene_for_monitor(PHLMONITOR monitor, steady_tp now) {
         return;
 
     auto& state = renderState();
-    const auto scene = buildSceneForMonitor(monitor, session().model());
+    if (backdrop_snapshots_stale(monitor, state))
+        snapshotBackdropLayersForMonitor(monitor, state);
+
+    auto scene = buildSceneForMonitor(monitor, session().model());
     if (!scene) {
         state.eraseScene(monitor->m_id);
         return;
     }
 
     state.updateSelectionPulse(*scene, now);
-    state.setScene(monitor->m_id, *scene);
+    state.setScene(monitor->m_id, std::move(*scene));
+}
+
+void handle_monitor_gone(PHLMONITOR monitor) {
+    if (!monitor)
+        return;
+
+    if (Minimap::displayMonitorId() == static_cast<int>(monitor->m_id))
+        Minimap::reset();
+
+    if (sessionSlot().hasInstance())
+        session().handleMonitorDisconnected(monitor);
 }
 
 } // namespace
 
+void clearRenderSessionState() {
+    g_mapPressed = false;
+    if (!renderStateSlot().hasInstance())
+        return;
+
+    auto& state = renderState();
+    if (g_pHyprRenderer) {
+        for (const auto& [monitorId, _scene] : state.scenes()) {
+            if (const auto monitor = KartaCore::HyprlandRuntime::monitorById(monitorId)) {
+                if (monitor->m_enabled)
+                    g_pHyprRenderer->damageMonitor(monitor);
+            }
+        }
+    }
+    state.clearSessionState();
+    state.setLastOverviewActive(false);
+}
+
 bool initializeRendererHooksImpl(HANDLE handle) {
     (void)handle;
-    if (g_renderPreListener || g_renderStageListener || g_keyboardKeyListener)
+    if (g_renderPreListener || g_renderStageListener || g_keyboardKeyListener || g_mapButtonListener ||
+        g_windowCloseListener || g_monitorRemovedListener || g_monitorDestroyListener)
         return true;
+
+    if (!Event::bus())
+        return false;
 
     try {
         g_renderPreListener = Event::bus()->m_events.render.pre.listen([](PHLMONITOR monitor) {
-            if (!monitor)
+            if (!monitor || !g_pHyprRenderer || g_pHyprRenderer->context().m_renderingSnapshot)
                 return;
 
             const auto now = std::chrono::steady_clock::now();
-            handle_session_transition(now);
+            const bool overviewActive = sessionSlot().hasInstance() && session().active();
+            if (overviewActive || (renderStateSlot().hasInstance() && renderState().lastOverviewActive()))
+                handle_session_transition(now);
 
-            if (session().active())
+            if (sessionSlot().hasInstance() && session().active())
                 update_live_scene_for_monitor(monitor, now);
 
             damage_monitor_if_animating(monitor, now);
         });
 
         g_renderStageListener = Event::bus()->m_events.render.stage.listen([](const Event::SRenderStageEvent& event) {
-            if (!event.context)
+            if (!event.context || !g_pHyprRenderer)
                 return;
+
+            auto& ctx = event.context->get();
+            if (ctx.m_renderingSnapshot)
+                return;
+
             if (event.stage == RENDER_LAST_MOMENT) {
                 if (Minimap::visible(event.monitor, std::chrono::steady_clock::now()))
-                    g_pHyprRenderer->addPassElement(event.context->get(), makeUnique<KartaMapPassElement>(event.monitor));
+                    g_pHyprRenderer->addPassElement(ctx, makeUnique<KartaMapPassElement>(event.monitor));
                 return;
             }
             if (event.stage != RENDER_POST_WINDOWS)
                 return;
 
-            auto& ctx = event.context->get();
             const auto monitor = event.monitor;
-            if (!monitor || !session().active())
+            if (!monitor || !sessionSlot().hasInstance() || !session().active() || !renderStateSlot().hasInstance())
                 return;
 
             if (renderState().sceneForMonitor(monitor->m_id)) {
@@ -177,26 +242,29 @@ bool initializeRendererHooksImpl(HANDLE handle) {
                 info.cancelled = true;
                 return;
             }
-            if (!session().active() || event.state != WL_POINTER_BUTTON_STATE_PRESSED)
+            if (!sessionSlot().hasInstance() || !session().active() || event.state != WL_POINTER_BUTTON_STATE_PRESSED)
+                return;
+            if (!Pointer::mgr())
                 return;
             const auto monitor = KartaCore::HyprlandRuntime::monitorById(Minimap::displayMonitorId());
             if (!Minimap::visible(monitor, std::chrono::steady_clock::now()))
                 return;
             const auto pointer = Pointer::mgr()->position();
             const auto map = Minimap::mapForMonitor(monitor);
-            const double x = pointer.x - monitor->m_position.x, y = pointer.y - monitor->m_position.y;
+            const double x = pointer.x - monitor->m_position.x;
+            const double y = pointer.y - monitor->m_position.y;
             if (x < map.panel.x || y < map.panel.y || x >= map.panel.x + map.panel.w || y >= map.panel.y + map.panel.h)
                 return;
             info.cancelled = true;
             g_mapPressed = true;
-            Minimap::click(pointer.x, pointer.y);
+            Minimap::click(pointer.x, pointer.y, &map);
         });
 
         g_keyboardKeyListener = Event::bus()->m_events.input.keyboard.key.listen([](IKeyboard::SKeyEvent event, Event::SCallbackInfo& info) {
             (void)info;
             auto& overview = session();
             const auto released = event.state == WL_KEYBOARD_KEY_STATE_RELEASED;
-            const auto handledByOverview = overview.consumeInputHandled(released);
+            const auto handledByOverview = overview.consumeInputHandled(released, event.keycode);
             const auto noModifiersRemaining = released && event.updateMods && no_overview_modifiers_remaining();
 
             if (shouldCloseOverviewOnKeyRelease(overview.active(),
@@ -207,15 +275,26 @@ bool initializeRendererHooksImpl(HANDLE handle) {
                 overview.close(true);
         });
 
+        g_windowCloseListener = Event::bus()->m_events.window.close.listen([](PHLWINDOW window) {
+            if (sessionSlot().hasInstance() && session().active())
+                session().handleWindowClosed(window);
+        });
+
+        g_monitorRemovedListener = Event::bus()->m_events.monitor.removed.listen([](PHLMONITOR monitor) {
+            handle_monitor_gone(monitor);
+        });
+
+        g_monitorDestroyListener = Event::bus()->m_events.monitor.destroyMon.listen([](PHLMONITOR monitor) {
+            handle_monitor_gone(monitor);
+        });
+
         spdlog::info("overview_renderer_init: using render-pass overlay backend");
         return true;
     } catch (const std::exception& e) {
-        g_renderPreListener = nullptr;
-        g_renderStageListener = nullptr;
-        g_keyboardKeyListener = nullptr;
-        g_mapButtonListener = nullptr;
+        clear_all_listeners();
         Minimap::reset();
-        renderState().clearAll();
+        if (renderStateSlot().hasInstance())
+            renderState().clearAll();
         spdlog::warn("overview_renderer_init: disabled after exception: {}", e.what());
         return false;
     }
@@ -223,17 +302,16 @@ bool initializeRendererHooksImpl(HANDLE handle) {
 
 void shutdownRendererHooksImpl(HANDLE handle) {
     (void)handle;
-    g_renderPreListener = nullptr;
-    g_renderStageListener = nullptr;
-    g_keyboardKeyListener = nullptr;
-    g_mapButtonListener = nullptr;
-    g_mapPressed = false;
+    clear_all_listeners();
     Minimap::reset();
-    renderState().clearAll();
-    auto& ctx = g_pHyprRenderer->context();
-    if (ctx.active()) {
-        ctx.m_pass.removeAllOfType("OverviewPassElement");
-        ctx.m_pass.removeAllOfType("KartaMapPassElement");
+    if (renderStateSlot().hasInstance())
+        renderState().clearAll();
+    if (g_pHyprRenderer) {
+        auto& ctx = g_pHyprRenderer->context();
+        if (ctx.active()) {
+            ctx.m_pass.removeAllOfType("OverviewPassElement");
+            ctx.m_pass.removeAllOfType("KartaMapPassElement");
+        }
     }
     spdlog::info("overview_renderer_shutdown");
 }
