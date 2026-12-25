@@ -6,6 +6,6 @@ namespace KartaCore::FocusPointerSync {
 enum class Policy { Preserve, Navigation, NewWindow };
 void initialize();
 void shutdown();
-void request(PHLWINDOW window, Policy policy);
-void requestMonitor(PHLMONITOR monitor, Policy policy);
-}
+void request(const PHLWINDOW& window, Policy policy);
+void requestMonitor(const PHLMONITOR& monitor, Policy policy);
+} // namespace KartaCore::FocusPointerSync

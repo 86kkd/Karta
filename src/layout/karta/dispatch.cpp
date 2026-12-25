@@ -1,22 +1,19 @@
 /**
  * @file dispatch.cpp
- * @brief Shared Hyprland dispatcher invocation helpers for karta code.
+ * @brief Strongly-typed Hyprland action helpers for karta focus/workspace flows.
  *
- * This file centralizes lookup, validation, logging and invocation of Hyprland
- * dispatchers so higher-level focus/window routing code no longer touches the
- * raw dispatcher map directly.
+ * Centralizes monitor focus, window focus, workspace activation, and builtin
+ * directional fallbacks directly on `Config::Actions` without string selector
+ * round-trips.
  */
-#include <cstdio>
 #include <string>
+#include <string_view>
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/shared/actions/ConfigActions.hpp>
-#include <hyprland/src/desktop/state/ViewState.hpp>
 #include <hyprland/src/output/Monitor.hpp>
-#include "core/focus_pointer_sync.h"
-#include <spdlog/spdlog.h>
 
-#include "core/direction.h"
+#include "core/focus_pointer_sync.h"
 #include "core/hyprland_runtime.h"
 #include "core/workspace_selector.h"
 #include "internal.h"
@@ -26,49 +23,26 @@ namespace {
 // Default production runtime backed by Hyprland globals.
 class HyprlandDispatcherRuntime final : public KartaLayoutInternal::DispatcherRuntime {
 public:
-    bool hasDispatcherRegistry() const override {
-        return true;
+    bool focusMonitor(const PHLMONITOR& monitor) const override {
+        return monitor && Config::Actions::focusMonitor(monitor).has_value();
     }
 
-    bool hasDispatcher(const char *dispatcher) const override {
-        if (!dispatcher)
-            return false;
-        const std::string_view name(dispatcher);
-        return name == "focusmonitor" || name == "workspace" || name == "focuswindow" ||
-               name == "movetoworkspacesilent" || name == "movefocus" || name == "movewindow";
+    bool focusWindow(const PHLWINDOW& window) const override {
+        return window && Config::Actions::focus(window).has_value();
     }
 
-    bool invokeDispatcher(const char *dispatcher, std::string_view arg) const override {
-        if (!dispatcher)
-            return false;
+    bool changeWorkspace(std::string_view selector) const override {
+        return !selector.empty() && Config::Actions::changeWorkspace(std::string(selector)).has_value();
+    }
 
-        const std::string name(dispatcher);
-        const std::string argument(arg);
-        if (name == "focusmonitor") {
-            for (const auto& monitor : KartaCore::HyprlandRuntime::monitors()) {
-                if (monitor && monitor->m_name == argument)
-                    return Config::Actions::focusMonitor(monitor).has_value();
-            }
-            return false;
-        }
-        if (name == "workspace")
-            return Config::Actions::changeWorkspace(argument).has_value();
-        if (name == "movetoworkspacesilent")
-            return Config::Actions::moveToWorkspace(argument, true).has_value();
-        if (name == "focuswindow") {
-            const auto window = Desktop::viewState()->query().selector(argument).mappedOnly().runWindow();
-            return window && Config::Actions::focus(window).has_value();
-        }
+    bool moveFocusBuiltin(Direction direction) const override {
+        const auto mathDir = KartaLayoutInternal::direction_to_math(direction);
+        return mathDir && Config::Actions::moveFocus(*mathDir).has_value();
+    }
 
-        if (arg.empty())
-            return false;
-        const auto direction = Math::fromChar(arg.front());
-        if (name == "movefocus")
-            return Config::Actions::moveFocus(direction).has_value();
-        if (name == "movewindow")
-            return Config::Actions::moveInDirection(direction).has_value();
-
-        return false;
+    bool moveWindowBuiltin(Direction direction) const override {
+        const auto mathDir = KartaLayoutInternal::direction_to_math(direction);
+        return mathDir && Config::Actions::moveInDirection(*mathDir).has_value();
     }
 
     PHLMONITOR getMonitorFromID(int monitorId) const override {
@@ -79,27 +53,27 @@ public:
         return g_pCompositor ? KartaCore::HyprlandRuntime::monitorForKeyboardAction() : nullptr;
     }
 
-    bool isWindowActive(PHLWINDOW window) const override {
+    bool isWindowActive(const PHLWINDOW& window) const override {
         return g_pCompositor && window && KartaCore::HyprlandRuntime::isWindowActive(window);
     }
 
-    std::string monitorName(PHLMONITOR monitor) const override {
+    std::string monitorName(const PHLMONITOR& monitor) const override {
         return monitor ? monitor->m_name : std::string();
     }
 
-    WORKSPACEID workspaceID(PHLWORKSPACE workspace) const override {
+    WORKSPACEID workspaceID(const PHLWORKSPACE& workspace) const override {
         return workspace ? KartaCore::HyprlandRuntime::workspaceId(workspace) : WORKSPACE_INVALID;
     }
 
-    bool isWorkspaceSpecial(PHLWORKSPACE workspace) const override {
+    bool isWorkspaceSpecial(const PHLWORKSPACE& workspace) const override {
         return workspace && KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace);
     }
 
-    std::string workspaceSelector(PHLWORKSPACE workspace) const override {
+    std::string workspaceSelector(const PHLWORKSPACE& workspace) const override {
         return KartaCore::workspace_selector(workspace);
     }
 
-    bool activateMonitorWorkspaceDirectly(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
+    bool activateMonitorWorkspaceDirectly(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallbackWorkspaceId) const override {
         if (!monitor)
             return false;
 
@@ -127,7 +101,7 @@ public:
         return isWorkspaceActiveOnMonitor(monitor, target, fallbackWorkspaceId);
     }
 
-    bool isWorkspaceActiveOnMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
+    bool isWorkspaceActiveOnMonitor(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallbackWorkspaceId) const override {
         if (!monitor)
             return false;
 
@@ -143,7 +117,7 @@ public:
         return true;
     }
 
-    bool isWorkspaceBoundToOtherMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
+    bool isWorkspaceBoundToOtherMonitor(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallbackWorkspaceId) const override {
         if (!monitor)
             return false;
 
@@ -157,19 +131,19 @@ public:
         return boundMonitorId != MONITOR_INVALID && boundMonitorId != monitor->m_id;
     }
 
-    MONITORID windowMonitorID(PHLWINDOW window) const override {
+    MONITORID windowMonitorID(const PHLWINDOW& window) const override {
         return window ? window->monitorID() : MONITOR_INVALID;
     }
 
-    WORKSPACEID windowWorkspaceID(PHLWINDOW window) const override {
+    WORKSPACEID windowWorkspaceID(const PHLWINDOW& window) const override {
         return window ? KartaCore::HyprlandRuntime::windowWorkspaceId(window) : WORKSPACE_INVALID;
     }
 
-    void warpCursorToWindow(PHLWINDOW window) const override {
+    void warpCursorToWindow(const PHLWINDOW& window) const override {
         KartaCore::FocusPointerSync::request(window, KartaCore::FocusPointerSync::Policy::Navigation);
     }
 
-    void warpCursorToMonitor(PHLMONITOR monitor) const override {
+    void warpCursorToMonitor(const PHLMONITOR& monitor) const override {
         KartaCore::FocusPointerSync::requestMonitor(monitor, KartaCore::FocusPointerSync::Policy::Navigation);
     }
 };
@@ -183,38 +157,20 @@ KartaLayoutInternal::DispatcherRuntime &dispatcher_runtime() {
 
 namespace KartaLayoutInternal {
 
-void sync_new_window_pointer(PHLWINDOW window) {
+void sync_new_window_pointer(const PHLWINDOW& window) {
     KartaCore::FocusPointerSync::request(window, KartaCore::FocusPointerSync::Policy::NewWindow);
 }
 
-bool can_invoke_dispatcher(const char* dispatcher, std::string_view arg, const char* context) {
-    return KartaLayoutInternal::can_invoke_dispatcher(dispatcher_runtime(), dispatcher, arg, context);
-}
-
-bool invoke_dispatcher(const char* dispatcher, std::string_view arg, const char* context) {
-    return KartaLayoutInternal::invoke_dispatcher(dispatcher_runtime(), dispatcher, arg, context);
-}
-
-// Shared wrapper around Hyprland builtin directional dispatchers.
-void dispatch_directional_builtin(const char* dispatcher, Direction direction) {
-    const auto arg = KartaCore::direction_dispatch_arg(direction);
-    if (!arg) {
-        spdlog::warn("dispatch_directional_builtin: unsupported direction={} dispatcher={}",
-                     KartaCore::direction_name(direction),
-                     dispatcher ? dispatcher : "(null)");
-        return;
-    }
-
-    (void)invoke_dispatcher(dispatcher, arg, "dispatch_directional_builtin");
-}
-
-// Thin specialized wrapper for builtin movefocus.
 void dispatch_builtin_movefocus(Direction direction) {
-    dispatch_directional_builtin("movefocus", direction);
+    (void)dispatch_builtin_movefocus(dispatcher_runtime(), direction);
+}
+
+void dispatch_builtin_movewindow(Direction direction) {
+    (void)dispatch_builtin_movewindow(dispatcher_runtime(), direction);
 }
 
 // Focus a monitor even when no concrete target window exists yet.
-bool focus_monitor_workspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallback_workspace_id,
+bool focus_monitor_workspace(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallback_workspace_id,
                              bool require_monitor_focus, const char* context, bool warp_cursor) {
     if (require_monitor_focus)
         KartaCore::FocusPointerSync::request(nullptr, KartaCore::FocusPointerSync::Policy::Preserve);
@@ -223,7 +179,7 @@ bool focus_monitor_workspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPA
 }
 
 // Focus a target window and optionally warp the cursor to it.
-bool switch_to_window(PHLWINDOW window, bool warp_cursor)
+bool switch_to_window(const PHLWINDOW& window, bool warp_cursor)
 {
     KartaCore::FocusPointerSync::request(nullptr, KartaCore::FocusPointerSync::Policy::Preserve);
     return switch_to_window(dispatcher_runtime(), window, warp_cursor);

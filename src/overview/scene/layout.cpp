@@ -15,11 +15,6 @@ namespace {
 
 using KartaCore::OverviewProjection;
 
-// Keep the pure scene-layout helpers free of rendering/color dependencies so
-// logic tests can link them without pulling in Hyprland's OpenGL stack.
-constexpr double kWorkspaceContentInset = 14.0;
-constexpr double kWorkspaceHeaderHeight = 26.0;
-
 OverviewProjection computeProjection(std::span<const KartaCore::Box> items, const KartaCore::Box& visibleBox) {
     std::vector<KartaCore::OverviewRect> rects;
     rects.reserve(items.size());
@@ -54,15 +49,6 @@ KartaCore::Box applyProjection(const KartaCore::Box& source,
 
 KartaCore::Box localizeGlobalBox(const KartaCore::Box& box, double originX, double originY) {
     return translateBox(box, -originX, -originY);
-}
-
-KartaCore::Box buildWorkspaceContentBox(const KartaCore::Box& workspaceBox) {
-    auto contentBox = insetBox(workspaceBox,
-                               kWorkspaceContentInset,
-                               kWorkspaceContentInset);
-    contentBox.y += kWorkspaceHeaderHeight;
-    contentBox.h = std::max(36.0, contentBox.h - kWorkspaceHeaderHeight);
-    return contentBox;
 }
 
 std::vector<KartaCore::Box> projectBoxesToContent(std::span<const KartaCore::Box> sourceBoxes,

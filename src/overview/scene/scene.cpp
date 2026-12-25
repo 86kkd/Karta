@@ -13,13 +13,9 @@
  */
 #include "overview/scene/scene.h"
 
-#include <algorithm>
-#include <hyprland/src/Compositor.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
-#include <hyprland/src/workspace/HLWorkspace.hpp>
 
-#include "core/hyprland_runtime.h"
-#include "overview/render/animation.h"
 #include "overview/scene/geometry_utils.h"
 #include "overview/scene/layout.h"
 
@@ -31,7 +27,7 @@ using KartaCore::Box;
 // Scene DTOs live in monitor-local compositor space. Hyprland already applies
 // the monitor transform when it renders that pass, so pre-rotating here makes
 // portrait previews and movefocus disagree about where targets appear.
-Box localize_box(PHLMONITOR monitor, const Box& box) {
+Box localize_box(const PHLMONITOR& monitor, const Box& box) {
     if (!monitor)
         return box;
 
@@ -53,24 +49,12 @@ bool target_matches_selection(const Target& target, const Target* selection) {
         && target.synthetic == selection->synthetic;
 }
 
-// Scene labels are intentionally lightweight and user-facing. They are not part
-// of the selection logic; they only exist so render code can draw readable tags.
-std::string workspace_label(PHLWORKSPACE workspace, WORKSPACEID workspaceId) {
-    if (!workspace)
-        return std::to_string(workspaceId);
-
-    if (!workspace->displayName().empty())
-        return workspace->displayName();
-
-    return std::to_string(KartaCore::HyprlandRuntime::workspaceId(workspace));
-}
-
 std::string empty_target_label(const Target& target) {
     return target.synthetic ? "new workspace " + std::to_string(target.workspaceId)
                             : "empty workspace";
 }
 
-std::string window_target_label(PHLWINDOW window) {
+std::string window_target_label(const PHLWINDOW& window) {
     if (!window)
         return "window";
 
@@ -80,7 +64,7 @@ std::string window_target_label(PHLWINDOW window) {
     return "window";
 }
 
-SceneTarget build_scene_target(PHLMONITOR monitor, const Target& target, const Target* selection) {
+SceneTarget build_scene_target(const PHLMONITOR& monitor, const Target& target, const Target* selection) {
     const auto localized = localize_box(monitor, target.box);
     return {
         .kartaId = target.kartaId,
@@ -97,7 +81,7 @@ SceneTarget build_scene_target(PHLMONITOR monitor, const Target& target, const T
 
 } // namespace
 
-std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model& model) {
+std::optional<SceneMonitor> buildSceneForMonitor(const PHLMONITOR& monitor, const Model& model) {
     if (!monitor)
         return std::nullopt;
 
@@ -109,7 +93,6 @@ std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model
     SceneMonitor scene;
     scene.monitorId = monitor->m_id;
     scene.kartaId = model.viewportKartaId();
-    scene.monitorName = monitor->m_name;
     scene.box = {0.0, 0.0, monitor->m_size.x, monitor->m_size.y};
 
     // Phase 1: convert only the active viewport karta into a render workspace card.
@@ -119,13 +102,6 @@ std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model
             continue;
 
         SceneWorkspace sceneWorkspace;
-        sceneWorkspace.box = localize_box(monitor, workspace.box);
-        sceneWorkspace.contentBox = sceneWorkspace.box;
-
-        const auto workspaceRef = KartaCore::HyprlandRuntime::workspaceById(workspace.workspaceId);
-        sceneWorkspace.special = workspaceRef ? KartaCore::HyprlandRuntime::isSpecialWorkspace(workspaceRef) : false;
-        sceneWorkspace.label = workspace_label(workspaceRef, workspace.workspaceId);
-
         sceneWorkspace.targets.reserve(workspace.targets.size());
         for (const auto& target : workspace.targets) {
             if (target.type == TargetType::Window && target.workspaceId != workspace.workspaceId)
@@ -137,11 +113,8 @@ std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model
         // single highlighted border without re-walking the logical model.
         std::vector<SelectionCandidateBox> workspaceSelectionCandidates;
         workspaceSelectionCandidates.reserve(sceneWorkspace.targets.size());
-        for (const auto& target : sceneWorkspace.targets) {
-            if (target.selected)
-                sceneWorkspace.selected = true;
+        for (const auto& target : sceneWorkspace.targets)
             workspaceSelectionCandidates.push_back({.box = target.box, .selected = target.selected});
-        }
         if (const auto wsSelection = computeSelectionBox(workspaceSelectionCandidates))
             scene.selectionBox = scene.selectionBox ? unionBox(*scene.selectionBox, *wsSelection) : *wsSelection;
 

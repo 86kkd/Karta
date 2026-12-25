@@ -15,6 +15,6 @@ namespace Overview {
 
 bool initializeRendererHooks(HANDLE handle);
 void shutdownRendererHooks(HANDLE handle);
-void fullRenderMonitor(Render::CRenderContext& ctx, PHLMONITOR monitor);
+void fullRenderMonitor(Render::CRenderContext& ctx, const PHLMONITOR& monitor);
 
 } // namespace Overview

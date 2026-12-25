@@ -67,7 +67,7 @@ void attach_preview_damage_callback(PHLANIMVAR<Vector2D>& animation, int monitor
     if (!animation)
         return;
 
-    animation->setUpdateCallback([monitorId](auto) {
+    animation->setUpdateCallback([monitorId](const auto&) {
         if (!g_pHyprRenderer)
             return;
         if (const auto monitor = KartaCore::HyprlandRuntime::monitorById(monitorId))
@@ -243,7 +243,6 @@ void RenderState::rebuildPreviewAnimations(const Model& model) {
 
                 PreviewAnimation animation;
                 animation.monitorId = monitor->m_id;
-                animation.window = target.window;
 
                 const auto startPos = box_position(startBox);
                 const auto goalPos = box_position(goalBox);
@@ -285,7 +284,7 @@ bool RenderState::previewAnimationActive(int monitorId) const {
     return false;
 }
 
-KartaCore::Box RenderState::animatedPreviewBox(int kartaId, int monitorId, PHLWINDOW window, const KartaCore::Box& fallbackBox) const {
+KartaCore::Box RenderState::animatedPreviewBox(int kartaId, int monitorId, const PHLWINDOW& window, const KartaCore::Box& fallbackBox) const {
     const auto it = previewAnimations_.find(previewKey(kartaId, monitorId, window_key(window)));
     if (it == previewAnimations_.end() || it->second.monitorId != monitorId)
         return fallbackBox;

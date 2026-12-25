@@ -2,10 +2,14 @@
  * @file overview.cpp
  * @brief Read-only overview snapshot helpers for `KartaLayout`.
  */
+#include <cstdint>
+#include <unordered_map>
+
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 
 #include "core/hyprland_runtime.h"
+#include "core/window_key.h"
 #include "layout/lane/lane.h"
 #include "layout.h"
 
@@ -48,18 +52,31 @@ KartaOverviewSnapshot KartaLayout::buildOverviewSnapshot() const {
             continue;
 
         const auto windowBoxes = lane->capture_window_boxes();
+        std::unordered_map<uintptr_t, PHLWINDOW> activeByWindowKey;
+        activeByWindowKey.reserve(windowBoxes.size());
         lane->for_each_stack([&](auto* stack) {
-            for (const auto& entry : windowBoxes) {
-                if (!entry.window || !stack->has_window(entry.window) ||
-                    KartaCore::HyprlandRuntime::windowWorkspaceId(entry.window) != snapshot.workspaceId)
-                    continue;
-                snapshot.windows.push_back({
-                    .window = entry.window,
-                    .box = entry.box,
-                    .stackActiveWindow = stack->get_active_window(),
-                });
-            }
+            if (!stack)
+                return;
+            const auto stackActive = stack->get_active_window();
+            stack->for_each_window([&](const PHLWINDOW& window) {
+                if (window)
+                    activeByWindowKey.emplace(KartaCore::window_key(window), stackActive);
+            });
         });
+
+        for (const auto& entry : windowBoxes) {
+            if (!entry.window ||
+                KartaCore::HyprlandRuntime::windowWorkspaceId(entry.window) != snapshot.workspaceId)
+                continue;
+            const auto it = activeByWindowKey.find(KartaCore::window_key(entry.window));
+            if (it == activeByWindowKey.end())
+                continue;
+            snapshot.windows.push_back({
+                .window = entry.window,
+                .box = entry.box,
+                .stackActiveWindow = it->second,
+            });
+        }
     }
 
     return snapshot;

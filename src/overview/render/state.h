@@ -27,8 +27,7 @@ struct SelectionPulse {
 };
 
 struct PreviewAnimation {
-    int                 monitorId = INVALID_MONITOR_ID;
-    PHLWINDOWREF        window;
+    int                  monitorId = INVALID_MONITOR_ID;
     PHLANIMVAR<Vector2D> position;
     PHLANIMVAR<Vector2D> size;
 };
@@ -63,7 +62,7 @@ class RenderState {
     void rebuildPreviewAnimations(const Model& model);
     void erasePreviewAnimationsForMonitor(int monitorId);
     bool previewAnimationActive(int monitorId) const;
-    KartaCore::Box animatedPreviewBox(int kartaId, int monitorId, PHLWINDOW window, const KartaCore::Box& fallbackBox) const;
+    KartaCore::Box animatedPreviewBox(int kartaId, int monitorId, const PHLWINDOW& window, const KartaCore::Box& fallbackBox) const;
 
     static constexpr size_t kMaxTextCacheEntries = 128;
 

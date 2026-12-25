@@ -51,7 +51,7 @@ KartaModel::WindowHeight restored_height_or_default(int value) {
     }
 }
 
-std::vector<PHLWINDOW> live_tiled_workspace_windows(PHLWORKSPACE workspace) {
+std::vector<PHLWINDOW> live_tiled_workspace_windows(const PHLWORKSPACE& workspace) {
     std::vector<PHLWINDOW> windows;
     if (!workspace)
         return windows;
@@ -221,7 +221,7 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
                                  stackSnapshot.maximized);
             if (stackSnapshot.activeWindowKey != 0) {
                 const auto activeWindowKey = stackSnapshot.activeWindowKey;
-                stack->for_each_window([&](PHLWINDOW window) {
+                stack->for_each_window([&](const PHLWINDOW& window) {
                     if (KartaCore::snapshot_window_key(
                             window,
                             snapshot.version,

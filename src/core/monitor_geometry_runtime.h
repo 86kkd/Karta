@@ -22,11 +22,11 @@ struct KartaBounds {
     int gap = 0;
 };
 
-ReservedEdges             raw_reserved_edges(PHLMONITOR monitor);
-Hyprutils::Math::Vector2D logical_monitor_size(PHLMONITOR monitor);
-Box                       logical_monitor_box(PHLMONITOR monitor);
-Box                       logical_workarea_box(PHLMONITOR monitor, double outerGap);
-KartaBounds               compute_karta_bounds(PHLMONITOR monitor);
-Mode                      default_mode_for_monitor(PHLMONITOR monitor);
+ReservedEdges             raw_reserved_edges(const PHLMONITOR& monitor);
+Hyprutils::Math::Vector2D logical_monitor_size(const PHLMONITOR& monitor);
+Box                       logical_monitor_box(const PHLMONITOR& monitor);
+Box                       logical_workarea_box(const PHLMONITOR& monitor, double outerGap);
+KartaBounds               compute_karta_bounds(const PHLMONITOR& monitor);
+Mode                      default_mode_for_monitor(const PHLMONITOR& monitor);
 
 } // namespace KartaCore

@@ -1,7 +1,6 @@
 #include "model/stack/pointer.h"
 #include "model/stack/logic.h"
 #include "core/hyprland_runtime.h"
-#include "overview/session/session.h"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -12,7 +11,20 @@
 #include <hyprland/src/render/WindowRenderPresentation.hpp>
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 
-namespace KartaModel::DeckPointer {
+namespace KartaModel {
+namespace {
+OverviewActiveProbe overviewActiveProbe = nullptr;
+} // namespace
+
+void set_overview_active_probe(OverviewActiveProbe probe) {
+    overviewActiveProbe = probe;
+}
+
+bool is_overview_active() {
+    return overviewActiveProbe != nullptr && overviewActiveProbe();
+}
+
+namespace DeckPointer {
 namespace {
 struct TrackedCard {
     Card                card;
@@ -48,10 +60,6 @@ bool                   updating = false;
 
 bool boxesEqual(const CBox& a, const CBox& b) {
     return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
-}
-
-bool overviewActive() {
-    return Overview::sessionSlot().hasInstance() && Overview::session().active();
 }
 
 auto findDeck(const void* owner) {
@@ -111,7 +119,7 @@ bool deckReadyForRefresh(const Deck& deck, const PHLMONITOR& filterMonitor) {
 }
 
 void refresh(const void* owner, const Deck& deck, const PHLMONITOR& filterMonitor = nullptr) {
-    if (overviewActive() || !deckReadyForRefresh(deck, filterMonitor))
+    if (is_overview_active() || !deckReadyForRefresh(deck, filterMonitor))
         return;
 
     std::vector<KartaCore::Box> boxes;
@@ -164,7 +172,7 @@ void refresh(const void* owner, const Deck& deck, const PHLMONITOR& filterMonito
 }
 
 void refreshAll(const PHLMONITOR& filterMonitor = nullptr) {
-    if (updating || overviewActive())
+    if (updating || is_overview_active())
         return;
 
     UpdatingGuard guard(updating);
@@ -187,10 +195,11 @@ void initialize() {
     if (!Event::bus())
         return;
     mouseMove = Event::bus()->m_events.input.mouse.move.listen([](Vector2D, Event::SCallbackInfo&) { refreshAll(); });
-    renderPre = Event::bus()->m_events.render.pre.listen([](PHLMONITOR monitor) { refreshAll(monitor); });
+    renderPre = Event::bus()->m_events.render.pre.listen([](const PHLMONITOR& monitor) { refreshAll(monitor); });
 }
 
 void shutdown() {
+    set_overview_active_probe(nullptr);
     mouseMove.reset();
     renderPre.reset();
     auto activeDecks = std::move(decks);
@@ -212,7 +221,7 @@ void update(const void* owner, std::vector<Card> cards, Mode mode, const KartaCo
     else
         decks.push_back({owner, std::move(nextDeck)});
 
-    if (!updating && !overviewActive()) {
+    if (!updating && !is_overview_active()) {
         UpdatingGuard guard(updating);
         if (const auto it = findDeck(owner); it != decks.end()) {
             const Deck deckCopy = it->deck;
@@ -230,4 +239,5 @@ void forget(const void* owner) {
     UpdatingGuard guard(updating);
     restoreDeck(removed);
 }
-} // namespace KartaModel::DeckPointer
+} // namespace DeckPointer
+} // namespace KartaModel

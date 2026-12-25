@@ -46,6 +46,8 @@ add_library(karta SHARED
             src/core/workspace_selector.h
             src/core/linked_list.h
             src/core/lru_cache.h
+            src/overview/ids.h
+            src/overview/karta_tile_nodes.h
             src/overview/navigation/logic.h
             src/overview/navigation/logic.cpp
             src/overview/scene/geometry_utils.h
@@ -90,9 +92,6 @@ add_library(karta SHARED
             src/layout/karta/overview.cpp
             src/layout/karta/dispatch.cpp
             src/layout/karta/dispatch_runtime_logic.cpp
-            src/layout/karta/dispatch_logic.cpp
-            src/layout/karta/route.cpp
-            src/layout/karta/route_logic.cpp
             src/layout/karta/topology_route.cpp
             src/layout/karta/layout_repository.cpp
             src/layout/karta/karta_workspace_repository.cpp
@@ -103,6 +102,7 @@ add_library(karta SHARED
             src/layout/karta/focus.cpp
             src/layout/karta/commands.cpp
             src/layout/karta/internal.h
+            src/layout/lane/internal.h
             src/layout/lane/core.cpp
             src/layout/lane/actions.cpp
             src/layout/lane/geometry.cpp)
@@ -154,9 +154,7 @@ if(BUILD_TESTING)
                    src/overview/scene/layout.cpp
                    src/overview/session/effects_logic.cpp
                    src/overview/navigation/selection.cpp
-                   src/layout/karta/dispatch_logic.cpp
                    src/layout/karta/dispatch_runtime_logic.cpp
-                   src/layout/karta/route_logic.cpp
                    src/layout/karta/topology_route.cpp
                    src/layout/karta/workspace_controller_logic.cpp)
     target_include_directories(karta_logic_tests PRIVATE

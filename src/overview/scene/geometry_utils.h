@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "core/types.h"
+#include "overview/ids.h"
 
 namespace Overview {
 

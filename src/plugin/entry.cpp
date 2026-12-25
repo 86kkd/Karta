@@ -37,6 +37,7 @@
 #include "layout/karta/layout_repository.h"
 #include "layout/karta/workspace_controller.h"
 #include "model/stack/pointer.h"
+#include "model/stack/width.h"
 #include "overview/render/render.h"
 #include "overview/render/state.h"
 #include "overview/session/session.h"
@@ -147,6 +148,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     spdlog::info("pluginInit: initializing overview renderer hooks");
     Overview::initializeRendererHooks(PHANDLE);
     KartaCore::FocusPointerSync::initialize();
+    KartaModel::set_overview_active_probe([]() {
+        return Overview::sessionSlot().hasInstance() && Overview::session().active();
+    });
     KartaModel::DeckPointer::initialize();
     spdlog::info("pluginInit: overview renderer hooks initialized");
 
@@ -173,6 +177,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
 
     KartaCore::FocusPointerSync::shutdown();
     KartaModel::DeckPointer::shutdown();
+    KartaModel::reset_visible_stacks_override();
     Overview::shutdownRendererHooks(PHANDLE);
     Overview::sessionSlot().reset();
     Overview::renderStateSlot().reset();

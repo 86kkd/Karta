@@ -35,13 +35,12 @@
 #include "layout/lane/lane.h"
 #include "layout.h"
 #include "internal.h"
-#include "route.h"
 
 using namespace KartaCore;
 
 namespace {
 
-void resize_unmanaged_window(PHLWINDOW window, const Vector2D &delta) {
+void resize_unmanaged_window(const PHLWINDOW& window, const Vector2D &delta) {
     if (!window)
         return;
 
@@ -59,7 +58,7 @@ KartaLayout::KartaLayout() {
     // Keep karta-local active-lane state aligned with Hyprland's focused
     // window. `resetRuntimeState` can tear this listener down when a karta is
     // detached from a workspace and later rebuild it on demand.
-    m_focusCallback = Event::bus()->m_events.window.active.listen([this](PHLWINDOW window, Desktop::eFocusReason) {
+    m_focusCallback = Event::bus()->m_events.window.active.listen([this](const PHLWINDOW& window, Desktop::eFocusReason) {
         onWindowFocusChange(window);
     });
 }
@@ -92,7 +91,7 @@ void KartaLayout::ensureWorkspaceRuntime() {
     // to. Rebuild listeners lazily so command paths can safely call this before
     // touching workspace-bound state.
     if (!m_focusCallback) {
-        m_focusCallback = Event::bus()->m_events.window.active.listen([this](PHLWINDOW window, Desktop::eFocusReason) {
+        m_focusCallback = Event::bus()->m_events.window.active.listen([this](const PHLWINDOW& window, Desktop::eFocusReason) {
             onWindowFocusChange(window);
         });
     }
@@ -116,7 +115,7 @@ void KartaLayout::ensureWorkspaceRuntime() {
         const auto workspace = getLayoutWorkspace();
         if (!workspace)
             return;
-        syncHiddenSpecialWorkspaceKartas();
+        KartaLayoutInternal::sync_hidden_special_workspace_kartas();
         const auto monitor = KartaLayoutInternal::visible_monitor_for_workspace(workspace);
         if (syncSpecialWorkspaceVisibilityState(monitor) && monitor)
             relayoutKarta(monitor, !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace));
@@ -212,7 +211,7 @@ KartaLayout::LaneNode *KartaLayout::insertLaneNode(std::unique_ptr<Lane> lane, D
 
     // Direction semantics are orientation-aware. "insert left" and "insert up"
     // both mean "before current lane" once the lane mode is resolved.
-    if (KartaLayoutInternal::direction_inserts_before_current(mode, direction))
+    if (KartaCore::direction_inserts_before_current(mode, direction))
         lanes.move_before(anchor, node);
     else
         lanes.move_after(anchor, node);
@@ -220,7 +219,7 @@ KartaLayout::LaneNode *KartaLayout::insertLaneNode(std::unique_ptr<Lane> lane, D
     return node;
 }
 
-Lane *KartaLayout::ensureActiveLane(PHLMONITOR monitor, Mode mode) {
+Lane *KartaLayout::ensureActiveLane(const PHLMONITOR& monitor, Mode mode) {
     if (auto *lane = getActiveLane())
         return lane;
 
@@ -230,7 +229,7 @@ Lane *KartaLayout::ensureActiveLane(PHLMONITOR monitor, Mode mode) {
     return lanePtr;
 }
 
-bool KartaLayout::focusManagedWindow(PHLWINDOW window, bool warpCursor, const char *context, bool suppressWorkspaceSync) {
+bool KartaLayout::focusManagedWindow(const PHLWINDOW& window, bool warpCursor, const char *context, bool suppressWorkspaceSync) {
     if (!window)
         return false;
 
@@ -258,7 +257,7 @@ bool KartaLayout::focusManagedWindow(PHLWINDOW window, bool warpCursor, const ch
     return false;
 }
 
-void KartaLayout::finishLaneTransfer(LaneNode *sourceLaneNode, PHLMONITOR sourceMonitor, bool ephemeralOnly, bool warpCursor, bool focusActive) {
+void KartaLayout::finishLaneTransfer(LaneNode *sourceLaneNode, const PHLMONITOR& sourceMonitor, bool ephemeralOnly, bool warpCursor, bool focusActive) {
     // Payload transfer helpers in focus/move-window paths call this as the last
     // phase: prune an empty source lane if needed, relayout the visible karta,
     // then optionally let Hyprland focus follow the lane's new active window.
@@ -275,7 +274,7 @@ void KartaLayout::finishLaneTransfer(LaneNode *sourceLaneNode, PHLMONITOR source
     persistSnapshot();
 }
 
-Lane *KartaLayout::getLaneForWindow(PHLWINDOW window) const {
+Lane *KartaLayout::getLaneForWindow(const PHLWINDOW& window) const {
     if (!window)
         return nullptr;
 
@@ -287,7 +286,7 @@ Lane *KartaLayout::getLaneForWindow(PHLWINDOW window) const {
 }
 
 // Resolve the monitor currently displaying this karta.
-PHLMONITOR KartaLayout::getVisibleKartaMonitor(PHLMONITOR fallbackMonitor) const {
+PHLMONITOR KartaLayout::getVisibleKartaMonitor(const PHLMONITOR& fallbackMonitor) const {
     const auto workspace = getLayoutWorkspace();
     if (!workspace)
         return fallbackMonitor;
@@ -302,7 +301,7 @@ void KartaLayout::prepareForActionContext() {
     // checkpoint shared by command code.
     ensureWorkspaceRuntime();
 
-    syncHiddenSpecialWorkspaceKartas();
+    KartaLayoutInternal::sync_hidden_special_workspace_kartas();
     const auto workspace = getLayoutWorkspace();
     const auto monitor = getVisibleKartaMonitor();
     if (syncSpecialWorkspaceVisibilityState(monitor) && workspace && monitor)
@@ -310,7 +309,7 @@ void KartaLayout::prepareForActionContext() {
 }
 
 // Relayout the karta on the monitor currently showing it.
-void KartaLayout::relayoutVisibleKarta(PHLMONITOR fallbackMonitor) {
+void KartaLayout::relayoutVisibleKarta(const PHLMONITOR& fallbackMonitor) {
     const auto workspace = getLayoutWorkspace();
     const auto monitor = getVisibleKartaMonitor(fallbackMonitor);
     if (workspace && monitor)
@@ -318,7 +317,7 @@ void KartaLayout::relayoutVisibleKarta(PHLMONITOR fallbackMonitor) {
 }
 
 // Remove an empty lane and repair active-lane state around the removal point.
-bool KartaLayout::dropEmptyLane(LaneNode *laneNode, Lane *preferredLane, PHLMONITOR fallbackMonitor, bool ephemeralOnly) {
+bool KartaLayout::dropEmptyLane(LaneNode *laneNode, Lane *preferredLane, const PHLMONITOR& fallbackMonitor, bool ephemeralOnly) {
     if (!laneNode || !laneNode->data())
         return false;
 
@@ -351,7 +350,7 @@ bool KartaLayout::dropEmptyLane(LaneNode *laneNode, Lane *preferredLane, PHLMONI
 }
 
 // Choose the lane that should become active after a lane was removed.
-Lane *KartaLayout::resolveActiveLaneAfterRemoval(LaneNode *laneNode, PHLWINDOW removedWindow) {
+Lane *KartaLayout::resolveActiveLaneAfterRemoval(LaneNode *laneNode, const PHLWINDOW& removedWindow) {
     const auto workspaceHandle = getLayoutWorkspace();
     if (workspaceHandle) {
         const auto focusedWindow = workspaceHandle->getLastFocusedWindow();
@@ -373,7 +372,7 @@ Lane *KartaLayout::resolveActiveLaneAfterRemoval(LaneNode *laneNode, PHLWINDOW r
 }
 
 // Recalculate every lane inside this karta against one visible monitor.
-void KartaLayout::relayoutKarta(PHLMONITOR monitor, bool honor_fullscreen, bool preserve_restored_geometry) {
+void KartaLayout::relayoutKarta(const PHLMONITOR& monitor, bool honor_fullscreen, bool preserve_restored_geometry) {
     const auto workspace = getLayoutWorkspace();
     if (!workspace || !monitor || lanes.empty())
         return;
@@ -527,7 +526,7 @@ void KartaLayout::recalculate(Layout::eRecalculateReason reason)
     if (!workspace)
         return;
 
-    syncHiddenSpecialWorkspaceKartas();
+    KartaLayoutInternal::sync_hidden_special_workspace_kartas();
     const auto monitor = getVisibleKartaMonitor();
     (void)syncSpecialWorkspaceVisibilityState(monitor);
     if (!monitor)
@@ -630,7 +629,7 @@ void KartaLayout::moveTargetInDirection(SP<Layout::ITarget> t, Math::eDirection 
 // 2. find or create the active lane for this karta
 // 3. let the lane decide where the new window goes locally
 // 4. update the window -> lane cache used by later focus/move operations
-bool KartaLayout::onWindowCreatedTiling(PHLWINDOW window, Math::eDirection)
+bool KartaLayout::onWindowCreatedTiling(const PHLWINDOW& window, Math::eDirection)
 {
     if (!window)
         return false;
@@ -665,7 +664,7 @@ bool KartaLayout::onWindowCreatedTiling(PHLWINDOW window, Math::eDirection)
 }
 
 // Remove a tiled window and delete the lane if it becomes empty.
-void KartaLayout::onWindowRemovedTiling(PHLWINDOW window)
+void KartaLayout::onWindowRemovedTiling(const PHLWINDOW& window)
 {
     const auto windowPtr = static_cast<const void*>(window.get());
     const auto workspace = window ? KartaCore::HyprlandRuntime::windowWorkspaceId(window) : WORKSPACE_INVALID;
@@ -708,13 +707,13 @@ void KartaLayout::onWindowRemovedTiling(PHLWINDOW window)
 }
 
 // Return whether this karta currently manages a given window.
-bool KartaLayout::isWindowTiled(PHLWINDOW window)
+bool KartaLayout::isWindowTiled(const PHLWINDOW& window)
 {
     return getLaneForWindow(window) != nullptr;
 }
 
 // Recalculate only the lane that owns a given window.
-void KartaLayout::recalculateWindow(PHLWINDOW window)
+void KartaLayout::recalculateWindow(const PHLWINDOW& window)
 {
     auto lane = getLaneForWindow(window);
     if (lane == nullptr)

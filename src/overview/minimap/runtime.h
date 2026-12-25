@@ -24,10 +24,10 @@ struct RenderMap {
 void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile = std::nullopt);
 void reset();
 int displayMonitorId();
-bool visible(PHLMONITOR monitor, steady_tp now);
-bool animating(PHLMONITOR monitor, steady_tp now);
+bool visible(const PHLMONITOR& monitor, steady_tp now);
+bool animating(const PHLMONITOR& monitor, steady_tp now);
 double alpha(steady_tp now);
-Map mapForMonitor(PHLMONITOR monitor);
-RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now = std::chrono::steady_clock::now());
+Map mapForMonitor(const PHLMONITOR& monitor);
+RenderMap renderMapForMonitor(const PHLMONITOR& monitor, steady_tp now = std::chrono::steady_clock::now());
 void click(double globalX, double globalY, const Map* precomputedMap = nullptr);
 } // namespace Overview::Minimap

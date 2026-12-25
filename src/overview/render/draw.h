@@ -17,8 +17,8 @@ namespace Overview {
 
 void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderMap, double alpha, double scale, RenderState& state);
 void snapshotBackdropLayers(const Model& model, RenderState& state);
-void snapshotBackdropLayersForMonitor(PHLMONITOR monitor, RenderState& state);
-void enqueueMonitorBackdrop(Render::CRenderContext& ctx, PHLMONITOR monitor, const RenderState& state);
+void snapshotBackdropLayersForMonitor(const PHLMONITOR& monitor, RenderState& state);
+void enqueueMonitorBackdrop(Render::CRenderContext& ctx, const PHLMONITOR& monitor, const RenderState& state);
 void drawSceneMonitor(Render::CRenderContext& ctx, const SceneMonitor& scene, double scale, steady_tp now, RenderState& state);
 
 } // namespace Overview

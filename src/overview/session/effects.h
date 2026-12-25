@@ -9,7 +9,6 @@
 namespace Overview::SessionEffects {
 
 OriginState captureOrigin();
-void        prepareSnapshots();
 WORKSPACEID nextWorkspaceId();
 bool        acceptTarget(const Target& selection);
 bool        restoreOrigin(const OriginState& origin);

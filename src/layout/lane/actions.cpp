@@ -6,7 +6,7 @@
  * and removing windows, moving focus, reordering stacks, and splitting/merging
  * windows between neighboring stacks.
  */
-#include "lane.h"
+#include "layout/lane/internal.h"
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/output/Monitor.hpp>
@@ -17,20 +17,17 @@ using KartaModel::Stack;
 using KartaModel::StackWidth;
 
 // Insert a new window into the active lane as a peer stack.
-void Lane::add_active_window(PHLWINDOW window) {
+void Lane::add_active_window(const PHLWINDOW &window) {
     if (!window)
         return;
 
-    const bool singleWindowWorkspace = stacks.size() == 1 && stacks.first()->data()->size() == 1;
-    if (singleWindowWorkspace)
-        stacks.first()->data()->leave_solo_span(max.w, max.h);
-
-    active = stacks.emplace_after(active, std::make_unique<Stack>(window, max.w, max.h, mode));
-    recalculate_lane_geometry();
+    insert_standalone_stack(std::make_unique<Stack>(window, max.w, max.h, mode),
+                            KartaCore::local_item_forward_direction(mode),
+                            false);
 }
 
 // Remove a window from this lane and keep stack/lane state coherent.
-bool Lane::remove_window(PHLWINDOW window) {
+bool Lane::remove_window(const PHLWINDOW &window) {
     auto *col = getStackForWindow(window);
     auto *c = getStackNode(col);
     if (!col || !c)
@@ -62,7 +59,7 @@ bool Lane::remove_window(PHLWINDOW window) {
 }
 
 // Swap two windows when they both belong to the same stack in this lane.
-bool Lane::swapWindows(PHLWINDOW a, PHLWINDOW b) {
+bool Lane::swapWindows(const PHLWINDOW &a, const PHLWINDOW &b) {
     auto *stackA = getStackForWindow(a);
     auto *stackB = getStackForWindow(b);
     if (!stackA || !stackB || stackA != stackB)
@@ -76,7 +73,7 @@ bool Lane::swapWindows(PHLWINDOW a, PHLWINDOW b) {
 }
 
 // Focus the stack and window that owns the given compositor window.
-void Lane::focus_window(PHLWINDOW window) {
+void Lane::focus_window(const PHLWINDOW &window) {
     auto *stack = getStackForWindow(window);
     auto *stackNode = getStackNode(stack);
     if (!stack || !stackNode)
@@ -132,27 +129,16 @@ void Lane::move_active_stack(Direction dir) {
     if (!active)
         return;
 
-    const auto primaryOrigin = [this](const Stack *stack) {
-        return mode == Mode::Column ? stack->get_geom_y() : stack->get_geom_x();
-    };
-    const auto primarySpan = [this](const Stack *stack) {
-        return mode == Mode::Column ? stack->get_geom_h() : stack->get_geom_w();
-    };
-    const auto setPrimaryOrigin = [this](Stack *stack, double pos) {
-        if (mode == Mode::Column)
-            stack->set_geom_pos(max.x, pos);
-        else
-            stack->set_geom_pos(pos, max.y);
-    };
-
     if (dir == KartaCore::local_item_forward_direction(mode)) {
         if (active != stacks.last()) {
             auto next = active->next();
             auto *activeStack = active->data().get();
             auto *nextStack = next->data().get();
-            const double targetPos = primaryOrigin(nextStack) + primarySpan(nextStack) - primarySpan(activeStack);
-            setPrimaryOrigin(activeStack, targetPos);
-            setPrimaryOrigin(nextStack, targetPos - primarySpan(nextStack));
+            const double nextSpan = LaneInternal::stack_primary_span(nextStack, mode);
+            const double targetPos = LaneInternal::stack_primary_origin(nextStack, mode) + nextSpan
+                - LaneInternal::stack_primary_span(activeStack, mode);
+            LaneInternal::set_stack_primary_position(activeStack, mode, max, targetPos);
+            LaneInternal::set_stack_primary_position(nextStack, mode, max, targetPos - nextSpan);
             stacks.swap(active, next);
         }
     } else if (dir == KartaCore::local_item_backward_direction(mode)) {
@@ -160,9 +146,10 @@ void Lane::move_active_stack(Direction dir) {
             auto prev = active->prev();
             auto *activeStack = active->data().get();
             auto *prevStack = prev->data().get();
-            const double targetPos = primaryOrigin(prevStack);
-            setPrimaryOrigin(activeStack, targetPos);
-            setPrimaryOrigin(prevStack, targetPos + primarySpan(activeStack));
+            const double targetPos = LaneInternal::stack_primary_origin(prevStack, mode);
+            LaneInternal::set_stack_primary_position(activeStack, mode, max, targetPos);
+            LaneInternal::set_stack_primary_position(prevStack, mode, max,
+                                                     targetPos + LaneInternal::stack_primary_span(activeStack, mode));
             stacks.swap(active, prev);
         }
     } else if (dir == KartaCore::stack_item_backward_direction(mode) ||
@@ -173,7 +160,8 @@ void Lane::move_active_stack(Direction dir) {
         case Direction::Begin:
             if (active != stacks.first()) {
                 auto *firstStack = stacks.first()->data().get();
-                setPrimaryOrigin(active->data().get(), primaryOrigin(firstStack));
+                LaneInternal::set_stack_primary_position(active->data().get(), mode, max,
+                                                         LaneInternal::stack_primary_origin(firstStack, mode));
                 stacks.move_before(stacks.first(), active);
             }
             break;
@@ -181,7 +169,10 @@ void Lane::move_active_stack(Direction dir) {
             if (active != stacks.last()) {
                 auto *lastStack = stacks.last()->data().get();
                 auto *activeStack = active->data().get();
-                setPrimaryOrigin(activeStack, primaryOrigin(lastStack) + primarySpan(lastStack) - primarySpan(activeStack));
+                const double targetPos = LaneInternal::stack_primary_origin(lastStack, mode)
+                    + LaneInternal::stack_primary_span(lastStack, mode)
+                    - LaneInternal::stack_primary_span(activeStack, mode);
+                LaneInternal::set_stack_primary_position(activeStack, mode, max, targetPos);
                 stacks.move_after(stacks.last(), active);
             }
             break;
@@ -234,20 +225,13 @@ void Lane::move_active_window_to_adjacent_stack(Direction dir) {
     auto payload = extract_active_window_payload();
     if (!payload)
         return;
-    const auto targetWindowCountBefore = target->data()->size();
 
     // Join the destination stack even when it is karta-fullsize. Expanded
     // stacks already know how to present multiple windows as a fullsize deck,
     // so admitting must not clear that flag or fall back to a sibling stack.
     // Still fit child spans when growing from 1 -> 2 windows so exiting
     // fullsize later does not leave two 100%-tall windows overflowing the stack.
-    active = target;
-    payload.window->set_fullsize_before_join(payload.fullsize);
-    active->data()->admit_window(payload.release_window());
-
-    if (targetWindowCountBefore == 1)
-        active->data()->fit_windows_to_span();
-    recalculate_lane_geometry();
+    admit_payload_into_stack(target, std::move(payload));
 }
 
 void Lane::move_active_window_to_new_stack(Direction dir) {
@@ -267,27 +251,11 @@ void Lane::move_active_window_to_new_stack(Direction dir) {
 
     // The leftover deck keeps its fullsize flag; the expelled window gets back
     // the fullsize state it had before joining this stack.
-    auto *sourceNode = active;
-    sourceStack = sourceNode->data().get();
     auto payload = extract_active_window_payload();
     if (!payload)
         return;
-    const auto restoreFullsize = payload.fullsize;
-    auto stack = create_stack_from_payload(std::move(payload));
-    if (!stack)
-        return;
-    auto *stackPtr = stack.get();
-
-    StackNode *inserted = nullptr;
-    if (dir == backward) {
-        inserted = stacks.emplace_before(sourceNode, std::move(stack));
-    } else {
-        inserted = stacks.emplace_after(sourceNode, std::move(stack));
-    }
-    if (restoreFullsize)
-        (void)stackPtr->toggle_fullscreen(max);
-    position_stack_relative_to_reference(stackPtr, sourceStack, dir);
-
-    active = inserted;
-    recalculate_lane_geometry();
+    const bool restoreFullsize = payload.fullsize;
+    insert_standalone_stack(create_stack_from_payload(std::move(payload)),
+                            dir,
+                            restoreFullsize);
 }

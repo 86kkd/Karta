@@ -10,44 +10,26 @@
 
 #include "core/direction.h"
 #include "core/types.h"
+#include "overview/ids.h"
 
 namespace OverviewLogic {
 
-using WorkspaceId = int64_t;
-
-constexpr WorkspaceId WORKSPACE_ID_INVALID = -1;
-constexpr int         MONITOR_ID_INVALID = -1;
-
 struct TargetCandidate {
-    int               monitorId = MONITOR_ID_INVALID;
+    int            monitorId = Overview::INVALID_MONITOR_ID;
     KartaCore::Box box;
 };
 
 struct KartaTargetCandidate {
-    int               kartaId = -1;
-    int               monitorId = MONITOR_ID_INVALID;
+    int            kartaId = Overview::INVALID_KARTA_ID;
+    int            monitorId = Overview::INVALID_MONITOR_ID;
     KartaCore::Box box;
     // Nonzero keys group windows belonging to the same stack.
-    uintptr_t         stackId = 0;
-    bool              stackActive = false;
-};
-
-enum class AcceptActionType {
-    FocusMonitor,
-    Workspace,
-    ToggleSpecialWorkspace,
-};
-
-struct AcceptAction {
-    AcceptActionType type = AcceptActionType::Workspace;
-    int              monitorId = MONITOR_ID_INVALID;
-    WorkspaceId      workspaceId = WORKSPACE_ID_INVALID;
+    uintptr_t      stackId = 0;
+    bool           stackActive = false;
 };
 
 std::optional<size_t> pickTargetIndex(const std::vector<TargetCandidate>& targets, size_t currentIndex, Direction direction);
 std::optional<size_t> pickTargetIndexInKarta(const std::vector<KartaTargetCandidate>& targets, size_t currentIndex,
                                               Direction direction);
-std::vector<AcceptAction> buildWorkspaceAcceptPlan(int monitorId, WorkspaceId workspaceId, bool specialWorkspace);
-std::vector<AcceptAction> buildEmptyAcceptPlan(int monitorId, WorkspaceId workspaceId);
 
 } // namespace OverviewLogic

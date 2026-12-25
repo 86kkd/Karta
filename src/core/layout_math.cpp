@@ -39,10 +39,6 @@ double choose_anchor_y(bool has_next, bool has_prev, double active_height, doubl
     return visible_box.y;
 }
 
-double center_span(double origin, double outer_span, double inner_span) {
-    return origin + 0.5 * (outer_span - inner_span);
-}
-
 LocalRenderInterval rendered_local_interval(double local_pos, double local_size,
                                             double border, double gap_before, double gap_after) {
     const auto start = local_pos + border + gap_before;

@@ -10,9 +10,6 @@
 
 namespace {
 
-constexpr WORKSPACEID INVALID_WORKSPACE_ID = static_cast<WORKSPACEID>(-1);
-constexpr MONITORID INVALID_MONITOR_ID = static_cast<MONITORID>(-1);
-
 template <typename T>
 SP<T> make_opaque_handle() {
     return reinterpretPointerCast<T>(makeShared<int>(0));
@@ -20,24 +17,23 @@ SP<T> make_opaque_handle() {
 
 struct FakeSessionEffectsRuntime final : Overview::SessionEffects::Runtime {
     struct MonitorState {
-        MONITORID id = INVALID_MONITOR_ID;
+        MONITORID id = Overview::INVALID_MONITOR_ID;
     };
 
     struct WorkspaceState {
-        WORKSPACEID id = INVALID_WORKSPACE_ID;
-        MONITORID monitorId = INVALID_MONITOR_ID;
+        WORKSPACEID id = Overview::INVALID_WORKSPACE_ID;
+        MONITORID monitorId = Overview::INVALID_MONITOR_ID;
         bool special = false;
         PHLWINDOW lastFocusedWindow = nullptr;
         PHLMONITOR visibleMonitor = nullptr;
-        bool snapshotPrepared = false;
     };
 
     struct WindowState {
-        MONITORID monitorId = INVALID_MONITOR_ID;
+        MONITORID monitorId = Overview::INVALID_MONITOR_ID;
         bool mapped = true;
     };
 
-    WORKSPACEID currentWorkspace = INVALID_WORKSPACE_ID;
+    WORKSPACEID currentWorkspace = Overview::INVALID_WORKSPACE_ID;
     PHLMONITOR focusedMonitor = nullptr;
     bool focusMonitorWorkspaceResult = true;
     bool switchToWindowResult = true;
@@ -50,14 +46,14 @@ struct FakeSessionEffectsRuntime final : Overview::SessionEffects::Runtime {
     std::unordered_map<WORKSPACEID, PHLWORKSPACE> workspacesById;
     std::vector<PHLWORKSPACE> workspaceOrder;
 
-    mutable MONITORID lastFocusedMonitorId = INVALID_MONITOR_ID;
-    mutable WORKSPACEID lastFocusedWorkspaceId = INVALID_WORKSPACE_ID;
-    mutable WORKSPACEID lastFallbackWorkspaceId = INVALID_WORKSPACE_ID;
+    mutable MONITORID lastFocusedMonitorId = Overview::INVALID_MONITOR_ID;
+    mutable WORKSPACEID lastFocusedWorkspaceId = Overview::INVALID_WORKSPACE_ID;
+    mutable WORKSPACEID lastFallbackWorkspaceId = Overview::INVALID_WORKSPACE_ID;
     mutable bool lastRequireMonitorFocus = true;
     mutable bool lastFocusWarpCursor = false;
     mutable const char* lastFocusContext = nullptr;
     mutable const void* lastSyncedWindow = nullptr;
-    mutable MONITORID lastSyncedMonitorId = INVALID_MONITOR_ID;
+    mutable MONITORID lastSyncedMonitorId = Overview::INVALID_MONITOR_ID;
     mutable const void* lastSwitchedWindow = nullptr;
     mutable bool lastSwitchWarpCursor = false;
 
@@ -83,59 +79,54 @@ struct FakeSessionEffectsRuntime final : Overview::SessionEffects::Runtime {
         return focusedMonitor;
     }
 
-    MONITORID monitorId(PHLMONITOR monitor) const override {
+    MONITORID monitorId(const PHLMONITOR& monitor) const override {
         const auto it = monitors.find(monitor.get());
-        return it == monitors.end() ? INVALID_MONITOR_ID : it->second.id;
+        return it == monitors.end() ? static_cast<MONITORID>(Overview::INVALID_MONITOR_ID) : it->second.id;
     }
 
-    WORKSPACEID workspaceId(PHLWORKSPACE workspace) const override {
+    WORKSPACEID workspaceId(const PHLWORKSPACE& workspace) const override {
         const auto it = workspaces.find(workspace.get());
-        return it == workspaces.end() ? INVALID_WORKSPACE_ID : it->second.id;
+        return it == workspaces.end() ? Overview::INVALID_WORKSPACE_ID : it->second.id;
     }
 
-    MONITORID workspaceMonitorId(PHLWORKSPACE workspace) const override {
+    MONITORID workspaceMonitorId(const PHLWORKSPACE& workspace) const override {
         const auto it = workspaces.find(workspace.get());
-        return it == workspaces.end() ? INVALID_MONITOR_ID : it->second.monitorId;
+        return it == workspaces.end() ? static_cast<MONITORID>(Overview::INVALID_MONITOR_ID) : it->second.monitorId;
     }
 
-    bool isWorkspaceSpecial(PHLWORKSPACE workspace) const override {
+    bool isWorkspaceSpecial(const PHLWORKSPACE& workspace) const override {
         const auto it = workspaces.find(workspace.get());
         return it != workspaces.end() && it->second.special;
     }
 
-    PHLWINDOW workspaceLastFocusedWindow(PHLWORKSPACE workspace) const override {
+    PHLWINDOW workspaceLastFocusedWindow(const PHLWORKSPACE& workspace) const override {
         const auto it = workspaces.find(workspace.get());
         return it == workspaces.end() ? nullptr : it->second.lastFocusedWindow;
     }
 
-    MONITORID windowMonitorId(PHLWINDOW window) const override {
+    MONITORID windowMonitorId(const PHLWINDOW& window) const override {
         const auto it = windows.find(window.get());
-        return it == windows.end() ? INVALID_MONITOR_ID : it->second.monitorId;
+        return it == windows.end() ? static_cast<MONITORID>(Overview::INVALID_MONITOR_ID) : it->second.monitorId;
     }
 
-    bool isWindowMapped(PHLWINDOW window) const override {
+    bool isWindowMapped(const PHLWINDOW& window) const override {
         const auto it = windows.find(window.get());
         return it != windows.end() && it->second.mapped;
     }
 
-    PHLMONITOR visibleMonitorForWorkspace(PHLWORKSPACE workspace) const override {
+    PHLMONITOR visibleMonitorForWorkspace(const PHLWORKSPACE& workspace) const override {
         const auto it = workspaces.find(workspace.get());
         return it == workspaces.end() ? nullptr : it->second.visibleMonitor;
     }
 
-    void syncKartaTargetWindow(PHLWORKSPACE workspace, PHLWINDOW window, MONITORID monitorId) const override {
+    void syncKartaTargetWindow(const PHLWORKSPACE& workspace, const PHLWINDOW& window, MONITORID monitorId) const override {
         callLog.emplace_back("sync_karta_target_window");
         lastFocusedWorkspaceId = workspaceId(workspace);
         lastSyncedWindow = window ? static_cast<const void*>(window.get()) : nullptr;
         lastSyncedMonitorId = monitorId;
     }
 
-    void prepareWorkspaceSnapshot(PHLWORKSPACE workspace) const override {
-        callLog.emplace_back("prepare_workspace_snapshot");
-        workspaces[workspace.get()].snapshotPrepared = true;
-    }
-
-    bool focusMonitorWorkspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId,
+    bool focusMonitorWorkspace(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallbackWorkspaceId,
                                bool requireMonitorFocus, const char* context, bool warpCursor) const override {
         callLog.emplace_back("focus_monitor_workspace");
         lastFocusedMonitorId = monitorId(monitor);
@@ -147,7 +138,7 @@ struct FakeSessionEffectsRuntime final : Overview::SessionEffects::Runtime {
         return focusMonitorWorkspaceResult;
     }
 
-    bool switchToWindow(PHLWINDOW window, bool warpCursor) const override {
+    bool switchToWindow(const PHLWINDOW& window, bool warpCursor) const override {
         callLog.emplace_back("switch_to_window");
         lastSwitchedWindow = window ? static_cast<const void*>(window.get()) : nullptr;
         lastSwitchWarpCursor = warpCursor;
@@ -273,7 +264,7 @@ void test_accept_empty_workspace_target_only_focuses_workspace() {
                 "acceptTarget accepts synthetic empty-workspace targets");
     expect_eq(runtime.lastFocusedMonitorId, static_cast<MONITORID>(4),
               "empty workspace accept focuses the requested monitor");
-    expect_eq(runtime.lastFocusedWorkspaceId, static_cast<WORKSPACEID>(INVALID_WORKSPACE_ID),
+    expect_eq(runtime.lastFocusedWorkspaceId, Overview::INVALID_WORKSPACE_ID,
               "empty workspace accept does not require a live workspace object");
     expect_eq(runtime.lastFallbackWorkspaceId, static_cast<WORKSPACEID>(12),
               "empty workspace accept forwards the synthetic workspace id as fallback");
@@ -366,16 +357,11 @@ void test_capture_origin_prefers_last_focused_window_and_visible_monitor() {
               "captureOrigin keeps the last focused window");
 }
 
-void test_prepare_snapshots_and_next_workspace_id_use_all_workspaces() {
+void test_next_workspace_id_uses_all_workspaces() {
     FakeSessionEffectsRuntime runtime;
-    const auto workspaceA = runtime.addWorkspace(2, 1);
-    const auto workspaceB = runtime.addWorkspace(7, 2);
+    (void)runtime.addWorkspace(2, 1);
+    (void)runtime.addWorkspace(7, 2);
 
-    Overview::SessionEffects::prepareSnapshots(runtime);
-    expect_true(runtime.workspaces[workspaceA.get()].snapshotPrepared,
-                "prepareSnapshots visits the first workspace");
-    expect_true(runtime.workspaces[workspaceB.get()].snapshotPrepared,
-                "prepareSnapshots visits the second workspace");
     expect_eq(Overview::SessionEffects::nextWorkspaceId(runtime), static_cast<WORKSPACEID>(8),
               "nextWorkspaceId returns one past the maximum visible workspace id");
 }
@@ -389,5 +375,5 @@ void run_overview_session_effects_tests() {
     test_restore_origin_prefers_original_window_when_still_mapped();
     test_restore_origin_falls_back_to_workspace_when_window_is_unmapped();
     test_capture_origin_prefers_last_focused_window_and_visible_monitor();
-    test_prepare_snapshots_and_next_workspace_id_use_all_workspaces();
+    test_next_workspace_id_uses_all_workspaces();
 }

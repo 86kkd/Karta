@@ -261,7 +261,7 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
                 !parse_token(tokens[5], window.memY) ||
                 !parse_token(tokens[6], window.memH))
                 return std::nullopt;
-            currentStack->windows.push_back(std::move(window));
+            currentStack->windows.push_back(window);
             continue;
         }
 

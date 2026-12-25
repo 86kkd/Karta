@@ -26,24 +26,18 @@ struct SceneTarget {
 };
 
 struct SceneWorkspace {
-    KartaCore::Box      box;
-    KartaCore::Box      contentBox;
-    bool                   selected = false;
-    bool                   special = false;
-    std::string            label;
     std::vector<SceneTarget> targets;
 };
 
 struct SceneMonitor {
-    int                      monitorId = INVALID_MONITOR_ID;
-    int                      kartaId = INVALID_KARTA_ID;
-    std::string              monitorName;
-    KartaCore::Box        box;
-    std::vector<SceneWorkspace> workspaces;
-    std::optional<SceneTarget> syntheticTarget;
+    int                           monitorId = INVALID_MONITOR_ID;
+    int                           kartaId = INVALID_KARTA_ID;
+    KartaCore::Box                box;
+    std::vector<SceneWorkspace>   workspaces;
+    std::optional<SceneTarget>    syntheticTarget;
     std::optional<KartaCore::Box> selectionBox;
 };
 
-std::optional<SceneMonitor> buildSceneForMonitor(PHLMONITOR monitor, const Model& model);
+std::optional<SceneMonitor> buildSceneForMonitor(const PHLMONITOR& monitor, const Model& model);
 
 } // namespace Overview

@@ -11,7 +11,7 @@
 
 namespace KartaCore {
 
-ReservedEdges raw_reserved_edges(PHLMONITOR monitor) {
+ReservedEdges raw_reserved_edges(const PHLMONITOR& monitor) {
     if (!monitor)
         return {};
 
@@ -24,14 +24,14 @@ ReservedEdges raw_reserved_edges(PHLMONITOR monitor) {
     };
 }
 
-Hyprutils::Math::Vector2D logical_monitor_size(PHLMONITOR monitor) {
+Hyprutils::Math::Vector2D logical_monitor_size(const PHLMONITOR& monitor) {
     if (!monitor)
         return {};
 
     return monitor->logicalBox().size();
 }
 
-Box logical_monitor_box(PHLMONITOR monitor) {
+Box logical_monitor_box(const PHLMONITOR& monitor) {
     if (!monitor)
         return {};
 
@@ -39,22 +39,18 @@ Box logical_monitor_box(PHLMONITOR monitor) {
     return {box.pos(), box.size()};
 }
 
-Box logical_workarea_box(PHLMONITOR monitor, double outerGap) {
+Box logical_workarea_box(const PHLMONITOR& monitor, double outerGap) {
     if (!monitor)
         return {};
 
     // Hyprland's logical box already accounts for transform and scale.
     // Reserved edges and configured gaps are also in logical coordinates.
-    const auto box = monitor->logicalBox();
-    return logical_workarea_box(box.pos(),
-                                box.size(),
-                                box.size(),
-                                WL_OUTPUT_TRANSFORM_NORMAL,
+    return logical_workarea_box(logical_monitor_box(monitor),
                                 raw_reserved_edges(monitor),
                                 outerGap);
 }
 
-KartaBounds compute_karta_bounds(PHLMONITOR monitor) {
+KartaBounds compute_karta_bounds(const PHLMONITOR& monitor) {
     static auto PGAPSINDATA = CConfigValue<Config::IComplexConfigValue>("general:gaps_in");
     static auto PGAPSOUTDATA = CConfigValue<Config::IComplexConfigValue>("general:gaps_out");
     auto* const PGAPSIN = dynamic_cast<Config::CCssGapData*>(PGAPSINDATA.ptr());
@@ -74,7 +70,7 @@ KartaBounds compute_karta_bounds(PHLMONITOR monitor) {
     };
 }
 
-Mode default_mode_for_monitor(PHLMONITOR monitor) {
+Mode default_mode_for_monitor(const PHLMONITOR& monitor) {
     const auto size = logical_monitor_size(monitor);
     return default_mode_for_extent(size.x, size.y);
 }

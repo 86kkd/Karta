@@ -4,29 +4,34 @@
  */
 #include "plugin/dispatch/shared.h"
 
+#include <hyprland/src/Compositor.hpp>
+
 #include "core/core.h"
+#include "core/direction.h"
+#include "layout/karta/internal.h"
 #include "layout/karta/workspace_controller.h"
 #include "model/stack/width.h"
+#include "overview/session/session.h"
 
 namespace dispatchers::detail {
 namespace {
 
 // setwindowsize <n>: size the active stack so `n` stacks share the monitor
 // workarea along the lane axis.
-void dispatch_setwindowsize(std::string arg) {
+void dispatch_setwindowsize(const std::string& arg) {
     const auto count = KartaModel::parse_visible_stack_count(firstDispatchArg(arg));
     if (!count)
         return;
 
     if (const auto action = workspaceLayoutForAction())
-        action.layout->setWindowSize(action.workspace, *count);
+        action.layout->setWindowSize(static_cast<int>(action.workspace), *count);
 }
 
 // movefocus <dir>: move focus inside karta layout, with optional monitor
 // fallback when the active lane cannot move in requested direction.
 // This is the top of the focus path:
 // keybind -> dispatcher parse -> active karta -> `KartaLayout::moveFocus`.
-void dispatch_movefocus(std::string arg) {
+void dispatch_movefocus(const std::string& arg) {
     const auto direction = parsedDirectionArg(arg);
     if (!direction) {
         spdlog::warn("dispatch_movefocus: unsupported arg='{}'", arg);
@@ -43,7 +48,7 @@ void dispatch_movefocus(std::string arg) {
     const auto action = workspaceLayoutForAction();
     if (action) {
         spdlog::info("dispatch_movefocus: arg='{}' workspace={}", arg, action.workspace);
-        action.layout->moveFocus(action.workspace, *direction);
+        action.layout->moveFocus(static_cast<int>(action.workspace), *direction);
         return;
     }
 
@@ -53,7 +58,7 @@ void dispatch_movefocus(std::string arg) {
 
 // focusmonitor <dir>: move monitor focus in normal mode, or move between
 // karta-workspace tiles in overview mode.
-void dispatch_focusmonitor(std::string arg) {
+void dispatch_focusmonitor(const std::string& arg) {
     const auto direction = parsedDirectionArg(arg);
     if (!direction) {
         spdlog::warn("dispatch_focusmonitor: unsupported arg='{}'", arg);
@@ -107,7 +112,7 @@ void dispatch_focusmonitor(std::string arg) {
 // movewindow <dir>: reorder active window inside lane/stack.
 // This is the top of the window-move path:
 // keybind -> dispatcher parse -> active karta -> `KartaLayout::moveWindow`.
-void dispatch_movewindow(std::string arg) {
+void dispatch_movewindow(const std::string& arg) {
     const auto direction = parsedDirectionArg(arg);
     if (!direction) {
         spdlog::warn("dispatch_movewindow: unsupported arg='{}'", arg);
@@ -117,7 +122,7 @@ void dispatch_movewindow(std::string arg) {
     const auto action = workspaceLayoutForAction();
     if (action) {
         spdlog::info("dispatch_movewindow: arg='{}' workspace={}", arg, action.workspace);
-        action.layout->moveWindow(action.workspace, *direction);
+        action.layout->moveWindow(static_cast<int>(action.workspace), *direction);
         return;
     }
 
@@ -125,25 +130,25 @@ void dispatch_movewindow(std::string arg) {
 }
 
 // setmode row|col: switch between row mode and column mode.
-void dispatch_setmode(std::string arg) {
+void dispatch_setmode(const std::string& arg) {
     withParsedModeArgOrWarn("dispatch_setmode", arg, [&](Mode mode) {
         if (const auto action = workspaceLayoutForAction())
-            action.layout->setMode(action.workspace, mode);
+            action.layout->setMode(static_cast<int>(action.workspace), mode);
     });
 }
 
 // togglefullscreen: expand the active karta window to the monitor bounds.
-void dispatch_togglefullscreen(std::string arg) {
+void dispatch_togglefullscreen(const std::string& arg) {
     (void)arg;
     if (const auto action = workspaceLayoutForAction()) {
         spdlog::info("dispatch_togglefullscreen: workspace={}", action.workspace);
-        action.layout->toggleFullscreen(action.workspace);
+        action.layout->toggleFullscreen(static_cast<int>(action.workspace));
     }
 }
 
 // Switch kartas directly via `KartaWorkspaceController` in desktop mode, or
 // update the preview selection when Overview is already open.
-void dispatch_switch_workspace(std::string arg) {
+void dispatch_switch_workspace(const std::string& arg) {
     const auto token = firstDispatchArg(arg);
     const auto direction = KartaCore::parse_direction_arg(token);
     const int number = token == "10" ? 10 :
@@ -170,17 +175,17 @@ void dispatch_switch_workspace(std::string arg) {
     (void)(direction ? controller.switchByDirection(*direction) : controller.switchByNumber(number));
 }
 
-void dispatch_move_window_to_monitor(std::string arg) {
+void dispatch_move_window_to_monitor(const std::string& arg) {
     if (Overview::session().active())
         return;
     const auto direction = parsedDirectionArg(arg);
     if (!direction || !KartaLayoutInternal::direction_to_math(*direction))
         return;
     if (const auto action = workspaceLayoutForAction())
-        action.layout->moveWindowToMonitor(action.workspace, *direction);
+        action.layout->moveWindowToMonitor(static_cast<int>(action.workspace), *direction);
 }
 
-void dispatch_move_window_to_workspace(std::string arg) {
+void dispatch_move_window_to_workspace(const std::string& arg) {
     if (Overview::session().active())
         return;
     const auto direction = parsedDirectionArg(arg);
@@ -190,7 +195,7 @@ void dispatch_move_window_to_workspace(std::string arg) {
     }
 }
 
-void dispatch_swap_window(std::string arg) {
+void dispatch_swap_window(const std::string& arg) {
     if (Overview::session().active())
         return;
     const auto direction = parsedDirectionArg(arg);
@@ -198,7 +203,7 @@ void dispatch_swap_window(std::string arg) {
         return;
     if (const auto action = workspaceLayoutForAction()) {
         spdlog::info("dispatch_swapwindow: arg='{}' workspace={}", arg, action.workspace);
-        action.layout->swapWindow(action.workspace, *direction);
+        action.layout->swapWindow(static_cast<int>(action.workspace), *direction);
     }
 }
 

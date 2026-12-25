@@ -21,11 +21,10 @@
 #include "layout/lane/lane.h"
 #include "layout.h"
 #include "internal.h"
-#include "route.h"
 
 bool KartaLayout::handoffMoveWindowAcrossMonitor(int workspace, Direction direction, Lane *sourceLane,
-                                                  PHLWINDOW currentWindow, PHLMONITOR sourceMonitor,
-                                                  PHLMONITOR targetMonitor, bool silent) {
+                                                  const PHLWINDOW& currentWindow, const PHLMONITOR& sourceMonitor,
+                                                  const PHLMONITOR& targetMonitor, bool silent) {
     if (!sourceLane || !currentWindow || !sourceMonitor || !targetMonitor)
         return false;
     if (!getLaneNode(sourceLane))
@@ -130,9 +129,9 @@ bool KartaLayout::handoffMoveWindowAcrossMonitor(int workspace, Direction direct
     return true;
 }
 
-void KartaLayout::transferMoveWindowToAdjacentLane(Lane *sourceLane, PHLWINDOW currentWindow,
+void KartaLayout::transferMoveWindowToAdjacentLane(Lane *sourceLane, const PHLWINDOW& currentWindow,
                                                     LaneNode *targetLaneNode, Direction direction,
-                                                    PHLMONITOR sourceMonitor, bool silent) {
+                                                    const PHLMONITOR& sourceMonitor, bool silent) {
     if (!sourceLane || !currentWindow || !targetLaneNode)
         return;
     auto *sourceLaneNode = getLaneNode(sourceLane);
@@ -157,8 +156,8 @@ void KartaLayout::transferMoveWindowToAdjacentLane(Lane *sourceLane, PHLWINDOW c
     persistSnapshot();
 }
 
-void KartaLayout::transferMoveWindowToNewLane(Lane *sourceLane, PHLWINDOW currentWindow,
-                                               PHLMONITOR sourceMonitor, Mode mode, Direction direction,
+void KartaLayout::transferMoveWindowToNewLane(Lane *sourceLane, const PHLWINDOW& currentWindow,
+                                               const PHLMONITOR& sourceMonitor, Mode mode, Direction direction,
                                                LaneNode *anchor, bool silent) {
     if (!sourceLane || !currentWindow)
         return;
@@ -248,15 +247,15 @@ void KartaLayout::applyStackWidth(KartaModel::StackWidth width)
     persistSnapshot();
 }
 
-void KartaLayout::moveWindowImpl(int workspace, Lane *lane, PHLWINDOW currentWindow, Direction direction, bool silent) {
+void KartaLayout::moveWindowImpl(int workspace, Lane *lane, const PHLWINDOW& currentWindow, Direction direction, bool silent) {
     if (!lane)
         return;
 
     const auto mode = lane->get_mode();
     const auto sourceMonitor = currentWindow ? KartaCore::HyprlandRuntime::monitorById(currentWindow->monitorID()) : getVisibleKartaMonitor();
     if (!currentWindow || !sourceMonitor) {
-        if (!silent && KartaLayoutInternal::direction_moves_between_lanes(mode, direction))
-            KartaLayoutInternal::dispatch_directional_builtin("movewindow", direction);
+        if (!silent && KartaCore::direction_moves_between_lanes(mode, direction))
+            KartaLayoutInternal::dispatch_builtin_movewindow(direction);
         return;
     }
 
@@ -311,7 +310,7 @@ void KartaLayout::moveWindowImpl(int workspace, Lane *lane, PHLWINDOW currentWin
         if (!handoffMoveWindowAcrossMonitor(workspace, direction, lane, currentWindow, sourceMonitor, targetMonitor, silent)) {
             restoreSilentFocus();
             if (!silent)
-                KartaLayoutInternal::dispatch_directional_builtin("movewindow", direction);
+                KartaLayoutInternal::dispatch_builtin_movewindow(direction);
             return;
         }
         restoreSilentFocus();

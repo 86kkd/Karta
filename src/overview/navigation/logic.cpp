@@ -1,11 +1,9 @@
 /**
  * @file logic.cpp
- * @brief Pure directional-target selection and accept-plan helpers for overview.
+ * @brief Pure directional-target selection helpers for overview.
  *
  * This file is intentionally renderer-free and compositor-free. It answers
- * questions such as:
- * - which target should directional navigation land on?
- * - which ordered dispatcher steps should be executed when the user accepts?
+ * which target directional navigation should land on.
  */
 #include "logic.h"
 
@@ -207,30 +205,6 @@ std::optional<size_t> pickTargetIndexInKarta(const std::vector<KartaTargetCandid
         return std::nullopt;
 
     return originalIndexes[*nextIndex];
-}
-
-std::vector<AcceptAction> buildEmptyAcceptPlan(int monitorId, WorkspaceId workspaceId) {
-    // Empty targets create/focus a workspace but do not need any follow-up
-    // window activation step.
-    return {
-        {.type = AcceptActionType::FocusMonitor, .monitorId = monitorId, .workspaceId = WORKSPACE_ID_INVALID},
-        {.type = AcceptActionType::Workspace, .monitorId = MONITOR_ID_INVALID, .workspaceId = workspaceId},
-    };
-}
-
-std::vector<AcceptAction> buildWorkspaceAcceptPlan(int monitorId, WorkspaceId workspaceId, bool specialWorkspace) {
-    // Existing workspaces always start with monitor focus, then either switch to
-    // a regular workspace or toggle a special workspace on that monitor.
-    auto plan = std::vector<AcceptAction>{
-        {.type = AcceptActionType::FocusMonitor, .monitorId = monitorId, .workspaceId = WORKSPACE_ID_INVALID},
-    };
-
-    plan.push_back({
-        .type = specialWorkspace ? AcceptActionType::ToggleSpecialWorkspace : AcceptActionType::Workspace,
-        .monitorId = MONITOR_ID_INVALID,
-        .workspaceId = workspaceId,
-    });
-    return plan;
 }
 
 } // namespace OverviewLogic

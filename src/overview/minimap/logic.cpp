@@ -3,6 +3,7 @@
  */
 #include "logic.h"
 #include "layout/karta/workspace_controller_logic.h"
+#include "overview/karta_tile_nodes.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -129,18 +130,9 @@ Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore
     if (anchor == kartas.end())
         anchor = kartas.begin();
     const Karta center = *anchor;
-    std::vector<KartaLayoutState::KartaTileNode> nodes;
-    nodes.reserve(kartas.size());
-    for (const auto& c : kartas) {
-        nodes.push_back({
-            .kartaId = c.id,
-            .tileX = c.x,
-            .tileY = c.y,
-            .ephemeral = c.temporary,
-            .synthetic = c.synthetic,
-            .lastActiveOrder = c.lastActiveOrder,
-        });
-    }
+    const auto nodes = Overview::buildKartaTileNodes(kartas, [](const Karta& c) {
+        return Overview::makeKartaTileNode(c.id, c.x, c.y, c.temporary, c.synthetic, c.lastActiveOrder);
+    });
     const auto projected = KartaLayoutState::projectLanePositions(nodes, center.id);
 
     struct LayoutEntry {

@@ -65,11 +65,11 @@ enum class WindowHeight {
 class Window {
 public:
     // Construct model wrapper for a backend window and its initial logical geometry.
-    Window(PHLWINDOW window, double box_h, Mode mode);
+    Window(const PHLWINDOW &window, double box_h, Mode mode);
     ~Window();
     void set_deck_label(DeckLabelEdge edge, double span = 0.0);
     // Access original compositor window handle.
-    PHLWINDOWREF ptr() const;
+    const PHLWINDOWREF &ptr() const;
     // Return logical geometry height used by karta model.
     double get_geom_h() const;
     // Return logical geometry origin used by karta model.
@@ -136,7 +136,7 @@ StackWidth global_stack_width();
 class Stack {
 public:
     // Build a new stack from a compositor window with configuration defaults.
-    Stack(PHLWINDOW cwindow, double maxw, double maxh, Mode mode);
+    Stack(const PHLWINDOW &cwindow, double maxw, double maxh, Mode mode);
     // Build an empty stack that will be populated from a persisted snapshot.
     Stack(double maxw, double maxh, Mode mode);
     // Build a new stack from an existing model window when splitting.
@@ -151,8 +151,8 @@ public:
     size_t size() const;
 
     // Window membership / reorder helpers.
-    bool has_window(PHLWINDOW window) const;
-    bool swap_windows(PHLWINDOW a, PHLWINDOW b);
+    bool has_window(const PHLWINDOW &window) const;
+    bool swap_windows(const PHLWINDOW &a, const PHLWINDOW &b);
     bool swap_active_window_with(Stack &other);
     template <typename Fn>
     void for_each_window(Fn&& fn) const {
@@ -169,9 +169,9 @@ public:
     // Export each window's full logical compositor box before safety clipping.
     std::vector<WindowGeometryEntry> capture_window_boxes(const Vector2D &gap_x, double gap) const;
     // Remove a window and keep active pointer coherent.
-    void remove_window(PHLWINDOW window);
+    void remove_window(const PHLWINDOW &window);
     // Move active pointer to the matching model window.
-    void focus_window(PHLWINDOW window);
+    void focus_window(const PHLWINDOW &window);
 
     // Geometry accessors used by layout composition.
     double get_geom_x() const;
@@ -223,7 +223,7 @@ public:
     // Restore a previously extracted active window next to the current active one.
     void restore_window(std::unique_ptr<Window> window, bool insertBeforeActive);
     // Remove the active model window and transfer ownership to the caller as a unique owner.
-    std::unique_ptr<Window> expel_active(double gap);
+    std::unique_ptr<Window> expel_active();
 
     // Width and height mode inspection + mutation.
     StackWidth get_width() const;
@@ -261,7 +261,7 @@ private:
     // Record focus history only when selection actually changes.
     void activate_window(WindowNode *node);
     // Find the list node that owns a given compositor window.
-    WindowNode *findWindowNode(PHLWINDOW window) const;
+    WindowNode *findWindowNode(const PHLWINDOW &window) const;
     // Shift a window range so the active window stays visible inside the stack viewport.
     void adjust_windows(WindowNode *win, const Vector2D &gap_x, double gap,
                         const KartaCore::Box &visibleBox, const KartaCore::Box &fullBox);

@@ -11,7 +11,7 @@
 
 namespace KartaCore {
 
-inline std::string workspace_selector(PHLWORKSPACE workspace) {
+inline std::string workspace_selector(const PHLWORKSPACE& workspace) {
     if (!workspace)
         return {};
 

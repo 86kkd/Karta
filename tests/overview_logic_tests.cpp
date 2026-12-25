@@ -71,8 +71,8 @@ void test_overview_target_selection_prefers_rendered_neighbor() {
         {0.0, 240.0, 100.0, 80.0},
     };
 
-    const auto leftContent = Overview::buildWorkspaceContentBox({0.0, 0.0, 220.0, 220.0});
-    const auto rightContent = Overview::buildWorkspaceContentBox({240.0, 0.0, 220.0, 220.0});
+    const KartaCore::Box leftContent{0.0, 0.0, 220.0, 220.0};
+    const KartaCore::Box rightContent{240.0, 0.0, 220.0, 220.0};
     const auto leftProjected = Overview::projectGlobalBoxesToContent(workspaceOneBoxes, leftContent, 0.0, 0.0);
     const auto rightProjected = Overview::projectGlobalBoxesToContent(workspaceTwoBoxes, rightContent, 0.0, 0.0);
 
@@ -183,41 +183,6 @@ void test_overview_axis_alignment_tolerance() {
     }
 }
 
-void test_overview_empty_accept_plan() {
-    const auto plan = OverviewLogic::buildEmptyAcceptPlan(7, 42);
-    expect_eq(plan.size(), static_cast<size_t>(2), "overview empty accept plan emits two steps");
-    expect_eq(plan[0].type, OverviewLogic::AcceptActionType::FocusMonitor,
-              "overview empty accept plan focuses the monitor first");
-    expect_eq(plan[0].monitorId, 7, "overview empty accept plan keeps the requested monitor id");
-    expect_eq(plan[1].type, OverviewLogic::AcceptActionType::Workspace,
-              "overview empty accept plan switches workspace second");
-    expect_eq(plan[1].workspaceId, static_cast<OverviewLogic::WorkspaceId>(42),
-              "overview empty accept plan keeps the requested workspace id");
-}
-
-void test_overview_window_accept_plan() {
-    const auto plan = OverviewLogic::buildWorkspaceAcceptPlan(5, 17, false);
-    expect_eq(plan.size(), static_cast<size_t>(2), "overview window accept plan emits two steps");
-    expect_eq(plan[0].type, OverviewLogic::AcceptActionType::FocusMonitor,
-              "overview window accept plan focuses the monitor first");
-    expect_eq(plan[0].monitorId, 5, "overview window accept plan keeps the requested monitor id");
-    expect_eq(plan[1].type, OverviewLogic::AcceptActionType::Workspace,
-              "overview window accept plan switches normal workspace second");
-    expect_eq(plan[1].workspaceId, static_cast<OverviewLogic::WorkspaceId>(17),
-              "overview window accept plan keeps the requested workspace id");
-}
-
-void test_overview_special_workspace_accept_plan() {
-    const auto plan = OverviewLogic::buildWorkspaceAcceptPlan(3, 88, true);
-    expect_eq(plan.size(), static_cast<size_t>(2), "overview special accept plan emits two steps");
-    expect_eq(plan[0].type, OverviewLogic::AcceptActionType::FocusMonitor,
-              "overview special accept plan focuses the monitor first");
-    expect_eq(plan[1].type, OverviewLogic::AcceptActionType::ToggleSpecialWorkspace,
-              "overview special accept plan toggles special workspace second");
-    expect_eq(plan[1].workspaceId, static_cast<OverviewLogic::WorkspaceId>(88),
-              "overview special accept plan keeps the requested workspace id");
-}
-
 } // namespace
 
 void run_overview_logic_tests() {
@@ -228,7 +193,4 @@ void run_overview_logic_tests() {
     test_overview_target_selection_keeps_empty_targets_reachable_in_karta();
     test_overview_axis_alignment_tolerance();
     test_overview_stack_navigation();
-    test_overview_empty_accept_plan();
-    test_overview_window_accept_plan();
-    test_overview_special_workspace_accept_plan();
 }

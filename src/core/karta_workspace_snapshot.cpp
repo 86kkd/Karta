@@ -672,7 +672,7 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
                 !parse_token(tokens[2], member.workspaceId) ||
                 !parse_bool_token(tokens[3], member.special))
                 return std::nullopt;
-            currentKarta->members.push_back(std::move(member));
+            currentKarta->members.push_back(member);
             continue;
         }
 

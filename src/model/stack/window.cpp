@@ -16,7 +16,7 @@ extern HANDLE PHANDLE;
 
 namespace KartaModel {
 
-Window::Window(PHLWINDOW window, double box_h, Mode mode)
+Window::Window(const PHLWINDOW &window, double box_h, Mode mode)
     : window(window),
       box_y(window ? KartaCore::stack_local_origin_for_window(mode, KartaCore::HyprlandRuntime::windowPosition(window)) - KartaCore::HyprlandRuntime::windowBorderSize(window) : 0.0),
       box_h(box_h) {}
@@ -51,7 +51,7 @@ void Window::set_deck_label(DeckLabelEdge edge, double span) {
     labelDecoration->configure(edge, span);
 }
 
-PHLWINDOWREF Window::ptr() const {
+const PHLWINDOWREF &Window::ptr() const {
     return window;
 }
 

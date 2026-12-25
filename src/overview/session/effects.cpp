@@ -18,8 +18,6 @@
 namespace Overview::SessionEffects {
 namespace {
 
-constexpr MONITORID INVALID_MONITOR_ID = static_cast<MONITORID>(-1);
-
 class HyprlandSessionEffectsRuntime final : public Runtime {
   public:
     WORKSPACEID currentWorkspaceId() const override {
@@ -52,39 +50,39 @@ class HyprlandSessionEffectsRuntime final : public Runtime {
         return g_pCompositor ? KartaCore::HyprlandRuntime::monitorForKeyboardAction() : nullptr;
     }
 
-    MONITORID monitorId(PHLMONITOR monitor) const override {
-        return monitor ? monitor->m_id : INVALID_MONITOR_ID;
+    MONITORID monitorId(const PHLMONITOR& monitor) const override {
+        return monitor ? monitor->m_id : static_cast<MONITORID>(INVALID_MONITOR_ID);
     }
 
-    WORKSPACEID workspaceId(PHLWORKSPACE workspace) const override {
-        return workspace ? KartaCore::HyprlandRuntime::workspaceId(workspace) : WORKSPACE_INVALID;
+    WORKSPACEID workspaceId(const PHLWORKSPACE& workspace) const override {
+        return workspace ? KartaCore::HyprlandRuntime::workspaceId(workspace) : INVALID_WORKSPACE_ID;
     }
 
-    MONITORID workspaceMonitorId(PHLWORKSPACE workspace) const override {
-        return workspace ? workspace->monitorID() : INVALID_MONITOR_ID;
+    MONITORID workspaceMonitorId(const PHLWORKSPACE& workspace) const override {
+        return workspace ? workspace->monitorID() : static_cast<MONITORID>(INVALID_MONITOR_ID);
     }
 
-    bool isWorkspaceSpecial(PHLWORKSPACE workspace) const override {
+    bool isWorkspaceSpecial(const PHLWORKSPACE& workspace) const override {
         return workspace && KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace);
     }
 
-    PHLWINDOW workspaceLastFocusedWindow(PHLWORKSPACE workspace) const override {
+    PHLWINDOW workspaceLastFocusedWindow(const PHLWORKSPACE& workspace) const override {
         return workspace ? workspace->getLastFocusedWindow() : nullptr;
     }
 
-    MONITORID windowMonitorId(PHLWINDOW window) const override {
-        return window ? window->monitorID() : INVALID_MONITOR_ID;
+    MONITORID windowMonitorId(const PHLWINDOW& window) const override {
+        return window ? window->monitorID() : static_cast<MONITORID>(INVALID_MONITOR_ID);
     }
 
-    bool isWindowMapped(PHLWINDOW window) const override {
+    bool isWindowMapped(const PHLWINDOW& window) const override {
         return window && window->mapped();
     }
 
-    PHLMONITOR visibleMonitorForWorkspace(PHLWORKSPACE workspace) const override {
+    PHLMONITOR visibleMonitorForWorkspace(const PHLWORKSPACE& workspace) const override {
         return KartaLayoutInternal::visible_monitor_for_workspace(workspace);
     }
 
-    void syncKartaTargetWindow(PHLWORKSPACE workspace, PHLWINDOW window, MONITORID monitorId) const override {
+    void syncKartaTargetWindow(const PHLWORKSPACE& workspace, const PHLWINDOW& window, MONITORID monitorId) const override {
         if (!workspace || !window)
             return;
 
@@ -96,24 +94,13 @@ class HyprlandSessionEffectsRuntime final : public Runtime {
         layout->recalculateMonitor(monitorId);
     }
 
-    void prepareWorkspaceSnapshot(PHLWORKSPACE workspace) const override {
-        if (!workspace)
-            return;
-
-        auto* layout = KartaLayoutInternal::get_karta_for_workspace(KartaCore::HyprlandRuntime::workspaceId(workspace));
-        if (!layout)
-            return;
-
-        layout->prepareForOverviewSnapshot();
-    }
-
-    bool focusMonitorWorkspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId,
+    bool focusMonitorWorkspace(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallbackWorkspaceId,
                                bool requireMonitorFocus, const char* context, bool warpCursor) const override {
         return KartaLayoutInternal::focus_monitor_workspace(monitor, workspace, fallbackWorkspaceId,
                                                             requireMonitorFocus, context, warpCursor);
     }
 
-    bool switchToWindow(PHLWINDOW window, bool warpCursor) const override {
+    bool switchToWindow(const PHLWINDOW& window, bool warpCursor) const override {
         return KartaLayoutInternal::switch_to_window(window, warpCursor);
     }
 };
@@ -127,10 +114,6 @@ Runtime& runtime() {
 
 OriginState captureOrigin() {
     return captureOrigin(runtime());
-}
-
-void prepareSnapshots() {
-    prepareSnapshots(runtime());
 }
 
 WORKSPACEID nextWorkspaceId() {

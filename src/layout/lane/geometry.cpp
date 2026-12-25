@@ -6,7 +6,7 @@
  * checks, anchor selection, fullscreen/maximize layout, and the final relayout
  * pass that keeps the active stack visible.
  */
-#include "lane.h"
+#include "layout/lane/internal.h"
 
 #include <cmath>
 #include <sstream>
@@ -23,30 +23,14 @@
 using KartaCore::Box;
 using KartaModel::Stack;
 using KartaModel::StackWidth;
+using LaneInternal::box_primary_end;
+using LaneInternal::box_primary_origin;
+using LaneInternal::box_primary_span;
+using LaneInternal::set_stack_primary_position;
+using LaneInternal::stack_primary_origin;
+using LaneInternal::stack_primary_span;
 
 namespace {
-// Read/write helpers in this anonymous namespace keep the later relayout code
-// phrased in terms of the lane "primary" axis. For column mode that axis is Y;
-// for row mode it is X.
-double stack_primary_origin(const Stack *stack, Mode mode) {
-    return mode == Mode::Column ? stack->get_geom_y() : stack->get_geom_x();
-}
-
-double stack_primary_span(const Stack *stack, Mode mode) {
-    return mode == Mode::Column ? stack->get_geom_h() : stack->get_geom_w();
-}
-
-double visible_primary_origin(const KartaCore::Box &visible_box, Mode mode) {
-    return mode == Mode::Column ? visible_box.y : visible_box.x;
-}
-
-double visible_primary_span(const KartaCore::Box &visible_box, Mode mode) {
-    return mode == Mode::Column ? visible_box.h : visible_box.w;
-}
-
-double visible_primary_end(const KartaCore::Box &visible_box, Mode mode) {
-    return visible_primary_origin(visible_box, mode) + visible_primary_span(visible_box, mode);
-}
 
 KartaCore::Box primary_interval_box(const KartaCore::Box &base_box, Mode mode, double start, double end) {
     auto box = base_box;
@@ -70,17 +54,7 @@ double hidden_reserved_primary_delta(const KartaCore::Box &full_box,
     if (projected.visible)
         return 0.0;
 
-    return visible_primary_origin(projected.committed, mode) - visible_primary_origin(renderedBox, mode);
-}
-
-void set_stack_primary_position(Stack *stack, Mode mode, const KartaCore::Box &visible_box, double primary_pos) {
-    if (!stack)
-        return;
-
-    if (mode == Mode::Column)
-        stack->set_geom_pos(visible_box.x, primary_pos);
-    else
-        stack->set_geom_pos(primary_pos, visible_box.y);
+    return box_primary_origin(projected.committed, mode) - box_primary_origin(renderedBox, mode);
 }
 
 KartaCore::LocalRenderInterval stack_rendered_primary_interval(Stack *stack, Mode mode,
@@ -106,8 +80,8 @@ bool projected_stack_intersects_visible_box(const Stack *stack, const double pro
 
     const auto projected_end = projected_pos + stack_primary_span(stack, mode);
     return KartaCore::Interval::intersects(projected_pos, projected_end,
-                                              visible_primary_origin(visible_box, mode),
-                                              visible_primary_end(visible_box, mode));
+                                              box_primary_origin(visible_box, mode),
+                                              box_primary_end(visible_box, mode));
 }
 
 } // namespace viewport
@@ -157,7 +131,7 @@ double initialize_active_stack_geometry(ListNode<std::unique_ptr<Stack>> *active
         Stack *next = active->next()->data().get();
         active_pos = stack_primary_origin(next, mode) - active_span;
     } else {
-        active_pos = visible_primary_origin(visible_box, mode) + 0.5 * (visible_primary_span(visible_box, mode) - active_span);
+        active_pos = box_primary_origin(visible_box, mode) + 0.5 * (box_primary_span(visible_box, mode) - active_span);
     }
 
     active->data()->set_init();
@@ -179,7 +153,7 @@ Vector2D Lane::predict_window_size() const {
 }
 
 // Refresh lane bounds from the monitor workarea and gap configuration.
-void Lane::update_sizes(PHLMONITOR monitor) {
+void Lane::update_sizes(const PHLMONITOR &monitor) {
     if (!monitor)
         return;
 
@@ -265,9 +239,9 @@ void Lane::recalculate_lane_geometry() {
                   max.w,
                   max.h,
                   logging::summarize_stacks(stacks, mode));
-    const auto viewportStart = visible_primary_origin(max, mode);
-    const auto visibleSpan = visible_primary_span(max, mode);
-    const auto viewportEnd = visible_primary_end(max, mode);
+    const auto viewportStart = box_primary_origin(max, mode);
+    const auto visibleSpan = box_primary_span(max, mode);
+    const auto viewportEnd = box_primary_end(max, mode);
 
     // Pin oversized stacks unconditionally so repeated relayouts cannot oscillate.
     if (activeSpan >= visibleSpan) {
@@ -354,10 +328,10 @@ void Lane::adjust_stacks(StackNode *stack) {
 
     stack->data()->set_init();
 
-    const auto viewportStart = visible_primary_origin(max, mode);
-    const auto viewportEnd = visible_primary_end(max, mode);
-    const auto reservedBefore = std::max(0.0, viewportStart - visible_primary_origin(full, mode));
-    const auto reservedAfter = std::max(0.0, visible_primary_end(full, mode) - viewportEnd);
+    const auto viewportStart = box_primary_origin(max, mode);
+    const auto viewportEnd = box_primary_end(max, mode);
+    const auto reservedBefore = std::max(0.0, viewportStart - box_primary_origin(full, mode));
+    const auto reservedAfter = std::max(0.0, box_primary_end(full, mode) - viewportEnd);
     size_t shiftedBefore = 0;
     size_t shiftedAfter = 0;
 

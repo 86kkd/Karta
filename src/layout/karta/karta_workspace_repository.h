@@ -96,13 +96,13 @@ class KartaWorkspaceRepository {
 
   private:
     std::string repositoryPath() const;
-    std::vector<int> occupiedWorkspaceIds(PHLWINDOW excludingWindow = nullptr,
+    std::vector<int> occupiedWorkspaceIds(const PHLWINDOW& excludingWindow = nullptr,
                                           std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt) const;
     bool reconcileEmptyKartas(bool dropInactive,
-                              PHLWINDOW excludingWindow = nullptr,
+                              const PHLWINDOW& excludingWindow = nullptr,
                               std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt,
                               bool persist = true);
-    void handleVisibleWorkspaceChange(PHLWORKSPACE workspace);
+    void handleVisibleWorkspaceChange(const PHLWORKSPACE& workspace);
     void recordActiveKarta(int kartaId);
     void pruneActiveOrderHistory();
     uint64_t activeOrderFor(int kartaId) const;

@@ -12,7 +12,7 @@
  * - payload helpers explain how an active window leaves and re-enters a lane
  * - geometry setters describe how a lane reacts when the karta moves/resizes
  */
-#include "lane.h"
+#include "layout/lane/internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -41,13 +41,9 @@ Box page_aligned_full_box(const Box &full_box, const Box &max_box) {
     return aligned;
 }
 
-bool direction_inserts_before(Direction direction) {
-    return direction == Direction::Left || direction == Direction::Up || direction == Direction::Begin;
-}
-
 } // namespace
 
-Lane::Lane(PHLWINDOW window) {
+Lane::Lane(const PHLWINDOW &window) {
     if (!window)
         return;
 
@@ -59,7 +55,7 @@ Lane::Lane(PHLWINDOW window) {
     update_sizes(monitor);
 }
 
-Lane::Lane(PHLMONITOR monitor, Mode laneMode)
+Lane::Lane(const PHLMONITOR &monitor, Mode laneMode)
     : mode(laneMode) {
     if (monitor)
         update_sizes(monitor);
@@ -67,7 +63,7 @@ Lane::Lane(PHLMONITOR monitor, Mode laneMode)
 
 Lane::~Lane() = default;
 
-Stack *Lane::getStackForWindow(PHLWINDOW window) const {
+Stack *Lane::getStackForWindow(const PHLWINDOW &window) const {
     if (!window)
         return nullptr;
 
@@ -111,7 +107,7 @@ void Lane::set_ephemeral(bool value) {
     ephemeral = value;
 }
 
-bool Lane::has_window(PHLWINDOW window) const {
+bool Lane::has_window(const PHLWINDOW &window) const {
     return getStackForWindow(window) != nullptr;
 }
 
@@ -131,7 +127,7 @@ PHLWINDOW Lane::get_active_window() const {
     return active->data()->get_active_window();
 }
 
-bool Lane::is_active(PHLWINDOW window) const {
+bool Lane::is_active(const PHLWINDOW &window) const {
     return get_active_window() == window;
 }
 
@@ -196,7 +192,7 @@ ActiveWindowPayload Lane::extract_active_window_payload() {
     payload.primarySpan = stack_primary_span_for_transfer(stack);
     const auto stackExpanded = stack->expanded();
 
-    payload.window = stack->expel_active(gap);
+    payload.window = stack->expel_active();
     if (!payload.window)
         return {};
     payload.fullsize = payload.window->get_fullsize_before_join().value_or(stackExpanded);
@@ -224,7 +220,7 @@ double Lane::stack_primary_span_for_transfer(const Stack *stack) const {
     // Preset-width stacks can recompute their span from the destination lane's
     // bounds. Only free-width stacks need to carry an explicit axis span.
     if (!stack->get_width().is_free())
-        return mode == Mode::Column ? max.h : max.w;
+        return LaneInternal::box_primary_span(max, mode);
 
     return stack->transfer_primary_span();
 }
@@ -240,16 +236,17 @@ std::unique_ptr<Stack> Lane::create_stack_from_payload(ActiveWindowPayload paylo
     if (!window)
         return nullptr;
 
-    window->set_geom_h(mode == Mode::Column ? max.w : max.h);
-    window->set_geom_y(mode == Mode::Column ? max.x : max.y);
+    window->set_geom_h(LaneInternal::box_cross_span(max, mode));
+    window->set_geom_y(LaneInternal::box_cross_origin(max, mode));
 
     // `primarySpan` refers to the lane axis: width in row mode, height in
     // column mode. Keep the name axis-neutral so transfer code reads the same
     // in both orientations.
-    const auto targetPrimarySpan =
+    const double maxPrimary = LaneInternal::box_primary_span(max, mode);
+    const double targetPrimarySpan =
         payload.width.is_free() && payload.primarySpan > 0.0
-            ? std::min(payload.primarySpan, mode == Mode::Column ? max.h : max.w)
-            : (mode == Mode::Column ? max.h : max.w);
+            ? std::min(payload.primarySpan, maxPrimary)
+            : maxPrimary;
     return std::make_unique<Stack>(std::move(window),
                                    payload.width,
                                    mode == Mode::Column ? max.w : targetPrimarySpan,
@@ -261,48 +258,39 @@ void Lane::position_stack_relative_to_reference(Stack *stack, const Stack *refer
     if (!stack || !reference)
         return;
 
-    const bool insertBefore = direction_inserts_before(direction);
-    if (mode == Mode::Column) {
-        const auto y = insertBefore
-            ? reference->get_geom_y() - stack->get_geom_h()
-            : reference->get_geom_y() + reference->get_geom_h();
-        stack->set_geom_pos(max.x, y);
-        return;
-    }
-
-    const auto x = insertBefore
-        ? reference->get_geom_x() - stack->get_geom_w()
-        : reference->get_geom_x() + reference->get_geom_w();
-    stack->set_geom_pos(x, max.y);
+    const double refOrigin = LaneInternal::stack_primary_origin(reference, mode);
+    const double targetOrigin = LaneInternal::direction_inserts_before(direction)
+        ? refOrigin - LaneInternal::stack_primary_span(stack, mode)
+        : refOrigin + LaneInternal::stack_primary_span(reference, mode);
+    LaneInternal::set_stack_primary_position(stack, mode, max, targetOrigin);
 }
 
-void Lane::insert_window_payload(ActiveWindowPayload payload, Direction direction) {
-    if (!payload)
+void Lane::admit_payload_into_stack(StackNode *target, ActiveWindowPayload payload) {
+    if (!target || !payload)
         return;
 
-    // Fullsize destinations accept incoming windows into the same deck so the
-    // expanded flag and restore geometry stay on the original stack.
-    if (active && active->data()->expanded()) {
-        const auto targetWindowCountBefore = active->data()->size();
-        payload.window->set_fullsize_before_join(payload.fullsize);
-        auto window = payload.release_window();
-        if (!window)
-            return;
-        active->data()->admit_window(std::move(window));
-        if (targetWindowCountBefore == 1)
-            active->data()->fit_windows_to_span();
-        recalculate_lane_geometry();
+    const auto targetWindowCountBefore = target->data()->size();
+    payload.window->set_fullsize_before_join(payload.fullsize);
+    auto window = payload.release_window();
+    if (!window)
         return;
-    }
+    active = target;
+    active->data()->admit_window(std::move(window));
+    if (targetWindowCountBefore == 1)
+        active->data()->fit_windows_to_span();
+    recalculate_lane_geometry();
+}
 
-    const bool restoreFullsize = payload.fullsize;
-    const bool singleWindowLane = stacks.size() == 1 && stacks.first()->data()->size() == 1;
-    if (singleWindowLane)
-        stacks.first()->data()->leave_solo_span(max.w, max.h);
-
-    auto stack = create_stack_from_payload(std::move(payload));
+void Lane::insert_standalone_stack(std::unique_ptr<Stack> stack,
+                                   Direction direction,
+                                   bool restoreFullsize,
+                                   bool scaleFreeOverflow) {
     if (!stack)
         return;
+
+    if (stacks.size() == 1 && stacks.first()->data()->size() == 1)
+        stacks.first()->data()->leave_solo_span(max.w, max.h);
+
     auto *stackPtr = stack.get();
     if (restoreFullsize)
         (void)stackPtr->toggle_fullscreen(max);
@@ -319,32 +307,44 @@ void Lane::insert_window_payload(ActiveWindowPayload payload, Direction directio
     // free non-expanded stacks would otherwise overflow the visible lane span.
     auto *current = active;
     auto *currentStack = current->data().get();
+    auto *inserted = LaneInternal::direction_inserts_before(direction)
+        ? stacks.emplace_before(current, std::move(stack))
+        : stacks.emplace_after(current, std::move(stack));
 
-    auto *inserted = stacks.emplace_after(current, std::move(stack));
-    if (direction_inserts_before(direction))
-        stacks.move_before(current, inserted);
-
-    const double maxPrimary = mode == Mode::Column ? max.h : max.w;
-    if (currentStack->get_width().is_free() && !currentStack->expanded() &&
+    if (scaleFreeOverflow &&
+        currentStack->get_width().is_free() && !currentStack->expanded() &&
         stackPtr->get_width().is_free() && !stackPtr->expanded()) {
-        const double currentSpan = mode == Mode::Column ? currentStack->get_geom_h() : currentStack->get_geom_w();
-        const double insertedSpan = mode == Mode::Column ? stackPtr->get_geom_h() : stackPtr->get_geom_w();
+        const double maxPrimary = LaneInternal::box_primary_span(max, mode);
+        const double currentSpan = LaneInternal::stack_primary_span(currentStack, mode);
+        const double insertedSpan = LaneInternal::stack_primary_span(stackPtr, mode);
         const double totalSpan = currentSpan + insertedSpan;
         if (maxPrimary > 0.0 && totalSpan > maxPrimary && currentSpan > 0.0 && insertedSpan > 0.0) {
             const double scale = maxPrimary / totalSpan;
-            if (mode == Mode::Column) {
-                currentStack->set_geom_h(currentSpan * scale);
-                stackPtr->set_geom_h(insertedSpan * scale);
-            } else {
-                currentStack->set_geom_w(currentSpan * scale);
-                stackPtr->set_geom_w(insertedSpan * scale);
-            }
+            LaneInternal::set_stack_primary_span(currentStack, mode, currentSpan * scale);
+            LaneInternal::set_stack_primary_span(stackPtr, mode, insertedSpan * scale);
         }
     }
 
     position_stack_relative_to_reference(stackPtr, currentStack, direction);
     active = inserted;
     recalculate_lane_geometry();
+}
+
+void Lane::insert_window_payload(ActiveWindowPayload payload, Direction direction) {
+    if (!payload)
+        return;
+
+    // Fullsize destinations accept incoming windows into the same deck so the
+    // expanded flag and restore geometry stay on the original stack.
+    if (active && active->data()->expanded()) {
+        admit_payload_into_stack(active, std::move(payload));
+        return;
+    }
+
+    const bool restoreFullsize = payload.fullsize;
+    insert_standalone_stack(create_stack_from_payload(std::move(payload)),
+                            direction,
+                            restoreFullsize);
 }
 
 void Lane::restore_active_window_payload(ActiveWindowPayload payload, const ActiveWindowRestorePlan &plan) {
@@ -358,30 +358,11 @@ void Lane::restore_active_window_payload(ActiveWindowPayload payload, const Acti
         const auto restoreDirection = plan.insertBeforeCurrent
             ? KartaCore::local_item_backward_direction(mode)
             : KartaCore::local_item_forward_direction(mode);
-        if (!active || !active->data()) {
-            insert_window_payload(std::move(payload), restoreDirection);
-            return;
-        }
-
-        if (stacks.size() == 1 && stacks.first()->data()->size() == 1)
-            stacks.first()->data()->leave_solo_span(max.w, max.h);
-
         const bool restoreFullsize = payload.fullsize;
-        auto stack = create_stack_from_payload(std::move(payload));
-        if (!stack)
-            return;
-        auto *stackPtr = stack.get();
-        if (restoreFullsize)
-            (void)stackPtr->toggle_fullscreen(max);
-
-        auto *current = active;
-        auto *currentStack = current->data().get();
-        auto *inserted = plan.insertBeforeCurrent
-            ? stacks.emplace_before(current, std::move(stack))
-            : stacks.emplace_after(current, std::move(stack));
-        position_stack_relative_to_reference(stackPtr, currentStack, restoreDirection);
-        active = inserted;
-        recalculate_lane_geometry();
+        insert_standalone_stack(create_stack_from_payload(std::move(payload)),
+                                restoreDirection,
+                                restoreFullsize,
+                                /*scaleFreeOverflow=*/false);
         return;
     }
 

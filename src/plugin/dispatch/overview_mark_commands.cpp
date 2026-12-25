@@ -6,12 +6,13 @@
 
 #include "core/core.h"
 #include "layout/karta/internal.h"
+#include "overview/session/session.h"
 
 namespace dispatchers::detail {
 namespace {
 
 // toggleoverview: enter or accept the global logical overview session.
-void dispatch_toggleoverview(std::string arg) {
+void dispatch_toggleoverview(const std::string& arg) {
     const auto action = firstDispatchArg(arg);
 
     if (isOverviewCancelArg(action)) {
@@ -37,19 +38,19 @@ void dispatch_toggleoverview(std::string arg) {
 }
 
 // canceloverview: leave the global overview session without accepting.
-void dispatch_canceloverview(std::string arg) {
+void dispatch_canceloverview(const std::string& arg) {
     (void)arg;
     closeOverviewIfActive(false);
 }
 
 // marksadd <name>: save focused window under a named mark.
-void dispatch_marksadd(std::string arg) {
+void dispatch_marksadd(const std::string& arg) {
     if (arg.empty()) {
         spdlog::warn("dispatch_marksadd: empty mark name");
         return;
     }
 
-    withWorkspaceLayout([&](KartaLayout& layout, int workspace) {
+    withWorkspaceLayout([&](KartaLayout& layout, WORKSPACEID workspace) {
         (void)workspace;
         const auto candidate = layout.getNextCandidate(nullptr);
         if (const auto window = candidate ? candidate->window() : nullptr)
@@ -58,12 +59,12 @@ void dispatch_marksadd(std::string arg) {
 }
 
 // marksdelete <name>: remove a stored mark entry by name.
-void dispatch_marksdelete(std::string arg) {
+void dispatch_marksdelete(const std::string& arg) {
     KartaCore::marksRegistry().del(arg);
 }
 
 // marksvisit <name>: focus and activate the marked window if present.
-void dispatch_marksvisit(std::string arg) {
+void dispatch_marksvisit(const std::string& arg) {
     if (arg.empty())
         return;
 
@@ -79,7 +80,7 @@ void dispatch_marksvisit(std::string arg) {
 }
 
 // marksreset: clear all marks.
-void dispatch_marksreset(std::string arg) {
+void dispatch_marksreset(const std::string& arg) {
     (void)arg;
     KartaCore::marksRegistry().reset();
 }

@@ -16,7 +16,7 @@
 
 namespace KartaModel {
 
-Stack::WindowNode *Stack::findWindowNode(PHLWINDOW window) const {
+Stack::WindowNode *Stack::findWindowNode(const PHLWINDOW &window) const {
     if (!window)
         return nullptr;
 
@@ -30,11 +30,11 @@ Stack::WindowNode *Stack::findWindowNode(PHLWINDOW window) const {
     return nullptr;
 }
 
-bool Stack::has_window(PHLWINDOW window) const {
+bool Stack::has_window(const PHLWINDOW &window) const {
     return findWindowNode(window) != nullptr;
 }
 
-bool Stack::swap_windows(PHLWINDOW a, PHLWINDOW b) {
+bool Stack::swap_windows(const PHLWINDOW &a, const PHLWINDOW &b) {
     if (a == b)
         return false;
 
@@ -79,7 +79,7 @@ bool Stack::swap_active_window_with(Stack &other) {
     return true;
 }
 
-void Stack::remove_window(PHLWINDOW window) {
+void Stack::remove_window(const PHLWINDOW &window) {
     auto *win = findWindowNode(window);
     if (!win)
         return;
@@ -108,7 +108,7 @@ void Stack::activate_window(WindowNode *node) {
     active = node;
 }
 
-void Stack::focus_window(PHLWINDOW window) {
+void Stack::focus_window(const PHLWINDOW &window) {
     if (auto *win = findWindowNode(window))
         activate_window(win);
 }
@@ -216,7 +216,7 @@ void Stack::restore_window(std::unique_ptr<Window> window, bool insertBeforeActi
         : windows.emplace_after(active, std::move(window)));
 }
 
-std::unique_ptr<Window> Stack::expel_active(double /*gap*/) {
+std::unique_ptr<Window> Stack::expel_active() {
     if (!active)
         return {};
 

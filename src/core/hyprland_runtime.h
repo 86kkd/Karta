@@ -17,7 +17,7 @@
 
 namespace KartaCore::HyprlandRuntime {
 
-inline WORKSPACEID workspaceId(PHLWORKSPACE workspace) {
+inline WORKSPACEID workspaceId(const PHLWORKSPACE& workspace) {
     if (!workspace)
         return WORKSPACE_INVALID;
 
@@ -58,11 +58,11 @@ inline PHLMONITOR monitorById(MONITORID id) {
     return monitorState ? monitorState->query().id(id).run() : nullptr;
 }
 
-inline WORKSPACEID activeWorkspaceId(PHLMONITOR monitor) {
+inline WORKSPACEID activeWorkspaceId(const PHLMONITOR& monitor) {
     return monitor ? workspaceId(monitor->m_activeWorkspace) : WORKSPACE_INVALID;
 }
 
-inline WORKSPACEID activeSpecialWorkspaceId(PHLMONITOR monitor) {
+inline WORKSPACEID activeSpecialWorkspaceId(const PHLMONITOR& monitor) {
     return monitor ? workspaceId(monitor->m_activeSpecialWorkspace) : WORKSPACE_INVALID;
 }
 
@@ -84,7 +84,7 @@ inline PHLMONITOR monitorForKeyboardAction() {
     return monitorFromCursor();
 }
 
-inline PHLMONITOR monitorInDirection(PHLMONITOR source, Math::eDirection direction) {
+inline PHLMONITOR monitorInDirection(const PHLMONITOR& source, Math::eDirection direction) {
     const auto& monitorState = State::monitorState();
     if (!source || !monitorState)
         return nullptr;
@@ -113,47 +113,47 @@ inline const std::vector<PHLWINDOW>& windows() {
     return windowState ? windowState->windows() : empty;
 }
 
-inline bool isWindowActive(PHLWINDOW window) {
+inline bool isWindowActive(const PHLWINDOW& window) {
     const auto focusState = Desktop::focusState();
     return window && focusState && focusState->isWindowActive(window);
 }
 
-inline WORKSPACEID windowWorkspaceId(PHLWINDOW window) {
+inline WORKSPACEID windowWorkspaceId(const PHLWINDOW& window) {
     return window ? workspaceId(window->m_workspace) : WORKSPACE_INVALID;
 }
 
-inline bool isSpecialWorkspace(PHLWORKSPACE workspace) {
+inline bool isSpecialWorkspace(const PHLWORKSPACE& workspace) {
     return workspace && workspace->type() == Workspace::eWorkspaceType::SPECIAL;
 }
 
-inline Vector2D windowPosition(PHLWINDOW window) {
+inline Vector2D windowPosition(const PHLWINDOW& window) {
     return window ? window->position(Desktop::View::IGeometric::GEOMETRIC_GOAL) : Vector2D{};
 }
 
-inline Vector2D windowSize(PHLWINDOW window) {
+inline Vector2D windowSize(const PHLWINDOW& window) {
     return window ? window->size(Desktop::View::IGeometric::GEOMETRIC_GOAL) : Vector2D{};
 }
 
-inline double windowBorderSize(PHLWINDOW window) {
+inline double windowBorderSize(const PHLWINDOW& window) {
     return window ? window->presentation().borderSize() : 0.0;
 }
 
-inline void setWindowGeometry(PHLWINDOW window, const Vector2D& position, const Vector2D& size) {
+inline void setWindowGeometry(const PHLWINDOW& window, const Vector2D& position, const Vector2D& size) {
     if (window)
         window->setBox(CBox{position, size});
 }
 
-inline bool workspaceHasFullscreen(PHLWORKSPACE workspace) {
+inline bool workspaceHasFullscreen(const PHLWORKSPACE& workspace) {
     const auto& controller = Fullscreen::controller();
     return workspace && controller && controller->hasFullscreen(workspace);
 }
 
-inline bool windowIsFullscreen(PHLWINDOW window) {
+inline bool windowIsFullscreen(const PHLWINDOW& window) {
     const auto& controller = Fullscreen::controller();
     return window && controller && controller->isFullscreen(window);
 }
 
-inline Fullscreen::eFullscreenMode workspaceFullscreenMode(PHLWORKSPACE workspace) {
+inline Fullscreen::eFullscreenMode workspaceFullscreenMode(const PHLWORKSPACE& workspace) {
     const auto& controller = Fullscreen::controller();
     if (!workspace || !controller)
         return Fullscreen::FSMODE_NONE;

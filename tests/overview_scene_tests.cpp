@@ -38,8 +38,8 @@ void test_project_global_boxes_to_content_tracks_workspace_card_position() {
         {120.0, 0.0, 90.0, 80.0},
     };
 
-    const auto leftContent = Overview::buildWorkspaceContentBox({0.0, 0.0, 220.0, 180.0});
-    const auto rightContent = Overview::buildWorkspaceContentBox({260.0, 0.0, 220.0, 180.0});
+    const KartaCore::Box leftContent{0.0, 0.0, 220.0, 180.0};
+    const KartaCore::Box rightContent{260.0, 0.0, 220.0, 180.0};
     const auto leftProjected = Overview::projectGlobalBoxesToContent(source, leftContent, 0.0, 0.0);
     const auto rightProjected = Overview::projectGlobalBoxesToContent(source, rightContent, 0.0, 0.0);
 
@@ -52,7 +52,7 @@ void test_project_global_boxes_to_content_tracks_workspace_card_position() {
     expect_near(leftProjected[0].h, rightProjected[0].h, 1e-9,
                 "off-screen workspace card projection preserves window height");
 
-    const auto farLeftContent = Overview::buildWorkspaceContentBox({-2042.0, 0.0, 220.0, 180.0});
+    const KartaCore::Box farLeftContent{-2042.0, 0.0, 220.0, 180.0};
     const auto farLeftProjected = Overview::projectGlobalBoxesToContent(source, farLeftContent, 0.0, 0.0);
     expect_near(farLeftProjected[0].w, leftProjected[0].w, 1e-9,
                 "negative off-screen workspace card projection preserves window width");
@@ -66,12 +66,6 @@ void test_empty_workspace_preview_box_is_inset() {
     const auto preview = Overview::buildEmptyWorkspacePreviewBox({0.0, 0.0, 240.0, 160.0});
     expect_true(preview.x > 0.0 && preview.y > 0.0, "empty workspace preview is inset from content box");
     expect_true(preview.w < 240.0 && preview.h < 160.0, "empty workspace preview shrinks relative to content box");
-}
-
-void test_workspace_content_box_reserves_header_band() {
-    const auto content = Overview::buildWorkspaceContentBox({10.0, 20.0, 240.0, 160.0});
-    expect_true(content.x > 10.0 && content.y > 20.0, "workspace content box insets from the outer workspace frame");
-    expect_true(content.h < 160.0, "workspace content box reserves header height");
 }
 
 void test_selection_box_includes_empty_workspace_and_synthetic_targets() {
@@ -171,7 +165,6 @@ void run_overview_scene_tests() {
     test_project_boxes_to_content_preserves_order_and_fits_bounds();
     test_project_global_boxes_to_content_tracks_workspace_card_position();
     test_empty_workspace_preview_box_is_inset();
-    test_workspace_content_box_reserves_header_band();
     test_selection_box_includes_empty_workspace_and_synthetic_targets();
     test_clip_texture_quad_crops_uvs_proportionally();
 }

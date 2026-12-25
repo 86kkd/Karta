@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 #include "core/types.h"
+#include "overview/ids.h"
 
 namespace Overview::Minimap {
 enum class MapMode {
@@ -16,7 +17,7 @@ enum class MapMode {
     OverviewCompact,
 };
 struct Karta {
-    int         id = -1;
+    int         id = Overview::INVALID_KARTA_ID;
     int         x = 0;
     int         y = 0;
     bool        temporary = false;

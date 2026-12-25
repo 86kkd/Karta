@@ -20,6 +20,7 @@
 #include "core/hyprland_runtime.h"
 #include "layout/karta/workspace_controller.h"
 #include "layout/karta/workspace_controller_logic.h"
+#include "overview/karta_tile_nodes.h"
 #include "overview/minimap/runtime.h"
 #include "overview/navigation/logic.h"
 #include "overview/navigation/selection.h"
@@ -84,24 +85,18 @@ std::vector<KartaLayoutState::KartaTileNode> karta_tiles_from_model(
     const Model& model,
     const KartaLayoutState::KartaWorkspaceRepository& repo,
     const std::unordered_map<int, uint64_t>& previewActiveOrder) {
-    const auto& graph = model.kartaGraph();
-    std::vector<KartaLayoutState::KartaTileNode> nodes;
-    nodes.reserve(graph.size());
-    for (const auto& entry : graph) {
+    return buildKartaTileNodes(model.kartaGraph(), [&](const KartaGraphNode& entry) {
         const auto record = repo.find(entry.kartaId);
         uint64_t activeOrder = record ? record->lastActiveOrder : 0;
         if (const auto it = previewActiveOrder.find(entry.kartaId); it != previewActiveOrder.end())
             activeOrder = std::max(activeOrder, it->second);
-        nodes.push_back({
-            .kartaId = entry.kartaId,
-            .tileX = entry.tileX,
-            .tileY = entry.tileY,
-            .ephemeral = entry.synthetic || (record && record->ephemeral),
-            .synthetic = entry.synthetic,
-            .lastActiveOrder = activeOrder,
-        });
-    }
-    return nodes;
+        return makeKartaTileNode(entry.kartaId,
+                                 entry.tileX,
+                                 entry.tileY,
+                                 record && record->ephemeral,
+                                 entry.synthetic,
+                                 activeOrder);
+    });
 }
 
 } // namespace
@@ -165,7 +160,7 @@ bool Session::consumeInputHandled(bool released, std::optional<uint32_t> keycode
     return inputHandling_.consume(released, keycode);
 }
 
-void Session::handleWindowClosed(PHLWINDOW window) {
+void Session::handleWindowClosed(const PHLWINDOW& window) {
     if (!active_ || !window)
         return;
 
@@ -214,7 +209,7 @@ void Session::handleWindowClosed(PHLWINDOW window) {
     damageMonitors();
 }
 
-void Session::handleMonitorDisconnected(PHLMONITOR monitor) {
+void Session::handleMonitorDisconnected(const PHLMONITOR& monitor) {
     if (!monitor)
         return;
 
@@ -351,7 +346,7 @@ void Session::open() {
         previewActiveOrder_[viewKartaId_] = ++previewActiveSeq_;
     model_.setOrigin(origin.monitorId, origin.workspaceId, origin.window);
     pendingKartas_.clear();
-    model_.rebuild(repo, pendingKartas_, viewKartaId_);
+    model_.rebuild(repo, pendingKartas_, viewKartaId_, nullptr, INVALID_MONITOR_ID, true);
     if (!selectInitialTarget()) {
         clear();
         spdlog::warn("overview_open: no targets available");

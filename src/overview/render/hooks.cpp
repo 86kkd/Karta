@@ -62,12 +62,12 @@ bool no_overview_modifiers_remaining() {
     return noTransientOverviewModifiersRemaining(keyboard->getModifiers());
 }
 
-void damage_monitor_safe(PHLMONITOR monitor) {
+void damage_monitor_safe(const PHLMONITOR& monitor) {
     if (monitor && g_pHyprRenderer)
         g_pHyprRenderer->damageMonitor(monitor);
 }
 
-void damage_monitor_if_animating(PHLMONITOR monitor, steady_tp now) {
+void damage_monitor_if_animating(const PHLMONITOR& monitor, steady_tp now) {
     if (!monitor || !g_pHyprRenderer)
         return;
 
@@ -94,7 +94,7 @@ void damage_monitor_if_animating(PHLMONITOR monitor, steady_tp now) {
         g_pHyprRenderer->damageMonitor(monitor);
 }
 
-bool backdrop_snapshots_stale(PHLMONITOR monitor, const RenderState& state) {
+bool backdrop_snapshots_stale(const PHLMONITOR& monitor, const RenderState& state) {
     if (!monitor)
         return false;
 
@@ -134,7 +134,7 @@ void handle_session_transition(steady_tp now) {
     }
 }
 
-void update_live_scene_for_monitor(PHLMONITOR monitor, steady_tp now) {
+void update_live_scene_for_monitor(const PHLMONITOR& monitor, steady_tp now) {
     if (!monitor)
         return;
 
@@ -152,7 +152,7 @@ void update_live_scene_for_monitor(PHLMONITOR monitor, steady_tp now) {
     state.setScene(monitor->m_id, std::move(*scene));
 }
 
-void handle_monitor_gone(PHLMONITOR monitor) {
+void handle_monitor_gone(const PHLMONITOR& monitor) {
     if (!monitor)
         return;
 
@@ -193,7 +193,7 @@ bool initializeRendererHooksImpl(HANDLE handle) {
         return false;
 
     try {
-        g_renderPreListener = Event::bus()->m_events.render.pre.listen([](PHLMONITOR monitor) {
+        g_renderPreListener = Event::bus()->m_events.render.pre.listen([](const PHLMONITOR& monitor) {
             if (!monitor || !g_pHyprRenderer || g_pHyprRenderer->context().m_renderingSnapshot)
                 return;
 
@@ -275,16 +275,16 @@ bool initializeRendererHooksImpl(HANDLE handle) {
                 overview.close(true);
         });
 
-        g_windowCloseListener = Event::bus()->m_events.window.close.listen([](PHLWINDOW window) {
+        g_windowCloseListener = Event::bus()->m_events.window.close.listen([](const PHLWINDOW& window) {
             if (sessionSlot().hasInstance() && session().active())
                 session().handleWindowClosed(window);
         });
 
-        g_monitorRemovedListener = Event::bus()->m_events.monitor.removed.listen([](PHLMONITOR monitor) {
+        g_monitorRemovedListener = Event::bus()->m_events.monitor.removed.listen([](const PHLMONITOR& monitor) {
             handle_monitor_gone(monitor);
         });
 
-        g_monitorDestroyListener = Event::bus()->m_events.monitor.destroyMon.listen([](PHLMONITOR monitor) {
+        g_monitorDestroyListener = Event::bus()->m_events.monitor.destroyMon.listen([](const PHLMONITOR& monitor) {
             handle_monitor_gone(monitor);
         });
 

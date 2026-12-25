@@ -18,7 +18,6 @@ struct SelectionCandidateBox {
 };
 
 KartaCore::Box              localizeGlobalBox(const KartaCore::Box& box, double originX, double originY);
-KartaCore::Box              buildWorkspaceContentBox(const KartaCore::Box& workspaceBox);
 std::vector<KartaCore::Box> projectBoxesToContent(std::span<const KartaCore::Box> sourceBoxes,
                                                      const KartaCore::Box& contentBox);
 std::vector<KartaCore::Box> projectGlobalBoxesToContent(std::span<const KartaCore::Box> sourceBoxes,

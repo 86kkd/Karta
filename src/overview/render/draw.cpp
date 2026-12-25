@@ -225,7 +225,7 @@ PreviewShape preview_shape_for_window(const SceneTarget& target, const Box& logi
 // Overview previews want the window's main wl_surface even when the window owns
 // subsurfaces/popups. `getSolitaryResource()` only works for single-surface
 // windows, which is why multi-surface apps such as Firefox ended up blank here.
-SP<CWLSurfaceResource> resolve_window_main_surface(PHLWINDOW window) {
+SP<CWLSurfaceResource> resolve_window_main_surface(const PHLWINDOW& window) {
     if (!window)
         return nullptr;
 
@@ -235,7 +235,7 @@ SP<CWLSurfaceResource> resolve_window_main_surface(PHLWINDOW window) {
 // For live-surface previews, use the window's real main-surface box as the
 // source aspect ratio. `surfaceLogicalBox()` describes already-cropped content
 // and can over-zoom xdg-shell windows when the preview is scaled down.
-CBox preview_surface_source_box(PHLWINDOW window) {
+CBox preview_surface_source_box(const PHLWINDOW& window) {
     if (!window)
         return {};
 
@@ -245,7 +245,7 @@ CBox preview_surface_source_box(PHLWINDOW window) {
 // Per Wayland wp_viewport, viewport.source is in surface-local coordinates
 // (post-transform, divided by buffer scale), which Hyprland exposes via
 // `m_current.sourceSize()`. Fall back to raw bufferSize only if unavailable.
-Vector2D surface_viewport_denom(SP<CWLSurfaceResource> surface) {
+Vector2D surface_viewport_denom(const SP<CWLSurfaceResource>& surface) {
     if (!surface)
         return {};
 
@@ -256,7 +256,7 @@ Vector2D surface_viewport_denom(SP<CWLSurfaceResource> surface) {
     return surface->m_current.bufferSize;
 }
 
-Vector2D surface_uv_top_left(SP<CWLSurfaceResource> surface) {
+Vector2D surface_uv_top_left(const SP<CWLSurfaceResource>& surface) {
     if (!surface || !surface->m_current.viewport.hasSource)
         return Vector2D(-1, -1);
 
@@ -269,7 +269,7 @@ Vector2D surface_uv_top_left(SP<CWLSurfaceResource> surface) {
                     std::clamp(src.y / denom.y, 0.0, 1.0));
 }
 
-Vector2D surface_uv_bottom_right(SP<CWLSurfaceResource> surface) {
+Vector2D surface_uv_bottom_right(const SP<CWLSurfaceResource>& surface) {
     if (!surface || !surface->m_current.viewport.hasSource)
         return Vector2D(-1, -1);
 
@@ -285,7 +285,7 @@ Vector2D surface_uv_bottom_right(SP<CWLSurfaceResource> surface) {
 // Overview draws directly from the window's live wl_surface tree. This avoids
 // depending on Hyprland's private snapshot framebuffer cache, which is no
 // longer exposed through the current render API.
-bool draw_live_window_surface_tree(Render::CRenderContext& ctx, PHLWINDOW window, const Box& box, const Box& bounds,
+bool draw_live_window_surface_tree(Render::CRenderContext& ctx, const PHLWINDOW& window, const Box& box, const Box& bounds,
                                    float alpha, bool requireSameMonitor,
                                    std::optional<PreviewShape> shapeOverride = std::nullopt) {
     if (!g_pHyprOpenGL || !window || !window->mapped() || alpha <= 0.0F)
@@ -374,7 +374,7 @@ bool draw_live_window_surface_tree(Render::CRenderContext& ctx, PHLWINDOW window
     g_pHyprOpenGL->renderTexture(ctx, texture, to_cbox(mainQuad->box), data);
 
     rootResource->breadthfirst(
-        [&](SP<CWLSurfaceResource> surface, const Vector2D& offset, void*) {
+        [&](const SP<CWLSurfaceResource>& surface, const Vector2D& offset, void*) {
             if (!surface || surface == mainSurface)
                 return;
 
@@ -705,7 +705,7 @@ std::string build_minimap_footer_text(const Minimap::RenderMap& renderMap) {
 
 } // namespace
 
-void snapshotBackdropLayersForMonitor(PHLMONITOR monitor, RenderState& state) {
+void snapshotBackdropLayersForMonitor(const PHLMONITOR& monitor, RenderState& state) {
     if (!monitor || !g_pHyprRenderer || g_pHyprRenderer->context().m_renderingSnapshot)
         return;
 
@@ -741,7 +741,7 @@ void snapshotBackdropLayers(const Model& model, RenderState& state) {
         snapshotBackdropLayersForMonitor(region.monitor, state);
 }
 
-void enqueueMonitorBackdrop(Render::CRenderContext& ctx, PHLMONITOR monitor, const RenderState& state) {
+void enqueueMonitorBackdrop(Render::CRenderContext& ctx, const PHLMONITOR& monitor, const RenderState& state) {
     if (!monitor || !g_pHyprRenderer)
         return;
 

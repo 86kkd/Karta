@@ -18,22 +18,36 @@ class ServiceSlot {
   public:
     class ScopedOverride {
       public:
+        ScopedOverride() = default;
+
         ScopedOverride(ServiceSlot& slot, T* replacement)
-            : slot_(&slot), previous_(std::exchange(slot.override_, replacement)) {}
+            : slot_(&slot), replacement_(replacement), prev_(slot.topOverride_) {
+            if (prev_)
+                prev_->next_ = this;
+            slot.topOverride_ = this;
+            slot.override_ = replacement_;
+        }
 
         ScopedOverride(const ScopedOverride&) = delete;
         ScopedOverride& operator=(const ScopedOverride&) = delete;
 
         ScopedOverride(ScopedOverride&& other) noexcept
             : slot_(std::exchange(other.slot_, nullptr)),
-              previous_(std::exchange(other.previous_, nullptr)) {}
+              replacement_(std::exchange(other.replacement_, nullptr)),
+              prev_(std::exchange(other.prev_, nullptr)),
+              next_(std::exchange(other.next_, nullptr)) {
+            relinkAfterMove(&other);
+        }
 
         ScopedOverride& operator=(ScopedOverride&& other) noexcept {
             if (this == &other)
                 return *this;
             restore();
             slot_ = std::exchange(other.slot_, nullptr);
-            previous_ = std::exchange(other.previous_, nullptr);
+            replacement_ = std::exchange(other.replacement_, nullptr);
+            prev_ = std::exchange(other.prev_, nullptr);
+            next_ = std::exchange(other.next_, nullptr);
+            relinkAfterMove(&other);
             return *this;
         }
 
@@ -42,16 +56,47 @@ class ServiceSlot {
         }
 
       private:
-        void restore() {
-            if (slot_) {
-                slot_->override_ = previous_;
-                slot_ = nullptr;
-            }
+        friend class ServiceSlot;
+
+        void relinkAfterMove(const ScopedOverride* previousAddress) noexcept {
+            if (prev_)
+                prev_->next_ = this;
+            if (next_)
+                next_->prev_ = this;
+            if (slot_ && slot_->topOverride_ == previousAddress)
+                slot_->topOverride_ = this;
         }
 
-        ServiceSlot* slot_ = nullptr;
-        T*           previous_ = nullptr;
+        void restore() noexcept {
+            if (!slot_)
+                return;
+            if (prev_)
+                prev_->next_ = next_;
+            if (next_)
+                next_->prev_ = prev_;
+            if (slot_->topOverride_ == this)
+                slot_->topOverride_ = prev_;
+            slot_->override_ = slot_->topOverride_ ? slot_->topOverride_->replacement_ : nullptr;
+            slot_ = nullptr;
+            replacement_ = nullptr;
+            prev_ = nullptr;
+            next_ = nullptr;
+        }
+
+        ServiceSlot*    slot_ = nullptr;
+        T*              replacement_ = nullptr;
+        ScopedOverride* prev_ = nullptr;
+        ScopedOverride* next_ = nullptr;
     };
+
+    ServiceSlot() = default;
+    ServiceSlot(const ServiceSlot&) = delete;
+    ServiceSlot& operator=(const ServiceSlot&) = delete;
+    ServiceSlot(ServiceSlot&&) = delete;
+    ServiceSlot& operator=(ServiceSlot&&) = delete;
+    ~ServiceSlot() {
+        detachOverrides();
+    }
 
     T& get() {
         if (override_)
@@ -70,6 +115,7 @@ class ServiceSlot {
     }
 
     void reset() {
+        detachOverrides();
         owned_.reset();
     }
 
@@ -78,8 +124,22 @@ class ServiceSlot {
     }
 
   private:
+    void detachOverrides() noexcept {
+        for (auto* node = topOverride_; node != nullptr;) {
+            auto* prev = node->prev_;
+            node->slot_ = nullptr;
+            node->replacement_ = nullptr;
+            node->prev_ = nullptr;
+            node->next_ = nullptr;
+            node = prev;
+        }
+        topOverride_ = nullptr;
+        override_ = nullptr;
+    }
+
     std::unique_ptr<T> owned_;
     T*                 override_ = nullptr;
+    ScopedOverride*    topOverride_ = nullptr;
 };
 
 } // namespace KartaCore

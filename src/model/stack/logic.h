@@ -16,13 +16,22 @@ namespace KartaModel::StackLogic {
 inline constexpr double kDeckMainShare = 0.618;
 inline constexpr double kDeckSecondaryShare = 0.191;
 inline constexpr double kDeckOthersShare = 0.191;
+// Fullsize deck visible shares: primary 90%; with two windows the single
+// background window takes the remaining 10%, otherwise secondary and remaining
+// strips each take 5%.
+inline constexpr double kFullsizeDeckMainShare = 0.9;
+inline constexpr double kFullsizeDeckPairSecondaryShare = 0.1;
+inline constexpr double kFullsizeDeckSecondaryShare = 0.05;
+inline constexpr double kFullsizeDeckOthersShare = 0.05;
 // Cross-axis scales selected in tools/stack-tuner/final-ratios.json.
 // Secondary is relative to main; other cards decay outward on each side.
 inline constexpr double kDeckMainScale = 1.0;
 inline constexpr double kDeckSecondaryRelativeScale = 0.95;
 inline constexpr double kDeckOthersDecay = 0.9;
 inline double deck_peek(size_t count, double localSpan, bool fullsize = false) {
-    return count > 2 ? std::max(0.0, localSpan) * (fullsize ? 0.05 : kDeckOthersShare) / static_cast<double>(count - 2) : 0.0;
+    return count > 2
+        ? std::max(0.0, localSpan) * (fullsize ? kFullsizeDeckOthersShare : kDeckOthersShare) / static_cast<double>(count - 2)
+        : 0.0;
 }
 
 // A single rectangular hit area for the exposed top/bottom (or left/right)
@@ -89,9 +98,11 @@ inline std::vector<DeckCard> deck_cards(size_t count, size_t activeIndex,
     const auto secondaryIndex = previousIndex && *previousIndex < count && *previousIndex != activeIndex
         ? *previousIndex : (activeIndex > 0 ? activeIndex - 1 : activeIndex + 1);
     const auto peek = deck_peek(count, localSpan, fullsize);
-    const auto cardSpan = localSpan * (fullsize ? 0.9 : kDeckMainShare);
+    const auto cardSpan = localSpan * (fullsize ? kFullsizeDeckMainShare : kDeckMainShare);
     // With only one background window it gets the entire remaining 10%.
-    const auto secondarySpan = localSpan * (fullsize ? (count == 2 ? 0.1 : 0.05) : kDeckSecondaryShare);
+    const auto secondarySpan = localSpan * (fullsize
+        ? (count == 2 ? kFullsizeDeckPairSecondaryShare : kFullsizeDeckSecondaryShare)
+        : kDeckSecondaryShare);
     std::vector<DeckCard> ordered;
     ordered.reserve(count);
     double offset = 0.0;

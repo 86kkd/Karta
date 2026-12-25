@@ -67,7 +67,7 @@ Vector2D compose_window_size(const KartaCore::Box &geom, Mode mode, double borde
     return Vector2D(cross_size, main_size);
 }
 
-StackWidthPreset parse_stack_width_preset(PHLWINDOW window, double maxw, double maxh, Mode mode) {
+StackWidthPreset parse_stack_width_preset(const PHLWINDOW &window, double maxw, double maxh, Mode mode) {
     // The setting is a visible-stack count, or "floating" to seed the stack
     // from the window's last known floating size along the lane primary axis.
     const auto defaultWidth = global_stack_width();
@@ -102,7 +102,7 @@ StackWidth global_stack_width() {
     return StackWidth::visible(StackWidth::kDefaultVisibleStacks);
 }
 
-Stack::Stack(PHLWINDOW cwindow, double maxw, double maxh, Mode mode)
+Stack::Stack(const PHLWINDOW &cwindow, double maxw, double maxh, Mode mode)
     : mode(mode) {
     // New stacks start from the configured default width preset, then create one
     // model window whose local-axis span matches the stack's current mode.

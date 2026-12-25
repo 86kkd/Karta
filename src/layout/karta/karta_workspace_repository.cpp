@@ -226,16 +226,16 @@ void KartaWorkspaceRepository::initialize() {
     initialized_ = true;
     loadFromDisk();
     prune_stale_layout_snapshots(snapshot_);
-    windowOpen_ = Event::bus()->m_events.window.openLate.listen([this](PHLWINDOW window) {
+    windowOpen_ = Event::bus()->m_events.window.openLate.listen([this](const PHLWINDOW& window) {
         if (window)
             promoteWorkspace(KartaCore::HyprlandRuntime::windowWorkspaceId(window));
     });
-    windowClose_ = Event::bus()->m_events.window.close.listen([this](PHLWINDOW window) {
+    windowClose_ = Event::bus()->m_events.window.close.listen([this](const PHLWINDOW& window) {
         if (window && KartaCore::marksSlot().hasInstance())
             KartaCore::marksRegistry().remove(window);
         reconcileEmptyKartas(transitionDepth_ == 0, window);
     });
-    windowMove_ = Event::bus()->m_events.window.moveToWorkspace.listen([this](PHLWINDOW window, PHLWORKSPACE workspace) {
+    windowMove_ = Event::bus()->m_events.window.moveToWorkspace.listen([this](const PHLWINDOW& window, const PHLWORKSPACE& workspace) {
         std::optional<WORKSPACEID> targetWorkspaceId;
         if (workspace)
             targetWorkspaceId = KartaCore::HyprlandRuntime::workspaceId(workspace);
@@ -243,10 +243,10 @@ void KartaWorkspaceRepository::initialize() {
             targetWorkspaceId = KartaCore::HyprlandRuntime::windowWorkspaceId(window);
         reconcileEmptyKartas(transitionDepth_ == 0, nullptr, targetWorkspaceId);
     });
-    workspaceActive_ = Event::bus()->m_events.workspace.active.listen([this](PHLWORKSPACE workspace) {
+    workspaceActive_ = Event::bus()->m_events.workspace.active.listen([this](const PHLWORKSPACE& workspace) {
         handleVisibleWorkspaceChange(workspace);
     });
-    windowActive_ = Event::bus()->m_events.window.active.listen([this](PHLWINDOW window, Desktop::eFocusReason) {
+    windowActive_ = Event::bus()->m_events.window.active.listen([this](const PHLWINDOW& window, Desktop::eFocusReason) {
         if (!window || !window->mapped())
             return;
         handleVisibleWorkspaceChange(window->m_workspace);
@@ -267,7 +267,7 @@ KartaWorkspaceRepository::ScopedTransition KartaWorkspaceRepository::beginTransi
     return ScopedTransition(this);
 }
 
-std::vector<int> KartaWorkspaceRepository::occupiedWorkspaceIds(PHLWINDOW excludingWindow,
+std::vector<int> KartaWorkspaceRepository::occupiedWorkspaceIds(const PHLWINDOW& excludingWindow,
                                                                 std::optional<WORKSPACEID> includingWorkspaceId) const {
     std::vector<int> occupied;
     if (g_pCompositor) {
@@ -292,7 +292,7 @@ std::vector<int> KartaWorkspaceRepository::occupiedWorkspaceIds(PHLWINDOW exclud
 }
 
 bool KartaWorkspaceRepository::reconcileEmptyKartas(bool dropInactive,
-                                                    PHLWINDOW excludingWindow,
+                                                    const PHLWINDOW& excludingWindow,
                                                     std::optional<WORKSPACEID> includingWorkspaceId,
                                                     bool persist) {
     const auto occupied = occupiedWorkspaceIds(excludingWindow, includingWorkspaceId);
@@ -308,7 +308,7 @@ bool KartaWorkspaceRepository::reconcileEmptyKartas(bool dropInactive,
     return true;
 }
 
-void KartaWorkspaceRepository::handleVisibleWorkspaceChange(PHLWORKSPACE workspace) {
+void KartaWorkspaceRepository::handleVisibleWorkspaceChange(const PHLWORKSPACE& workspace) {
     if (transitionDepth_ > 0 || !workspace || KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace))
         return;
 

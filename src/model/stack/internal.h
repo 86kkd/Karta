@@ -20,6 +20,6 @@ Vector2D compose_window_size(const KartaCore::Box &geom, Mode mode, double borde
                              const Vector2D &cross_gap, double local_size,
                              double local_gap0, double local_gap1);
 
-StackWidthPreset parse_stack_width_preset(PHLWINDOW window, double maxw, double maxh, Mode mode);
+StackWidthPreset parse_stack_width_preset(const PHLWINDOW &window, double maxw, double maxh, Mode mode);
 
 } // namespace KartaModel::StackInternal

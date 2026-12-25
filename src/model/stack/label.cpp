@@ -3,19 +3,28 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <utility>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
+#include <hyprland/src/helpers/Color.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/render/WindowRenderPresentation.hpp>
 #include <hyprland/src/render/pass/RectPassElement.hpp>
 #include <hyprland/src/render/pass/TexPassElement.hpp>
 
-#include "overview/render/style.h"
-#include "overview/session/session.h"
+#include "model/stack/pointer.h"
 
 namespace KartaModel {
 namespace {
+
+CHyprColor label_backdrop_color(float alpha) {
+    return CHyprColor(0.03F, 0.04F, 0.06F, alpha);
+}
+
+CHyprColor label_text_color(float alpha) {
+    return CHyprColor(0.95F, 0.97F, 1.0F, alpha);
+}
 
 std::string normalized_title(const PHLWINDOW& window) {
     const auto& raw = window->metadata().title();
@@ -24,9 +33,9 @@ std::string normalized_title(const PHLWINDOW& window) {
 
 } // namespace
 
-StackLabelDecoration::StackLabelDecoration(PHLWINDOW window) : IHyprWindowDecoration(window) {
+StackLabelDecoration::StackLabelDecoration(PHLWINDOW window) : IHyprWindowDecoration(std::move(window)) {
     if (Event::bus()) {
-        titleListener = Event::bus()->m_events.window.title.listen([this](PHLWINDOW changed) {
+        titleListener = Event::bus()->m_events.window.title.listen([this](const PHLWINDOW& changed) {
             if (changed == owningWindow())
                 updateWindow(changed);
         });
@@ -73,7 +82,7 @@ void StackLabelDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor,
     const auto window = owningWindow();
     if (!window || !monitor || !g_pHyprRenderer || edge == DeckLabelEdge::None)
         return;
-    if (Overview::sessionSlot().hasInstance() && Overview::session().active())
+    if (is_overview_active())
         return;
 
     const bool vertical = edge == DeckLabelEdge::Left || edge == DeckLabelEdge::Right;
@@ -95,7 +104,7 @@ void StackLabelDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor,
         data.text = title;
         std::replace(data.text.begin(), data.text.end(), '\n', ' ');
         data.fontSize = fontSize;
-        data.color = Hyprgraphics::CColor{Overview::Style::titleText(1.0F).asRGB()};
+        data.color = Hyprgraphics::CColor{label_text_color(1.0F).asRGB()};
         data.maxSize = Vector2D(static_cast<double>(maxWidth), std::ceil(thickness * scale));
         data.ellipsize = true;
         data.wrap = false;
@@ -125,7 +134,7 @@ void StackLabelDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor,
     panel.scale(scale).round();
     CRectPassElement::SRectData backdrop;
     backdrop.box = panel;
-    backdrop.color = Overview::Style::titleBackdrop(alpha);
+    backdrop.color = label_backdrop_color(alpha);
     backdrop.round = static_cast<int>(std::min(7.0 * scale, std::min(panel.w, panel.h) * 0.5));
     g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(backdrop));
 

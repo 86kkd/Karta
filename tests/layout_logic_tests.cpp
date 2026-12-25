@@ -1,4 +1,3 @@
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -10,11 +9,10 @@
 #include <utility>
 #include <vector>
 
+#include "core/layout_profile.h"
 #include "layout/karta/dispatch_runtime.h"
-#include "layout/karta/dispatch_logic.h"
 #include "layout/karta/handoff_state.h"
 #include "layout/karta/repository_io.h"
-#include "layout/karta/route_logic.h"
 #include "layout/karta/workspace_controller_logic.h"
 
 #include "test_suite.h"
@@ -31,10 +29,17 @@ SP<T> make_opaque_handle() {
 }
 
 struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
-    bool registryAvailable = true;
-    bool invocationSucceeds = true;
-    std::vector<std::string> knownDispatchers;
-    mutable std::vector<std::pair<std::string, std::string>> invocations;
+    bool focusMonitorActionSucceeds = true;
+    bool focusWindowActionSucceeds = true;
+    bool changeWorkspaceActionSucceeds = true;
+    bool moveFocusActionSucceeds = true;
+    bool moveWindowActionSucceeds = true;
+    mutable std::vector<std::string> actions;
+    mutable std::vector<PHLMONITOR> focusedMonitorCalls;
+    mutable std::vector<PHLWINDOW> focusedWindowCalls;
+    mutable std::vector<std::string> changedWorkspaceSelectors;
+    mutable std::vector<Direction> moveFocusDirections;
+    mutable std::vector<Direction> moveWindowDirections;
     mutable PHLMONITOR focusedMonitor = nullptr;
     bool directWorkspaceActivationSucceeds = true;
     bool workspaceDispatchActivatesWorkspace = true;
@@ -68,72 +73,83 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
     mutable std::unordered_map<const void*, WorkspaceState> workspaces;
     mutable std::unordered_map<const void*, WindowState> windows;
     std::unordered_map<int, PHLMONITOR> monitorsById;
-    std::unordered_map<std::string, PHLMONITOR> monitorsByName;
     std::unordered_map<std::string, PHLWORKSPACE> workspacesBySelector;
-    std::unordered_map<std::string, PHLWINDOW> windowsBySelector;
 
-    bool hasDispatcherRegistry() const override {
-        return registryAvailable;
-    }
-
-    bool hasDispatcher(const char *dispatcher) const override {
-        if (!dispatcher)
+    bool focusMonitor(const PHLMONITOR& monitor) const override {
+        if (!monitor || !focusMonitorActionSucceeds)
             return false;
 
-        for (const auto &candidate : knownDispatchers) {
-            if (candidate == dispatcher)
-                return true;
-        }
-
-        return false;
+        actions.emplace_back("focusMonitor");
+        focusedMonitorCalls.push_back(monitor);
+        ++focusMonitorAttempts;
+        if (focusMonitorSuccessOnAttempt > 0 &&
+            focusMonitorAttempts >= focusMonitorSuccessOnAttempt)
+            focusedMonitor = monitor;
+        return true;
     }
 
-    bool invokeDispatcher(const char *dispatcher, std::string_view arg) const override {
-        if (!hasDispatcher(dispatcher) || !invocationSucceeds)
+    bool focusWindow(const PHLWINDOW& window) const override {
+        if (!window || !focusWindowActionSucceeds)
             return false;
 
-        invocations.emplace_back(dispatcher, std::string(arg));
-
-        if (std::string_view(dispatcher) == "focusmonitor") {
-            ++focusMonitorAttempts;
-            const auto it = monitorsByName.find(std::string(arg));
-            if (it != monitorsByName.end() &&
-                focusMonitorSuccessOnAttempt > 0 &&
-                focusMonitorAttempts >= focusMonitorSuccessOnAttempt)
-                focusedMonitor = it->second;
-        } else if (std::string_view(dispatcher) == "workspace") {
-            if (workspaceDispatchRedirectsMonitor) {
-                focusedMonitor = workspaceDispatchRedirectsMonitor;
-                return true;
-            }
-            if (focusedMonitor && workspaceDispatchActivatesWorkspace) {
-                const auto workspaceIt = workspacesBySelector.find(std::string(arg));
-                if (workspaceIt != workspacesBySelector.end()) {
-                    const auto stateIt = workspaces.find(workspaceIt->second.get());
-                    if (stateIt != workspaces.end()) {
-                        auto &monitorState = monitors[focusedMonitor.get()];
-                        if (stateIt->second.special)
-                            monitorState.activeSpecialWorkspaceId = stateIt->second.id;
-                        else
-                            monitorState.activeWorkspaceId = stateIt->second.id;
-                    }
-                } else {
-                    auto &monitorState = monitors[focusedMonitor.get()];
-                    monitorState.activeWorkspaceId = std::stoll(std::string(arg));
-                }
-            }
-        } else if (std::string_view(dispatcher) == "focuswindow" && focusWindowDispatchActivatesWindow) {
-            const auto it = windowsBySelector.find(std::string(arg));
-            if (it != windowsBySelector.end()) {
-                auto &windowState = windows[it->second.get()];
-                windowState.active = true;
-
-                const auto monitorIt = monitorsById.find(windowState.monitorId);
+        actions.emplace_back("focusWindow");
+        focusedWindowCalls.push_back(window);
+        if (focusWindowDispatchActivatesWindow) {
+            const auto it = windows.find(window.get());
+            if (it != windows.end()) {
+                it->second.active = true;
+                const auto monitorIt = monitorsById.find(it->second.monitorId);
                 if (monitorIt != monitorsById.end())
                     focusedMonitor = monitorIt->second;
             }
         }
+        return true;
+    }
 
+    bool changeWorkspace(std::string_view selector) const override {
+        if (selector.empty() || !changeWorkspaceActionSucceeds)
+            return false;
+
+        actions.emplace_back("changeWorkspace");
+        changedWorkspaceSelectors.emplace_back(selector);
+        if (workspaceDispatchRedirectsMonitor) {
+            focusedMonitor = workspaceDispatchRedirectsMonitor;
+            return true;
+        }
+        if (focusedMonitor && workspaceDispatchActivatesWorkspace) {
+            const auto workspaceIt = workspacesBySelector.find(std::string(selector));
+            if (workspaceIt != workspacesBySelector.end()) {
+                const auto stateIt = workspaces.find(workspaceIt->second.get());
+                if (stateIt != workspaces.end()) {
+                    auto &monitorState = monitors[focusedMonitor.get()];
+                    if (stateIt->second.special)
+                        monitorState.activeSpecialWorkspaceId = stateIt->second.id;
+                    else
+                        monitorState.activeWorkspaceId = stateIt->second.id;
+                }
+            } else {
+                auto &monitorState = monitors[focusedMonitor.get()];
+                monitorState.activeWorkspaceId = std::stoll(std::string(selector));
+            }
+        }
+        return true;
+    }
+
+    bool moveFocusBuiltin(Direction direction) const override {
+        if (!moveFocusActionSucceeds)
+            return false;
+
+        actions.emplace_back("moveFocusBuiltin");
+        moveFocusDirections.push_back(direction);
+        return true;
+    }
+
+    bool moveWindowBuiltin(Direction direction) const override {
+        if (!moveWindowActionSucceeds)
+            return false;
+
+        actions.emplace_back("moveWindowBuiltin");
+        moveWindowDirections.push_back(direction);
         return true;
     }
 
@@ -146,32 +162,32 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         return focusedMonitor;
     }
 
-    bool isWindowActive(PHLWINDOW window) const override {
+    bool isWindowActive(const PHLWINDOW& window) const override {
         const auto it = windows.find(window.get());
         return it != windows.end() && it->second.active;
     }
 
-    std::string monitorName(PHLMONITOR monitor) const override {
+    std::string monitorName(const PHLMONITOR& monitor) const override {
         const auto it = monitors.find(monitor.get());
         return it == monitors.end() ? std::string() : it->second.name;
     }
 
-    WORKSPACEID workspaceID(PHLWORKSPACE workspace) const override {
+    WORKSPACEID workspaceID(const PHLWORKSPACE& workspace) const override {
         const auto it = workspaces.find(workspace.get());
         return it == workspaces.end() ? INVALID_WORKSPACE_ID : it->second.id;
     }
 
-    bool isWorkspaceSpecial(PHLWORKSPACE workspace) const override {
+    bool isWorkspaceSpecial(const PHLWORKSPACE& workspace) const override {
         const auto it = workspaces.find(workspace.get());
         return it != workspaces.end() && it->second.special;
     }
 
-    std::string workspaceSelector(PHLWORKSPACE workspace) const override {
+    std::string workspaceSelector(const PHLWORKSPACE& workspace) const override {
         const auto it = workspaces.find(workspace.get());
         return it == workspaces.end() ? std::string() : it->second.selector;
     }
 
-    bool activateMonitorWorkspaceDirectly(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
+    bool activateMonitorWorkspaceDirectly(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallbackWorkspaceId) const override {
         if (!monitor || !directWorkspaceActivationSucceeds)
             return false;
 
@@ -189,7 +205,7 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         return isWorkspaceActiveOnMonitor(monitor, workspace, fallbackWorkspaceId);
     }
 
-    bool isWorkspaceActiveOnMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
+    bool isWorkspaceActiveOnMonitor(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallbackWorkspaceId) const override {
         const auto it = monitors.find(monitor.get());
         if (it == monitors.end())
             return false;
@@ -210,7 +226,7 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         return true;
     }
 
-    bool isWorkspaceBoundToOtherMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
+    bool isWorkspaceBoundToOtherMonitor(const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, WORKSPACEID fallbackWorkspaceId) const override {
         if (!monitor)
             return false;
         if (workspace) {
@@ -228,22 +244,22 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         return false;
     }
 
-    MONITORID windowMonitorID(PHLWINDOW window) const override {
+    MONITORID windowMonitorID(const PHLWINDOW& window) const override {
         const auto it = windows.find(window.get());
         return it == windows.end() ? INVALID_MONITOR_ID : it->second.monitorId;
     }
 
-    WORKSPACEID windowWorkspaceID(PHLWINDOW window) const override {
+    WORKSPACEID windowWorkspaceID(const PHLWINDOW& window) const override {
         const auto it = windows.find(window.get());
         return it == windows.end() ? INVALID_WORKSPACE_ID : it->second.workspaceId;
     }
 
-    void warpCursorToWindow(PHLWINDOW window) const override {
+    void warpCursorToWindow(const PHLWINDOW& window) const override {
         auto &state = windows[window.get()];
         state.warpCursorCalled = true;
     }
 
-    void warpCursorToMonitor(PHLMONITOR monitor) const override {
+    void warpCursorToMonitor(const PHLMONITOR& monitor) const override {
         auto &state = monitors[monitor.get()];
         state.warpCursorCalled = true;
     }
@@ -252,13 +268,12 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         auto monitor = make_opaque_handle<Monitor::CMonitor>();
         monitors.emplace(monitor.get(), MonitorState{std::move(name), activeWorkspaceId, INVALID_WORKSPACE_ID});
         monitorsById.emplace(id, monitor);
-        monitorsByName.emplace(monitors[monitor.get()].name, monitor);
         return monitor;
     }
 
     PHLWORKSPACE addWorkspace(WORKSPACEID id, std::string selector, bool special = false, PHLMONITOR boundMonitor = nullptr) {
         auto workspace = make_opaque_handle<Workspace::CHLWorkspace>();
-        workspaces.emplace(workspace.get(), WorkspaceState{id, std::move(selector), special, boundMonitor});
+        workspaces.emplace(workspace.get(), WorkspaceState{id, std::move(selector), special, std::move(boundMonitor)});
         workspacesBySelector.emplace(workspaces[workspace.get()].selector, workspace);
         return workspace;
     }
@@ -266,11 +281,6 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
     PHLWINDOW addWindow(MONITORID monitorId, WORKSPACEID workspaceId, bool active = false) {
         auto window = make_opaque_handle<Desktop::View::CWindow>();
         windows.emplace(window.get(), WindowState{monitorId, workspaceId, active, false});
-
-        char selector[64];
-        std::snprintf(selector, sizeof(selector), "address:0x%lx",
-                      reinterpret_cast<unsigned long>(window.get()));
-        windowsBySelector.emplace(selector, window);
         return window;
     }
 };
@@ -421,11 +431,11 @@ void test_repository_io() {
 void test_route_logic() {
     using namespace KartaLayoutInternal;
 
-    expect_true(!direction_moves_between_lanes(Mode::Row, Direction::Left),
+    expect_true(!KartaCore::direction_moves_between_lanes(Mode::Row, Direction::Left),
                 "row left stays inside the current lane");
-    expect_true(direction_moves_between_lanes(Mode::Row, Direction::Up),
+    expect_true(KartaCore::direction_moves_between_lanes(Mode::Row, Direction::Up),
                 "row up moves between lanes");
-    expect_true(direction_inserts_before_current(Mode::Column, Direction::Left),
+    expect_true(KartaCore::direction_inserts_before_current(Mode::Column, Direction::Left),
                 "column left inserts before current lane");
 
     expect_true(should_mark_special_ephemeral_lane_for_restore(true, false, true, true),
@@ -444,40 +454,44 @@ void test_dispatch_logic() {
     using namespace KartaLayoutInternal;
 
     FakeDispatcherRuntime runtime;
-    runtime.registryAvailable = false;
-    runtime.knownDispatchers = {"movefocus"};
-    expect_true(!can_invoke_dispatcher(runtime, "movefocus", "l", "dispatch_test"),
-                "dispatcher helper rejects unavailable registry");
+    expect_true(!dispatch_builtin_movefocus(runtime, Direction::Begin),
+                "builtin movefocus rejects non-cardinal Begin direction");
+    expect_true(!dispatch_builtin_movefocus(runtime, Direction::End),
+                "builtin movefocus rejects non-cardinal End direction");
+    expect_true(runtime.moveFocusDirections.empty(),
+                "rejected movefocus directions do not invoke runtime");
 
-    runtime.registryAvailable = true;
-    expect_true(!can_invoke_dispatcher(runtime, "movefocus", "", "dispatch_test"),
-                "dispatcher helper rejects empty args");
-    expect_true(!can_invoke_dispatcher(runtime, "movewindow", "l", "dispatch_test"),
-                "dispatcher helper rejects missing dispatchers");
+    expect_true(dispatch_builtin_movefocus(runtime, Direction::Left),
+                "builtin movefocus forwards cardinal direction to typed runtime");
+    expect_eq(runtime.moveFocusDirections.size(), std::size_t{1},
+              "builtin movefocus records exactly one call");
+    expect_eq(runtime.moveFocusDirections[0], Direction::Left,
+              "builtin movefocus preserves typed Direction value");
 
-    expect_true(can_invoke_dispatcher(runtime, "movefocus", "l", "dispatch_test"),
-                "dispatcher helper accepts available dispatchers");
-    expect_true(invoke_dispatcher(runtime, "movefocus", "l", "dispatch_test"),
-                "dispatcher helper invokes runtime callbacks");
-    expect_eq(runtime.invocations.size(), std::size_t{1},
-              "dispatcher helper records exactly one successful invocation");
-    expect_eq(runtime.invocations[0].first, std::string("movefocus"),
-              "dispatcher helper keeps dispatcher name");
-    expect_eq(runtime.invocations[0].second, std::string("l"),
-              "dispatcher helper keeps dispatcher arg");
+    runtime.moveFocusActionSucceeds = false;
+    expect_true(!dispatch_builtin_movefocus(runtime, Direction::Right),
+                "builtin movefocus propagates runtime failure");
+    expect_eq(runtime.moveFocusDirections.size(), std::size_t{1},
+              "failed movefocus does not record a successful call");
 
-    runtime.invocationSucceeds = false;
-    expect_true(!invoke_dispatcher(runtime, "movefocus", "l", "dispatch_test"),
-                "dispatcher helper propagates runtime invocation failures");
-    expect_eq(runtime.invocations.size(), std::size_t{1},
-              "dispatcher helper does not record failed invocations");
+    expect_true(!dispatch_builtin_movewindow(runtime, Direction::Begin),
+                "builtin movewindow rejects non-cardinal Begin direction");
+    expect_true(dispatch_builtin_movewindow(runtime, Direction::Down),
+                "builtin movewindow forwards cardinal direction to typed runtime");
+    expect_eq(runtime.moveWindowDirections.size(), std::size_t{1},
+              "builtin movewindow records exactly one call");
+    expect_eq(runtime.moveWindowDirections[0], Direction::Down,
+              "builtin movewindow preserves typed Direction value");
+
+    runtime.moveWindowActionSucceeds = false;
+    expect_true(!dispatch_builtin_movewindow(runtime, Direction::Up),
+                "builtin movewindow propagates runtime failure");
 }
 
 void test_focus_monitor_workspace_logic() {
     using namespace KartaLayoutInternal;
 
     FakeDispatcherRuntime runtime;
-    runtime.knownDispatchers = {"focusmonitor", "workspace"};
 
     const auto primaryMonitor = runtime.addMonitor(1, "HDMI-A-1", 1);
     const auto targetMonitor = runtime.addMonitor(2, "DP-1", 3);
@@ -490,10 +504,14 @@ void test_focus_monitor_workspace_logic() {
               "focus_monitor_workspace updates focused monitor");
     expect_true(runtime.isWorkspaceActiveOnMonitor(targetMonitor, targetWorkspace, INVALID_WORKSPACE_ID),
                 "focus_monitor_workspace leaves the requested workspace active");
-    expect_eq(runtime.invocations.size(), std::size_t{1},
+    expect_eq(runtime.actions.size(), std::size_t{1},
               "successful direct switch only focuses the destination monitor");
-    expect_eq(runtime.invocations.front().first, std::string("focusmonitor"),
+    expect_eq(runtime.actions.front(), std::string("focusMonitor"),
               "successful direct switch does not replay workspace dispatch");
+    expect_eq(runtime.focusedMonitorCalls.size(), std::size_t{1},
+              "successful direct switch invokes focusMonitor once");
+    expect_eq(runtime.focusedMonitorCalls.front(), targetMonitor,
+              "focusMonitor receives the live target monitor handle directly");
     expect_true(!runtime.monitors[targetMonitor.get()].warpCursorCalled,
                 "focus_monitor_workspace does not warp cursor when warp_cursor is false");
 
@@ -504,7 +522,6 @@ void test_focus_monitor_workspace_logic() {
                 "focus_monitor_workspace warps cursor to target monitor after successful focus");
 
     FakeDispatcherRuntime fallbackWarpRuntime;
-    fallbackWarpRuntime.knownDispatchers = {"focusmonitor", "workspace"};
     fallbackWarpRuntime.directWorkspaceActivationSucceeds = false;
     const auto fallbackSource = fallbackWarpRuntime.addMonitor(1, "HDMI-A-1", 1);
     const auto fallbackTarget = fallbackWarpRuntime.addMonitor(2, "DP-1", 3);
@@ -517,7 +534,6 @@ void test_focus_monitor_workspace_logic() {
                 "focus_monitor_workspace warps cursor on fallback dispatch path when requested");
 
     FakeDispatcherRuntime missingFocusRuntime;
-    missingFocusRuntime.knownDispatchers = {"focusmonitor", "workspace"};
     missingFocusRuntime.focusMonitorSuccessOnAttempt = 0;
     missingFocusRuntime.directWorkspaceActivationSucceeds = false;
     const auto sourceMonitor = missingFocusRuntime.addMonitor(1, "HDMI-A-1", 1);
@@ -531,7 +547,6 @@ void test_focus_monitor_workspace_logic() {
                 "focus_monitor_workspace does not warp cursor when monitor focus fails");
 
     FakeDispatcherRuntime workspaceOnlyRuntime;
-    workspaceOnlyRuntime.knownDispatchers = {"focusmonitor", "workspace"};
     const auto sourceMonitorForWindow = workspaceOnlyRuntime.addMonitor(1, "HDMI-A-1", 1);
     const auto targetMonitorForWindow = workspaceOnlyRuntime.addMonitor(2, "DP-1", 3);
     const auto targetWorkspaceForWindow = workspaceOnlyRuntime.addWorkspace(11, "11");
@@ -544,13 +559,12 @@ void test_focus_monitor_workspace_logic() {
               "relaxed window handoff does not require focused monitor movement");
     expect_true(workspaceOnlyRuntime.isWorkspaceActiveOnMonitor(targetMonitorForWindow, targetWorkspaceForWindow, INVALID_WORKSPACE_ID),
                 "relaxed window handoff still activates the destination workspace");
-    expect_true(workspaceOnlyRuntime.invocations.empty(),
+    expect_true(workspaceOnlyRuntime.actions.empty(),
                 "background workspace activation never refocuses the outgoing workspace");
     expect_true(!workspaceOnlyRuntime.monitors[targetMonitorForWindow.get()].warpCursorCalled,
                 "background workspace activation never warps cursor even if warp_cursor is set");
 
     FakeDispatcherRuntime missingWorkspaceRuntime;
-    missingWorkspaceRuntime.knownDispatchers = {"focusmonitor", "workspace"};
     missingWorkspaceRuntime.directWorkspaceActivationSucceeds = false;
     missingWorkspaceRuntime.workspaceDispatchActivatesWorkspace = false;
     const auto priorMonitor = missingWorkspaceRuntime.addMonitor(1, "HDMI-A-1", 1);
@@ -563,7 +577,6 @@ void test_focus_monitor_workspace_logic() {
 
     // Pre-bound workspace on another monitor must fail fast with zero ping-pong dispatches.
     FakeDispatcherRuntime boundOtherMonitorRuntime;
-    boundOtherMonitorRuntime.knownDispatchers = {"focusmonitor", "workspace"};
     boundOtherMonitorRuntime.directWorkspaceActivationSucceeds = false;
     const auto boundMonitorA = boundOtherMonitorRuntime.addMonitor(1, "HDMI-A-1", 1);
     const auto boundMonitorB = boundOtherMonitorRuntime.addMonitor(2, "DP-1", 2);
@@ -572,13 +585,12 @@ void test_focus_monitor_workspace_logic() {
 
     expect_true(!focus_monitor_workspace(boundOtherMonitorRuntime, boundMonitorB, wsBoundToA, INVALID_WORKSPACE_ID, true, "layout_test"),
                 "focus_monitor_workspace fails when target workspace is bound to another monitor");
-    expect_eq(boundOtherMonitorRuntime.invocations.size(), std::size_t{0},
+    expect_eq(boundOtherMonitorRuntime.actions.size(), std::size_t{0},
               "focus_monitor_workspace emits zero dispatches when workspace is already bound to another monitor");
 
     // Dynamic redirect during workspace dispatch (e.g. workspace rule) must abort
     // after the first attempt instead of ping-ponging focus 3x.
     FakeDispatcherRuntime hijackRuntime;
-    hijackRuntime.knownDispatchers = {"focusmonitor", "workspace"};
     hijackRuntime.directWorkspaceActivationSucceeds = false;
     const auto hijackMonitorA = hijackRuntime.addMonitor(1, "HDMI-A-1", 1);
     const auto hijackMonitorB = hijackRuntime.addMonitor(2, "DP-1", 2);
@@ -588,12 +600,11 @@ void test_focus_monitor_workspace_logic() {
 
     expect_true(!focus_monitor_workspace(hijackRuntime, hijackMonitorB, hijackWorkspace, INVALID_WORKSPACE_ID, true, "layout_test"),
                 "focus_monitor_workspace fails when workspace dispatch hijacks monitor focus");
-    expect_eq(hijackRuntime.invocations.size(), std::size_t{2},
-              "focus_monitor_workspace aborts after a single focusmonitor+workspace attempt instead of retrying 3x");
+    expect_eq(hijackRuntime.actions.size(), std::size_t{2},
+              "focus_monitor_workspace aborts after a single focusMonitor+changeWorkspace attempt instead of retrying 3x");
 
-    // Transient focusmonitor failure on attempt 1 should still succeed on retry.
+    // Transient focusMonitor failure on attempt 1 should still succeed on retry.
     FakeDispatcherRuntime retrySuccessRuntime;
-    retrySuccessRuntime.knownDispatchers = {"focusmonitor", "workspace"};
     retrySuccessRuntime.directWorkspaceActivationSucceeds = false;
     retrySuccessRuntime.focusMonitorSuccessOnAttempt = 2;
     const auto retryMonitorA = retrySuccessRuntime.addMonitor(1, "HDMI-A-1", 1);
@@ -602,14 +613,13 @@ void test_focus_monitor_workspace_logic() {
     retrySuccessRuntime.focusedMonitor = retryMonitorA;
 
     expect_true(focus_monitor_workspace(retrySuccessRuntime, retryMonitorB, retryWorkspace, INVALID_WORKSPACE_ID, true, "layout_test"),
-                "focus_monitor_workspace still recovers from transient first-attempt focusmonitor failure");
+                "focus_monitor_workspace still recovers from transient first-attempt focusMonitor failure");
 }
 
 void test_switch_to_window_logic() {
     using namespace KartaLayoutInternal;
 
     FakeDispatcherRuntime runtime;
-    runtime.knownDispatchers = {"focusmonitor", "focuswindow"};
 
     const auto currentMonitor = runtime.addMonitor(1, "HDMI-A-1", 1);
     const auto targetMonitor = runtime.addMonitor(2, "DP-1", 2);
@@ -617,16 +627,23 @@ void test_switch_to_window_logic() {
     runtime.focusedMonitor = currentMonitor;
 
     expect_true(switch_to_window(runtime, targetWindow, true),
-                "switch_to_window focuses the target window when dispatcher succeeds");
+                "switch_to_window focuses the target window when runtime succeeds");
     expect_eq(runtime.getFocusedMonitor(), targetMonitor,
               "switch_to_window focuses the window's monitor first");
+    expect_eq(runtime.focusedMonitorCalls.size(), std::size_t{1},
+              "switch_to_window calls typed focusMonitor once");
+    expect_eq(runtime.focusedMonitorCalls.front(), targetMonitor,
+              "switch_to_window passes live monitor handle to focusMonitor");
+    expect_eq(runtime.focusedWindowCalls.size(), std::size_t{1},
+              "switch_to_window calls typed focusWindow once");
+    expect_eq(runtime.focusedWindowCalls.front(), targetWindow,
+              "switch_to_window passes live window handle to focusWindow");
     expect_true(runtime.isWindowActive(targetWindow),
                 "switch_to_window leaves the requested window active");
     expect_true(runtime.windows[targetWindow.get()].warpCursorCalled,
                 "switch_to_window warps the cursor after successful focus");
 
     FakeDispatcherRuntime failureRuntime;
-    failureRuntime.knownDispatchers = {"focusmonitor", "focuswindow"};
     failureRuntime.focusWindowDispatchActivatesWindow = false;
     const auto source = failureRuntime.addMonitor(1, "HDMI-A-1", 1);
     failureRuntime.addMonitor(2, "DP-1", 2);

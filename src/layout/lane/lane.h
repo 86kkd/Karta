@@ -66,8 +66,8 @@ class Lane {
     // - `lane/core.cpp` explains stack ownership, payload transfer, and cache upkeep
     // - `lane/geometry.cpp` explains how those stacks are physically laid out
 public:
-    Lane(PHLWINDOW window);
-    Lane(PHLMONITOR monitor, Mode mode);
+    Lane(const PHLWINDOW &window);
+    Lane(const PHLMONITOR &monitor, Mode mode);
     ~Lane();
 
     // Structural and state queries.
@@ -76,7 +76,7 @@ public:
     Mode get_mode() const;
     bool is_ephemeral() const;
     void set_ephemeral(bool value);
-    bool has_window(PHLWINDOW window) const;
+    bool has_window(const PHLWINDOW &window) const;
     template <typename Fn>
     void for_each_window(Fn&& fn) const {
         for (auto col = stacks.first(); col != nullptr; col = col->next())
@@ -90,7 +90,7 @@ public:
     // Export every window's full logical box before compositor safety clipping.
     std::vector<KartaModel::WindowGeometryEntry> capture_window_boxes() const;
     PHLWINDOW get_active_window() const;
-    bool is_active(PHLWINDOW window) const;
+    bool is_active(const PHLWINDOW &window) const;
     size_t stack_count() const;
     // Coordinates of the active stack/window for topology routing.
     size_t active_stack_index() const;
@@ -98,7 +98,7 @@ public:
     size_t active_stack_window_index() const;
 
     // Window/stack membership changes.
-    void add_active_window(PHLWINDOW window);
+    void add_active_window(const PHLWINDOW &window);
     ActiveWindowRestorePlan capture_active_window_restore_plan(Direction direction) const;
     // Remove the active window and transfer ownership of its model payload to the caller.
     ActiveWindowPayload extract_active_window_payload();
@@ -115,9 +115,9 @@ public:
 
     // Remove a window and re-adapt stacks; returns true while this lane still
     // owns windows and false when it becomes empty.
-    bool remove_window(PHLWINDOW window);
-    bool swapWindows(PHLWINDOW a, PHLWINDOW b);
-    void focus_window(PHLWINDOW window);
+    bool remove_window(const PHLWINDOW &window);
+    bool swapWindows(const PHLWINDOW &a, const PHLWINDOW &b);
+    void focus_window(const PHLWINDOW &window);
     // Focus the stack at `stackIndex`, and the window at `windowIndex` inside
     // it when given; otherwise that stack keeps its own active window.
     void focus_position(size_t stackIndex, std::optional<size_t> windowIndex);
@@ -131,7 +131,7 @@ public:
     void move_active_window_to_adjacent_stack(Direction dir);
     void move_active_window_to_new_stack(Direction dir);
     Vector2D predict_window_size() const;
-    void update_sizes(PHLMONITOR monitor);
+    void update_sizes(const PHLMONITOR &monitor);
     void set_fullscreen_active_window();
     void toggle_fullscreen_active_window();
     void recalculate_lane_geometry();
@@ -143,7 +143,7 @@ public:
 private:
     using StackNode = ListNode<std::unique_ptr<KartaModel::Stack>>;
 
-    KartaModel::Stack *getStackForWindow(PHLWINDOW window) const;
+    KartaModel::Stack *getStackForWindow(const PHLWINDOW &window) const;
     StackNode *getStackNode(KartaModel::Stack *stack) const;
 
     // Calculate lateral gaps for a stack based on neighbor presence.
@@ -158,6 +158,14 @@ private:
     void position_stack_relative_to_reference(KartaModel::Stack *stack,
                                              const KartaModel::Stack *reference,
                                              Direction direction);
+    // Admit a transferred window payload into an existing stack and relayout.
+    void admit_payload_into_stack(StackNode *target, ActiveWindowPayload payload);
+    // Shared standalone-stack insertion path handling solo-span exit, fullsize
+    // restoration, free-width overflow scaling, reference positioning, and relayout.
+    void insert_standalone_stack(std::unique_ptr<KartaModel::Stack> stack,
+                                 Direction direction,
+                                 bool restoreFullsize,
+                                 bool scaleFreeOverflow = true);
 
     // Raw monitor bounds for this lane's current karta placement.
     KartaCore::Box full;

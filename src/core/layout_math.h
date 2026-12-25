@@ -16,12 +16,12 @@ struct OverviewRect {
 
 // Pure overview projection result shared by layout code and tests.
 struct OverviewProjection {
-    Hyprutils::Math::Vector2D min = {};
-    Hyprutils::Math::Vector2D max = {};
+    Hyprutils::Math::Vector2D min;
+    Hyprutils::Math::Vector2D max;
     double   width = 0.0;
     double   height = 0.0;
     double   scale = 1.0;
-    Hyprutils::Math::Vector2D offset = {};
+    Hyprutils::Math::Vector2D offset;
 };
 
 // Final client interval on the stack-local axis after borders and gaps are applied.
@@ -37,9 +37,6 @@ double choose_anchor_x(bool has_next, bool has_prev, double active_width, double
 // Choose the vertical anchor that keeps the active window and a useful neighbor visible.
 double choose_anchor_y(bool has_next, bool has_prev, double active_height, double next_height,
                        double prev_height, const Box &visible_box);
-
-// Center an inner span inside an outer span while preserving the outer origin.
-double center_span(double origin, double outer_span, double inner_span);
 
 // Compute the final client interval on the local axis after border and gap trimming.
 LocalRenderInterval rendered_local_interval(double local_pos, double local_size,

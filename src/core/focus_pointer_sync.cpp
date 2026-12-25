@@ -5,24 +5,39 @@
 #include "focus_pointer_sync.h"
 #include "hyprland_runtime.h"
 #include "monitor_geometry_runtime.h"
+#include "service_slot.h"
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <cmath>
+#include <cstdint>
 
 namespace KartaCore::FocusPointerSync {
 namespace {
-UP<SEventLoopDoLaterLock> pending;
-CHyprSignalListener mouseMove;
-CHyprSignalListener mouseButton;
-uint64_t generation = 0;
-Vector2D requestedPointer;
 
-void cancel() {
-    ++generation;
-    pending.reset();
+struct FocusPointerSyncState {
+    CHyprSignalListener       mouseMove;
+    CHyprSignalListener       mouseButton;
+    UP<SEventLoopDoLaterLock> pending;
+    uint64_t                  generation = 0;
+    Vector2D                  requestedPointer;
+};
+
+ServiceSlot<FocusPointerSyncState>& stateSlot() {
+    static ServiceSlot<FocusPointerSyncState> slot;
+    return slot;
 }
 
-bool warpToWindowCenter(PHLWINDOW window) {
+void cancel(FocusPointerSyncState& state) {
+    ++state.generation;
+    state.pending.reset();
+}
+
+void cancelIfActive() {
+    if (stateSlot().hasInstance())
+        cancel(stateSlot().get());
+}
+
+bool warpToWindowCenter(const PHLWINDOW& window) {
     const auto& pointerMgr = Pointer::mgr();
     if (!window || !pointerMgr)
         return false;
@@ -37,35 +52,44 @@ bool warpToWindowCenter(PHLWINDOW window) {
     pointerMgr->warpTo(center);
     return true;
 }
-}
+
+} // namespace
 
 void initialize() {
     const auto& eventBus = Event::bus();
     if (!eventBus)
         return;
 
-    mouseMove = eventBus->m_events.input.mouse.move.listen([](Vector2D position, Event::SCallbackInfo&) {
-        if (!pending)
+    auto& state = stateSlot().get();
+    state.mouseMove = eventBus->m_events.input.mouse.move.listen([](Vector2D position, Event::SCallbackInfo&) {
+        if (!stateSlot().hasInstance())
+            return;
+        auto& current = stateSlot().get();
+        if (!current.pending)
             return;
         // Refocus may emit a move notification at unchanged coordinates.
-        if (position != requestedPointer)
-            cancel();
+        if (position != current.requestedPointer)
+            cancel(current);
     });
-    mouseButton = eventBus->m_events.input.mouse.button.listen([](IPointer::SButtonEvent, Event::SCallbackInfo&) {
-        if (!pending)
+    state.mouseButton = eventBus->m_events.input.mouse.button.listen([](IPointer::SButtonEvent, Event::SCallbackInfo&) {
+        if (!stateSlot().hasInstance())
             return;
-        cancel();
+        auto& current = stateSlot().get();
+        if (!current.pending)
+            return;
+        cancel(current);
     });
 }
 
 void shutdown() {
-    cancel();
-    mouseMove.reset();
-    mouseButton.reset();
+    if (!stateSlot().hasInstance())
+        return;
+    cancel(stateSlot().get());
+    stateSlot().reset();
 }
 
-void request(PHLWINDOW window, Policy policy) {
-    cancel();
+void request(const PHLWINDOW& window, Policy policy) {
+    cancelIfActive();
     if (!window || policy == Policy::Preserve)
         return;
 
@@ -75,15 +99,19 @@ void request(PHLWINDOW window, Policy policy) {
 
     // Both navigation and mapping must wait for committed target geometry.
     // Never force focus here: compositor no-focus rules remain authoritative.
-    const auto ticket = generation;
+    auto& state = stateSlot().get();
+    const auto ticket = ++state.generation;
     const auto pointer = pointerMgr->position();
-    requestedPointer = pointer;
-    pending = g_pEventLoopManager->doLaterLock([weak = PHLWINDOWREF(window), ticket, pointer] {
-        if (ticket != generation)
+    state.requestedPointer = pointer;
+    state.pending = g_pEventLoopManager->doLaterLock([weak = PHLWINDOWREF(window), ticket, pointer] {
+        if (!stateSlot().hasInstance())
+            return;
+        auto& current = stateSlot().get();
+        if (ticket != current.generation)
             return;
         const auto target = weak.lock();
         const auto expectedPointer = pointer;
-        pending.reset();
+        current.pending.reset();
 
         const auto& mgr = Pointer::mgr();
         if (!target || !mgr || !HyprlandRuntime::isWindowActive(target) ||
@@ -93,8 +121,8 @@ void request(PHLWINDOW window, Policy policy) {
     });
 }
 
-void requestMonitor(PHLMONITOR monitor, Policy policy) {
-    cancel();
+void requestMonitor(const PHLMONITOR& monitor, Policy policy) {
+    cancelIfActive();
     if (!monitor || policy == Policy::Preserve)
         return;
 
@@ -102,15 +130,19 @@ void requestMonitor(PHLMONITOR monitor, Policy policy) {
     if (!pointerMgr || !g_pEventLoopManager)
         return;
 
-    const auto ticket = generation;
+    auto& state = stateSlot().get();
+    const auto ticket = ++state.generation;
     const auto pointer = pointerMgr->position();
-    requestedPointer = pointer;
-    pending = g_pEventLoopManager->doLaterLock([weak = PHLMONITORREF(monitor), ticket, pointer] {
-        if (ticket != generation)
+    state.requestedPointer = pointer;
+    state.pending = g_pEventLoopManager->doLaterLock([weak = PHLMONITORREF(monitor), ticket, pointer] {
+        if (!stateSlot().hasInstance())
+            return;
+        auto& current = stateSlot().get();
+        if (ticket != current.generation)
             return;
         const auto target = weak.lock();
         const auto expectedPointer = pointer;
-        pending.reset();
+        current.pending.reset();
 
         const auto focusState = Desktop::focusState();
         const auto& mgr = Pointer::mgr();
@@ -129,4 +161,5 @@ void requestMonitor(PHLMONITOR monitor, Policy policy) {
         mgr->warpTo(center);
     });
 }
-}
+
+} // namespace KartaCore::FocusPointerSync

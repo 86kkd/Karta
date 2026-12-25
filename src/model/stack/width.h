@@ -62,6 +62,10 @@ inline std::optional<int> &visible_stacks_override() {
     return value;
 }
 
+inline void reset_visible_stacks_override() {
+    visible_stacks_override().reset();
+}
+
 // Parse a visible-stack count such as "3"; out-of-range or non-numeric
 // input yields nothing.
 inline std::optional<int> parse_visible_stack_count(std::string_view arg) {

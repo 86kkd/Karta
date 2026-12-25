@@ -29,8 +29,8 @@ namespace {
 
 struct OverviewSelectionAnim {
     bool                hasState = false;
-    int                 monitorId = -1;
-    int                 kartaId = -1;
+    int                 monitorId = INVALID_MONITOR_ID;
+    int                 kartaId = INVALID_KARTA_ID;
     std::pair<int, int> tile{0, 0};
     KartaCore::Box      panel;
     BoxTransition       transition{};
@@ -38,8 +38,8 @@ struct OverviewSelectionAnim {
 
 struct MinimapState {
     std::optional<steady_tp>           switchedAt;
-    int                                hudMonitor = -1;
-    int                                desktopFromKarta = -1;
+    int                                hudMonitor = INVALID_MONITOR_ID;
+    int                                desktopFromKarta = INVALID_KARTA_ID;
     std::optional<std::pair<int, int>> desktopFromTile;
     SP<CEventLoopTimer>                hudTimer;
     OverviewSelectionAnim              overviewSelection;
@@ -54,7 +54,7 @@ bool is_overview_active() {
     return sessionSlot().hasInstance() && session().active();
 }
 
-void damage_monitor_safe(PHLMONITOR monitor) {
+void damage_monitor_safe(const PHLMONITOR& monitor) {
     if (monitor && g_pHyprRenderer)
         g_pHyprRenderer->damageMonitor(monitor);
 }
@@ -204,7 +204,7 @@ std::vector<ThumbnailWindow> project_thumbnails(const std::vector<CollectedWindo
 }
 
 // Pure read-only karta-list and layout builder (never mutates animation state).
-Map build_map_layout_readonly(PHLMONITOR monitor,
+Map build_map_layout_readonly(const PHLMONITOR& monitor,
                               const std::vector<KartaLayoutState::KartaWorkspaceRecord>& records,
                               int activeKartaId,
                               bool inOverview,
@@ -268,7 +268,7 @@ Map build_map_layout_readonly(PHLMONITOR monitor,
 
 std::optional<KartaCore::Box> update_and_evaluate_selection_outline(const Map& map,
                                                                     const Cell* selectedCell,
-                                                                    PHLMONITOR monitor,
+                                                                    const PHLMONITOR& monitor,
                                                                     bool inOverview,
                                                                     steady_tp now) {
     if (!selectedCell || !monitor)
@@ -354,7 +354,7 @@ void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>>
     // cannot wake that output to animate or expire its own HUD; own the
     // deadline in the compositor event loop and tick during the slide and fade.
     if (!state.hudTimer && g_pEventLoopManager) {
-        state.hudTimer = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer> timer, void*) {
+        state.hudTimer = makeShared<CEventLoopTimer>(std::nullopt, [](const SP<CEventLoopTimer>& timer, void*) {
             if (!minimapStateSlot().hasInstance()) {
                 timer->updateTimeout(std::nullopt);
                 return;
@@ -371,7 +371,7 @@ void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>>
             const int monitorId = current.hudMonitor;
             if (elapsed >= expireAt) {
                 current.switchedAt.reset();
-                current.desktopFromKarta = -1;
+                current.desktopFromKarta = INVALID_KARTA_ID;
                 current.desktopFromTile.reset();
                 timer->updateTimeout(std::nullopt);
                 if (!is_overview_active() && renderStateSlot().hasInstance())
@@ -418,7 +418,7 @@ double alpha(steady_tp now) {
     return opacity(is_overview_active(), switchedAt ? std::chrono::duration<double, std::milli>(now - *switchedAt).count() : -1);
 }
 
-bool visible(PHLMONITOR monitor, steady_tp now) {
+bool visible(const PHLMONITOR& monitor, steady_tp now) {
     static auto layoutName = CConfigValue<std::string>("general:layout");
     return *layoutName == "karta"
         && (!g_pSessionLockManager || !g_pSessionLockManager->isSessionLocked())
@@ -426,7 +426,7 @@ bool visible(PHLMONITOR monitor, steady_tp now) {
         && monitor && monitor->m_id == displayMonitorId() && alpha(now) > 0;
 }
 
-bool animating(PHLMONITOR monitor, steady_tp now) {
+bool animating(const PHLMONITOR& monitor, steady_tp now) {
     if (!visible(monitor, now) || !minimapStateSlot().hasInstance())
         return false;
     const auto& state = minimapStateSlot().get();
@@ -439,7 +439,7 @@ bool animating(PHLMONITOR monitor, steady_tp now) {
            (elapsed >= std::chrono::milliseconds(1300) && elapsed < std::chrono::milliseconds(1500));
 }
 
-RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
+RenderMap renderMapForMonitor(const PHLMONITOR& monitor, steady_tp now) {
     RenderMap renderMap;
     if (!monitor)
         return renderMap;
@@ -469,7 +469,7 @@ RenderMap renderMapForMonitor(PHLMONITOR monitor, steady_tp now) {
     return renderMap;
 }
 
-Map mapForMonitor(PHLMONITOR monitor) {
+Map mapForMonitor(const PHLMONITOR& monitor) {
     if (!monitor)
         return {};
     const bool inOverview = is_overview_active();

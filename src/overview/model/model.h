@@ -13,12 +13,9 @@
 
 #include "core/types.h"
 #include "layout/karta/karta_workspace_repository.h"
+#include "overview/ids.h"
 
 namespace Overview {
-
-constexpr WORKSPACEID INVALID_WORKSPACE_ID = static_cast<WORKSPACEID>(-1);
-constexpr int         INVALID_MONITOR_ID = -1;
-constexpr int         INVALID_KARTA_ID = -1;
 
 enum class TargetType {
     Window,
@@ -81,11 +78,10 @@ struct TargetGraphNode {
 };
 
 struct KartaGraphNode {
-    int               kartaId = INVALID_KARTA_ID;
-    int               tileX = 0;
-    int               tileY = 0;
-    KartaCore::Box box;
-    bool              synthetic = false;
+    int  kartaId = INVALID_KARTA_ID;
+    int  tileX = 0;
+    int  tileY = 0;
+    bool synthetic = false;
 };
 
 Target makeEmptyTarget(int kartaId, WORKSPACEID workspaceId, int monitorId, bool specialWorkspace,
@@ -97,8 +93,9 @@ class Model {
     void rebuild(KartaLayoutState::KartaWorkspaceRepository& kartaRepo,
                  const std::vector<KartaLayoutState::SyntheticKartaWorkspace>& synthetics = {},
                  int viewportKartaId = INVALID_KARTA_ID,
-                 PHLWINDOW excludingWindow = nullptr,
-                 int excludingMonitorId = INVALID_MONITOR_ID);
+                 const PHLWINDOW& excludingWindow = nullptr,
+                 int excludingMonitorId = INVALID_MONITOR_ID,
+                 bool prepareLayouts = false);
 
     void setOrigin(int monitorId, WORKSPACEID workspaceId, PHLWINDOW window);
     const OriginState& origin() const;
@@ -120,7 +117,7 @@ class Model {
 
     const MonitorRegion* regionForMonitor(int monitorId) const;
     const Target* resolve(const TargetRef& ref) const;
-    std::optional<TargetRef> findByWindow(PHLWINDOW window, int kartaId = INVALID_KARTA_ID) const;
+    std::optional<TargetRef> findByWindow(const PHLWINDOW& window, int kartaId = INVALID_KARTA_ID) const;
     std::optional<TargetRef> findByWorkspace(WORKSPACEID workspaceId, int kartaId = INVALID_KARTA_ID) const;
     std::optional<TargetRef> firstTargetInKarta(int kartaId, std::optional<int> preferredMonitorId = std::nullopt) const;
     std::optional<TargetRef> firstTarget() const;

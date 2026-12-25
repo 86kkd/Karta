@@ -17,7 +17,7 @@
 
 namespace Overview {
 
-void fullRenderMonitor(Render::CRenderContext& ctx, PHLMONITOR monitor) {
+void fullRenderMonitor(Render::CRenderContext& ctx, const PHLMONITOR& monitor) {
     if (!monitor || !session().active())
         return;
 

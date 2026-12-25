@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,7 +16,6 @@
 #include "core/layout_math.h"
 #include "core/layout_profile.h"
 #include "core/monitor_geometry.h"
-#include "core/owner_index.h"
 #include "core/service_slot.h"
 #include "core/linked_list.h"
 #include "core/lru_cache.h"
@@ -51,34 +51,16 @@ struct std::hash<ThrowingLruKey> {
 
 namespace {
 
-struct FakeOwner {
-    int              id = 0;
-    std::vector<int> keys;
-
-    bool owns(int key) const {
-        return std::find(keys.begin(), keys.end(), key) != keys.end();
-    }
-};
-
 struct FakeSpanItem {
     double span = 0.0;
 };
 
 void expect_reserved_workarea(std::string_view label,
-                              const Hyprutils::Math::Vector2D &position,
-                              const Hyprutils::Math::Vector2D &rawSize,
-                              const Hyprutils::Math::Vector2D &transformedSize,
-                              wl_output_transform transform,
-                              const KartaCore::ReservedEdges &rawReserved,
-                              const KartaCore::ReservedEdges &expectedReserved,
+                              const KartaCore::Box &logicalMonitor,
+                              const KartaCore::ReservedEdges &reserved,
+                              double outerGap,
                               const KartaCore::Box &expectedWorkarea) {
-    const auto logicalReserved = KartaCore::logical_reserved_edges(rawSize, transformedSize, transform, rawReserved);
-    expect_near(logicalReserved.top, expectedReserved.top, 1e-9, std::string(label) + " reserved top");
-    expect_near(logicalReserved.right, expectedReserved.right, 1e-9, std::string(label) + " reserved right");
-    expect_near(logicalReserved.bottom, expectedReserved.bottom, 1e-9, std::string(label) + " reserved bottom");
-    expect_near(logicalReserved.left, expectedReserved.left, 1e-9, std::string(label) + " reserved left");
-
-    const auto workarea = KartaCore::logical_workarea_box(position, rawSize, transformedSize, transform, rawReserved, 0.0);
+    const auto workarea = KartaCore::logical_workarea_box(logicalMonitor, reserved, outerGap);
     expect_near(workarea.x, expectedWorkarea.x, 1e-9, std::string(label) + " workarea x");
     expect_near(workarea.y, expectedWorkarea.y, 1e-9, std::string(label) + " workarea y");
     expect_near(workarea.w, expectedWorkarea.w, 1e-9, std::string(label) + " workarea width");
@@ -189,11 +171,6 @@ void test_anchor_selection() {
     expect_near(negHeightProj.height, 0.0, 1e-9, "compute_overview_projection rejects negative visible height");
     expect_near(negHeightProj.scale, 1.0, 1e-9, "compute_overview_projection keeps default scale on negative visible height");
 
-    expect_near(KartaCore::center_span(100.0, 400.0, 150.0),
-                225.0, 1e-9, "center_span preserves the outer origin when centering");
-    expect_near(KartaCore::center_span(-320.0, 640.0, 320.0),
-                -160.0, 1e-9, "center_span handles non-zero negative origins");
-
     const auto rendered = KartaCore::rendered_local_interval(-1855.0, 1908.0, 4.0, 0.0, 16.0);
     expect_near(rendered.start, -1851.0, 1e-9, "rendered_local_interval applies border and leading gap to start");
     expect_near(rendered.end, 33.0, 1e-9, "rendered_local_interval matches final client bottom after border and trailing gap");
@@ -259,90 +236,61 @@ void test_layout_profile() {
 }
 
 void test_monitor_geometry() {
-    const Hyprutils::Math::Vector2D landscapePosition{3840.0, 0.0};
-    const Hyprutils::Math::Vector2D landscapeRawSize{3840.0, 2160.0};
-    const Hyprutils::Math::Vector2D landscapeTransformedSize{3840.0, 2160.0};
-    const Hyprutils::Math::Vector2D portraitPosition{1680.0, 0.0};
-    const Hyprutils::Math::Vector2D portraitRawSize{3840.0, 2160.0};
-    const Hyprutils::Math::Vector2D portraitTransformedSize{2160.0, 3840.0};
+    const KartaCore::Box landscapeMonitor{3840.0, 0.0, 3840.0, 2160.0};
+    const KartaCore::Box portraitMonitor{1680.0, 0.0, 2160.0, 3840.0};
 
     expect_reserved_workarea("landscape top",
-                             landscapePosition,
-                             landscapeRawSize,
-                             landscapeTransformedSize,
-                             WL_OUTPUT_TRANSFORM_NORMAL,
+                             landscapeMonitor,
                              {.top = 37.0, .right = 0.0, .bottom = 0.0, .left = 0.0},
-                             {.top = 37.0, .right = 0.0, .bottom = 0.0, .left = 0.0},
+                             0.0,
                              {3840.0, 37.0, 3840.0, 2123.0});
     expect_reserved_workarea("landscape right",
-                             landscapePosition,
-                             landscapeRawSize,
-                             landscapeTransformedSize,
-                             WL_OUTPUT_TRANSFORM_NORMAL,
+                             landscapeMonitor,
                              {.top = 0.0, .right = 37.0, .bottom = 0.0, .left = 0.0},
-                             {.top = 0.0, .right = 37.0, .bottom = 0.0, .left = 0.0},
+                             0.0,
                              {3840.0, 0.0, 3803.0, 2160.0});
     expect_reserved_workarea("landscape bottom",
-                             landscapePosition,
-                             landscapeRawSize,
-                             landscapeTransformedSize,
-                             WL_OUTPUT_TRANSFORM_NORMAL,
+                             landscapeMonitor,
                              {.top = 0.0, .right = 0.0, .bottom = 37.0, .left = 0.0},
-                             {.top = 0.0, .right = 0.0, .bottom = 37.0, .left = 0.0},
+                             0.0,
                              {3840.0, 0.0, 3840.0, 2123.0});
     expect_reserved_workarea("landscape left",
-                             landscapePosition,
-                             landscapeRawSize,
-                             landscapeTransformedSize,
-                             WL_OUTPUT_TRANSFORM_NORMAL,
+                             landscapeMonitor,
                              {.top = 0.0, .right = 0.0, .bottom = 0.0, .left = 37.0},
-                             {.top = 0.0, .right = 0.0, .bottom = 0.0, .left = 37.0},
+                             0.0,
                              {3877.0, 0.0, 3803.0, 2160.0});
 
-    const auto portraitSize = KartaCore::logical_monitor_size({3840.0, 2160.0},
-                                                                 {2160.0, 3840.0},
-                                                                 WL_OUTPUT_TRANSFORM_270);
-    expect_near(portraitSize.x, 2160.0, 1e-9, "portrait logical width uses transformed width");
-    expect_near(portraitSize.y, 3840.0, 1e-9, "portrait logical height uses transformed height");
-
     expect_reserved_workarea("portrait top",
-                             portraitPosition,
-                             portraitRawSize,
-                             portraitTransformedSize,
-                             WL_OUTPUT_TRANSFORM_270,
+                             portraitMonitor,
                              {.top = 37.0, .right = 0.0, .bottom = 0.0, .left = 0.0},
-                             {.top = 37.0, .right = 0.0, .bottom = 0.0, .left = 0.0},
+                             0.0,
                              {1680.0, 37.0, 2160.0, 3803.0});
     expect_reserved_workarea("portrait right",
-                             portraitPosition,
-                             portraitRawSize,
-                             portraitTransformedSize,
-                             WL_OUTPUT_TRANSFORM_270,
+                             portraitMonitor,
                              {.top = 0.0, .right = 37.0, .bottom = 0.0, .left = 0.0},
-                             {.top = 0.0, .right = 37.0, .bottom = 0.0, .left = 0.0},
+                             0.0,
                              {1680.0, 0.0, 2123.0, 3840.0});
     expect_reserved_workarea("portrait bottom",
-                             portraitPosition,
-                             portraitRawSize,
-                             portraitTransformedSize,
-                             WL_OUTPUT_TRANSFORM_270,
+                             portraitMonitor,
                              {.top = 0.0, .right = 0.0, .bottom = 37.0, .left = 0.0},
-                             {.top = 0.0, .right = 0.0, .bottom = 37.0, .left = 0.0},
+                             0.0,
                              {1680.0, 0.0, 2160.0, 3803.0});
     expect_reserved_workarea("portrait left",
-                             portraitPosition,
-                             portraitRawSize,
-                             portraitTransformedSize,
-                             WL_OUTPUT_TRANSFORM_270,
+                             portraitMonitor,
                              {.top = 0.0, .right = 0.0, .bottom = 0.0, .left = 37.0},
-                             {.top = 0.0, .right = 0.0, .bottom = 0.0, .left = 37.0},
+                             0.0,
                              {1717.0, 0.0, 2123.0, 3840.0});
 
-    const auto fallbackSize = KartaCore::logical_monitor_size({3840.0, 2160.0},
-                                                                 {0.0, 0.0},
-                                                                 WL_OUTPUT_TRANSFORM_270);
-    expect_near(fallbackSize.x, 2160.0, 1e-9, "missing transformed size still swaps portrait axes");
-    expect_near(fallbackSize.y, 3840.0, 1e-9, "missing transformed size still preserves portrait height");
+    expect_reserved_workarea("outer gap and reserved edges",
+                             {100.0, 50.0, 1920.0, 1080.0},
+                             {.top = 40.0, .right = 10.0, .bottom = 20.0, .left = 30.0},
+                             8.0,
+                             {138.0, 98.0, 1864.0, 1004.0});
+    expect_reserved_workarea("clamps non-positive workarea extents to zero",
+                             {10.0, 20.0, 100.0, 80.0},
+                             {.top = 50.0, .right = 60.0, .bottom = 50.0, .left = 60.0},
+                             15.0,
+                             {85.0, 85.0, 0.0, 0.0});
 }
 
 void test_workarea_pager() {
@@ -357,66 +305,6 @@ void test_workarea_pager() {
     const auto left = KartaCore::project_box_to_workarea_page({-888.0, 0.0, 936.0, 1080.0}, fullWithLeftBar, workareaWithLeftBar);
     expect_near(left.committed.x, -936.0, 1e-9, "workarea pager keeps left reserved edge clear");
     expect_true(!left.visible, "workarea pager marks fully hidden left box invisible");
-}
-
-void test_owner_index() {
-    KartaCore::OwnerIndex<int, FakeOwner> index;
-    FakeOwner stackA{.id = 1, .keys = {1, 2}};
-    FakeOwner stackB{.id = 2, .keys = {3}};
-
-    index.remember_owner(&stackA, [&](auto &&remember) {
-        for (const auto key : stackA.keys)
-            remember(key);
-    });
-    index.remember_owner(&stackB, [&](auto &&remember) {
-        for (const auto key : stackB.keys)
-            remember(key);
-    });
-
-    expect_true(index.find_valid(2, [&](FakeOwner *owner) { return owner && owner->owns(2); }) == &stackA,
-                "owner index returns the cached owner when it still owns the key");
-    expect_true(index.matches_expected([&](auto &&addExpected) {
-        addExpected(1, &stackA);
-        addExpected(2, &stackA);
-        addExpected(3, &stackB);
-    }), "owner index matches the expected owner mapping after initial population");
-
-    stackA.keys = {1};
-    expect_true(index.find_valid(2, [&](FakeOwner *owner) { return owner && owner->owns(2); }) == nullptr,
-                "owner index evicts stale cached keys when the owner no longer matches");
-    expect_true(index.matches_expected([&](auto &&addExpected) {
-        addExpected(1, &stackA);
-        addExpected(3, &stackB);
-    }), "owner index keeps unrelated keys after evicting one stale entry");
-
-    index.forget_owner(&stackA);
-    expect_true(index.matches_expected([&](auto &&addExpected) {
-        addExpected(3, &stackB);
-    }), "owner index can forget every key that still points at one owner");
-
-    index.clear();
-    expect_true(index.matches_expected([&](auto &&) {}),
-                "owner index clear removes every cached key");
-
-    // Re-entrant cache mutation inside validate must not invalidate iterators.
-    index.remember(10, &stackA);
-    expect_true(index.find_valid(10, [&](FakeOwner *) {
-                    for (int k = 100; k < 400; ++k)
-                        index.remember(k, &stackB);
-                    return false;
-                }) == nullptr,
-                "owner index survives rehash inside validate callback");
-    expect_true(index.find_valid(10, [](FakeOwner *) { return true; }) == nullptr,
-                "owner index still evicts stale key after callback triggers rehash");
-
-    index.remember(11, &stackA);
-    expect_true(index.find_valid(11, [&](FakeOwner *) {
-                    index.remember(11, &stackB);
-                    return false;
-                }) == nullptr,
-                "owner index handles key rebinding inside validate callback");
-    expect_true(index.find_valid(11, [](FakeOwner *owner) { return owner != nullptr; }) == &stackB,
-                "owner index preserves fresh owner rebound during validate callback");
 }
 
 void test_span_scale_helper() {
@@ -918,6 +806,93 @@ void test_service_slot() {
     expect_true(!slot.hasOwnedInstance(), "reset destroys the owned instance cleanly");
     expect_true(!slot.hasInstance(), "reset clears active instance state");
     expect_eq(slot.get().value, 7, "subsequent access after reset starts from fresh default state");
+
+    // Out-of-order destruction of two overrides must keep the surviving inner
+    // override active and must not restore the already-destroyed outer pointer.
+    {
+        CounterService outer{.value = 300};
+        CounterService inner{.value = 400};
+        std::optional<KartaCore::ServiceSlot<CounterService>::ScopedOverride> outerGuard;
+        std::optional<KartaCore::ServiceSlot<CounterService>::ScopedOverride> innerGuard;
+        outerGuard.emplace(slot.overrideWith(outer));
+        innerGuard.emplace(slot.overrideWith(inner));
+        expect_eq(slot.get().value, 400, "inner override shadows outer override");
+
+        outerGuard.reset();
+        expect_eq(slot.get().value, 400, "destroying outer override first keeps inner override active");
+
+        innerGuard.reset();
+        expect_eq(slot.get().value, 7, "destroying inner override restores owned instance instead of dangling outer");
+    }
+
+    // Out-of-order destruction of a middle override among three skips the
+    // destroyed middle override when the top override ends.
+    {
+        CounterService first{.value = 501};
+        CounterService second{.value = 502};
+        CounterService third{.value = 503};
+        std::optional<KartaCore::ServiceSlot<CounterService>::ScopedOverride> guard1;
+        std::optional<KartaCore::ServiceSlot<CounterService>::ScopedOverride> guard2;
+        std::optional<KartaCore::ServiceSlot<CounterService>::ScopedOverride> guard3;
+        guard1.emplace(slot.overrideWith(first));
+        guard2.emplace(slot.overrideWith(second));
+        guard3.emplace(slot.overrideWith(third));
+
+        guard2.reset();
+        expect_eq(slot.get().value, 503, "destroying middle override keeps top override active");
+
+        guard3.reset();
+        expect_eq(slot.get().value, 501, "destroying top override restores first override after middle was removed");
+
+        guard1.reset();
+        expect_eq(slot.get().value, 7, "destroying last remaining override restores owned instance");
+    }
+
+    // Move construction and move assignment keep the restore chain linked.
+    {
+        CounterService first{.value = 601};
+        CounterService second{.value = 602};
+        auto guard1 = slot.overrideWith(first);
+        auto movedGuard1 = std::move(guard1);
+        auto guard2 = slot.overrideWith(second);
+        expect_eq(slot.get().value, 602, "second override remains active after moving first guard");
+
+        movedGuard1 = std::move(guard2);
+        expect_eq(slot.get().value, 602, "move-assigning top guard over outer guard keeps top override active");
+    }
+    expect_eq(slot.get().value, 7, "destroying moved guards restores owned instance");
+
+    // ServiceSlot::reset() detaches active overrides safely so old guards do
+    // not clobber fresh state when they later go out of scope.
+    {
+        CounterService beforeReset{.value = 701};
+        CounterService afterReset{.value = 702};
+        std::optional<KartaCore::ServiceSlot<CounterService>::ScopedOverride> staleGuard;
+        staleGuard.emplace(slot.overrideWith(beforeReset));
+        expect_eq(slot.get().value, 701, "override active before reset");
+
+        slot.reset();
+        expect_true(!slot.hasInstance(), "reset clears active override as well as owned instance");
+        expect_true(!slot.hasOwnedInstance(), "reset leaves no owned instance");
+
+        auto freshGuard = slot.overrideWith(afterReset);
+        expect_eq(slot.get().value, 702, "new override works cleanly after reset");
+
+        staleGuard.reset();
+        expect_eq(slot.get().value, 702, "destroying pre-reset guard does not clobber post-reset override");
+    }
+    expect_true(!slot.hasInstance(), "dropping post-reset override returns slot to empty state");
+
+    // Destroying a ServiceSlot before its ScopedOverride detaches the guard safely.
+    {
+        CounterService injected{.value = 801};
+        KartaCore::ServiceSlot<CounterService>::ScopedOverride danglingGuard;
+        {
+            KartaCore::ServiceSlot<CounterService> shortLived;
+            danglingGuard = shortLived.overrideWith(injected);
+            expect_eq(shortLived.get().value, 801, "short-lived slot uses override while alive");
+        }
+    }
 }
 
 void test_lru_cache() {
@@ -995,7 +970,6 @@ void run_core_logic_tests() {
     test_layout_profile();
     test_monitor_geometry();
     test_workarea_pager();
-    test_owner_index();
     test_span_scale_helper();
     test_stack_width_visible_count();
     test_list_move_only();

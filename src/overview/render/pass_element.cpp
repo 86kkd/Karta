@@ -8,13 +8,15 @@
  */
 #include "overview/render/pass_element.h"
 
+#include <utility>
+
 #include "overview/render/render.h"
 #include "overview/render/draw.h"
 #include "overview/minimap/runtime.h"
 
 namespace Overview {
 
-OverviewPassElement::OverviewPassElement(PHLMONITOR monitor) : monitor_(monitor) {
+OverviewPassElement::OverviewPassElement(PHLMONITOR monitor) : monitor_(std::move(monitor)) {
 }
 
 std::vector<UP<IPassElement>> OverviewPassElement::draw(Render::CRenderContext& ctx) {

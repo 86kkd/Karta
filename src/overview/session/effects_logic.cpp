@@ -11,9 +11,7 @@
 namespace Overview::SessionEffects {
 namespace {
 
-constexpr MONITORID INVALID_MONITOR_ID = static_cast<MONITORID>(-1);
-
-MONITORID resolved_monitor_id(const Runtime& runtime, PHLWORKSPACE workspace, PHLWINDOW window, MONITORID fallbackMonitorId) {
+MONITORID resolved_monitor_id(const Runtime& runtime, const PHLWORKSPACE& workspace, const PHLWINDOW& window, MONITORID fallbackMonitorId) {
     if (window) {
         if (const auto monitor = runtime.getMonitorFromID(runtime.windowMonitorId(window)))
             return runtime.monitorId(monitor);
@@ -30,7 +28,7 @@ MONITORID resolved_monitor_id(const Runtime& runtime, PHLWORKSPACE workspace, PH
     return fallbackMonitorId;
 }
 
-bool focus_workspace_target(const Runtime& runtime, PHLWORKSPACE workspace, WORKSPACEID workspaceId, MONITORID monitorId,
+bool focus_workspace_target(const Runtime& runtime, const PHLWORKSPACE& workspace, WORKSPACEID workspaceId, MONITORID monitorId,
                             bool requireMonitorFocus, const char* context, bool warpCursor = false) {
     const auto monitor = runtime.getMonitorFromID(monitorId);
     if (!monitor)
@@ -39,7 +37,7 @@ bool focus_workspace_target(const Runtime& runtime, PHLWORKSPACE workspace, WORK
     return runtime.focusMonitorWorkspace(monitor, workspace, workspaceId, requireMonitorFocus, context, warpCursor);
 }
 
-bool focus_window_target(const Runtime& runtime, PHLWORKSPACE workspace, PHLWINDOW window, MONITORID monitorId, bool warpCursor, const char* context) {
+bool focus_window_target(const Runtime& runtime, const PHLWORKSPACE& workspace, const PHLWINDOW& window, MONITORID monitorId, bool warpCursor, const char* context) {
     if (!workspace || !window)
         return false;
 
@@ -55,7 +53,7 @@ bool focus_window_target(const Runtime& runtime, PHLWORKSPACE workspace, PHLWIND
 OriginState captureOrigin(const Runtime& runtime) {
     auto originWorkspace = runtime.currentWorkspaceId();
     auto originWindow = PHLWINDOW{};
-    auto originMonitor = INVALID_MONITOR_ID;
+    MONITORID originMonitor = INVALID_MONITOR_ID;
 
     if (const auto workspace = runtime.getWorkspaceByID(originWorkspace)) {
         originWindow = runtime.workspaceLastFocusedWindow(workspace);
@@ -72,15 +70,6 @@ OriginState captureOrigin(const Runtime& runtime) {
         .workspaceId = originWorkspace,
         .window = originWindow,
     };
-}
-
-void prepareSnapshots(const Runtime& runtime) {
-    for (const auto& workspace : runtime.getWorkspaces()) {
-        if (!workspace)
-            continue;
-
-        runtime.prepareWorkspaceSnapshot(workspace);
-    }
 }
 
 WORKSPACEID nextWorkspaceId(const Runtime& runtime) {

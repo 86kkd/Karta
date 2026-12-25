@@ -3,7 +3,7 @@
 namespace KartaCore {
 
 // Return null if target doesn't carry a window yet.
-PHLWINDOW windowFromTarget(SP<Layout::ITarget> target) {
+PHLWINDOW windowFromTarget(const SP<Layout::ITarget>& target) {
     return target ? target->window() : nullptr;
 }
 
@@ -18,7 +18,7 @@ void Marks::reset() {
 }
 
 // Add or replace bookmark name with the provided window.
-void Marks::add(PHLWINDOW window, const std::string &name) {
+void Marks::add(const PHLWINDOW& window, const std::string &name) {
     if (!window || name.empty())
         return;
 
@@ -35,7 +35,7 @@ void Marks::del(const std::string &name) {
 
 // Remove every mark that points at the closed/unmanaged window, pruning
 // expired weak references along the way.
-void Marks::remove(PHLWINDOW window) {
+void Marks::remove(const PHLWINDOW& window) {
     if (!window)
         return;
 

@@ -99,3 +99,25 @@ struct HandoffState {
         pendingManualCrossMonitorInsertions.clear();
     }
 };
+
+namespace KartaLayoutInternal {
+
+// Hidden special workspaces can temporarily leave the karta focused on a blank
+// ephemeral lane. These predicates keep that hide/show restoration policy pure
+// so focus code only needs to react to a yes/no answer.
+inline bool should_mark_special_ephemeral_lane_for_restore(bool workspaceIsSpecial,
+                                                           bool workspaceVisible,
+                                                           bool activeLaneIsEphemeral,
+                                                           bool activeLaneEmpty) {
+    return workspaceIsSpecial && !workspaceVisible && activeLaneIsEphemeral && activeLaneEmpty;
+}
+
+inline bool should_restore_marked_special_ephemeral_lane(bool workspaceIsSpecial,
+                                                         bool workspaceVisible,
+                                                         bool restorePending,
+                                                         bool activeLaneIsEphemeral,
+                                                         bool activeLaneEmpty) {
+    return workspaceIsSpecial && workspaceVisible && restorePending && activeLaneIsEphemeral && activeLaneEmpty;
+}
+
+} // namespace KartaLayoutInternal

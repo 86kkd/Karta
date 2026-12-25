@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <unordered_map>
+#include <utility>
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/workspace/HLWorkspace.hpp>
@@ -25,11 +26,11 @@ namespace {
 
 // Overview intentionally ignores floating/unmapped windows so navigation and
 // rendering only deal with tiled content produced by the karta layout.
-bool is_tiled_overview_window(PHLWINDOW window) {
+bool is_tiled_overview_window(const PHLWINDOW& window) {
     return window && window->mapped() && !window->isFloating();
 }
 
-MonitorRegion make_monitor_region(PHLMONITOR monitor) {
+MonitorRegion make_monitor_region(const PHLMONITOR& monitor) {
     // Overview regions use the same karta bounds as the layout itself so the
     // rendered overview tiles line up with normal workspace geometry.
     const auto bounds = KartaCore::compute_karta_bounds(monitor);
@@ -66,7 +67,7 @@ WorkspaceNode build_workspace_node(const KartaLayoutState::KartaWorkspaceRecord&
                                    const KartaLayoutState::KartaWorkspaceMember* member,
                                    const KartaOverviewSnapshot* snapshot,
                                    bool synthetic,
-                                   PHLWINDOW excludingWindow) {
+                                   const PHLWINDOW& excludingWindow) {
     WorkspaceNode node;
     node.kartaId = karta.kartaId;
     node.tileX = karta.tileX;
@@ -104,7 +105,7 @@ WorkspaceNode build_workspace_node(const KartaLayoutState::KartaWorkspaceRecord&
     return node;
 }
 
-void project_workspace_targets(PHLMONITOR monitor, WorkspaceNode& workspace) {
+void project_workspace_targets(const PHLMONITOR& monitor, WorkspaceNode& workspace) {
     if (!monitor || workspace.targets.empty())
         return;
 
@@ -159,7 +160,7 @@ void Model::setOrigin(int monitorId, WORKSPACEID workspaceId, PHLWINDOW window) 
     origin_ = {
         .monitorId = monitorId,
         .workspaceId = workspaceId,
-        .window = window,
+        .window = std::move(window),
     };
 }
 
@@ -258,7 +259,7 @@ const Target* Model::resolve(const TargetRef& ref) const {
     return &workspace.targets[ref.targetIndex];
 }
 
-std::optional<TargetRef> Model::findByWindow(PHLWINDOW window, int kartaId) const {
+std::optional<TargetRef> Model::findByWindow(const PHLWINDOW& window, int kartaId) const {
     if (!window)
         return std::nullopt;
 
@@ -340,12 +341,6 @@ void Model::rebuildKartaGraph() {
                 .kartaId = workspace.kartaId,
                 .tileX = workspace.tileX,
                 .tileY = workspace.tileY,
-                .box = {
-                    static_cast<double>(workspace.tileX) * 128.0,
-                    static_cast<double>(workspace.tileY) * 128.0,
-                    96.0,
-                    96.0,
-                },
                 .synthetic = workspace.synthetic,
             });
         }
@@ -403,8 +398,9 @@ void Model::rebuildTargetGraph() {
 void Model::rebuild(KartaLayoutState::KartaWorkspaceRepository& kartaRepo,
                     const std::vector<KartaLayoutState::SyntheticKartaWorkspace>& synthetics,
                     int viewportKartaId,
-                    PHLWINDOW excludingWindow,
-                    int excludingMonitorId) {
+                    const PHLWINDOW& excludingWindow,
+                    int excludingMonitorId,
+                    bool prepareLayouts) {
     // Rebuild is a full snapshot refresh:
     // 1. enumerate current enabled monitors into empty regions
     // 2. read the karta-workspace graph from the injected repository (no disk writes)
@@ -447,7 +443,8 @@ void Model::rebuild(KartaLayoutState::KartaWorkspaceRepository& kartaRepo,
                 continue;
 
             if (auto* layout = KartaLayoutInternal::get_karta_for_workspace(member.workspaceId)) {
-                layout->prepareForOverviewSnapshot();
+                if (prepareLayouts)
+                    layout->prepareForOverviewSnapshot();
                 workspaceSnapshots.emplace(member.workspaceId, layout->buildOverviewSnapshot());
             }
         }
@@ -457,7 +454,7 @@ void Model::rebuild(KartaLayoutState::KartaWorkspaceRepository& kartaRepo,
         region.workspaces.reserve(previewKartas.size());
         for (const auto& karta : previewKartas) {
             const auto* member = find_member(karta, region.monitorId);
-            const auto isViewport = karta.kartaId == viewportKartaId_;
+            const auto isViewport = isViewportKarta(karta.kartaId, viewportKartaId_);
             const auto snapshotIt = (isViewport && member) ? workspaceSnapshots.find(member->workspaceId) : workspaceSnapshots.end();
             region.workspaces.push_back(build_workspace_node(karta,
                                                              region.monitorId,

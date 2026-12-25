@@ -8,8 +8,6 @@
 
 namespace Overview::Style {
 
-inline constexpr double kWorkspaceContentInset = 14.0;
-inline constexpr double kWorkspaceHeaderHeight = 26.0;
 inline constexpr double kPreviewInset = 2.0;
 inline constexpr double kTargetScaleBase = 0.97;
 inline constexpr double kTargetScaleRange = 0.03;

@@ -4,7 +4,13 @@
 #include <hyprutils/math/Box.hpp>
 #include "core/types.h"
 
-namespace KartaModel::DeckPointer {
+namespace KartaModel {
+
+using OverviewActiveProbe = bool (*)();
+void set_overview_active_probe(OverviewActiveProbe probe);
+bool is_overview_active();
+
+namespace DeckPointer {
 struct Card {
     PHLWINDOWREF window;
     Hyprutils::Math::CBox visualBox;
@@ -14,4 +20,6 @@ void initialize();
 void shutdown();
 void update(const void* owner, std::vector<Card> cards, Mode mode, const KartaCore::Box& viewport);
 void forget(const void* owner);
-} // namespace KartaModel::DeckPointer
+} // namespace DeckPointer
+
+} // namespace KartaModel

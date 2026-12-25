@@ -16,8 +16,8 @@ template<typename T> class List;
 template<typename T>
 class ListNode {
 public:
-    ListNode() : m_prev(nullptr), m_next(nullptr), m_data{} {}
-    ListNode(T data) : m_prev(nullptr), m_next(nullptr), m_data(std::move(data)) {}
+    ListNode() = default;
+    ListNode(T data) : m_data(std::move(data)) {}
     ~ListNode() = default;
 
     //const T &operator*() const { return m_data; }
@@ -28,15 +28,15 @@ public:
 
 private:
     friend class List<T>;
-    ListNode *m_prev;
-    ListNode *m_next;
-    T m_data;
+    ListNode *m_prev = nullptr;
+    ListNode *m_next = nullptr;
+    T m_data{};
 };
 
 template<typename T>
 class List {
 public:
-    List() : m_size(0), m_first(nullptr), m_last(nullptr) {}
+    List() = default;
     List(const List &) = delete;
     List &operator=(const List &) = delete;
     List(List &&other) noexcept
@@ -225,7 +225,7 @@ public:
     }
 
 private:
-    size_t m_size;
-    ListNode<T> *m_first;
-    ListNode<T> *m_last;
+    size_t m_size = 0;
+    ListNode<T> *m_first = nullptr;
+    ListNode<T> *m_last = nullptr;
 };

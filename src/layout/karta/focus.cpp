@@ -21,10 +21,9 @@
 #include "core/window_key.h"
 #include "plugin/config.h"
 #include "internal.h"
-#include "route.h"
 
 // Synchronize the karta active lane/window with a concrete focused window.
-void KartaLayout::onWindowFocusChange(PHLWINDOW window)
+void KartaLayout::onWindowFocusChange(const PHLWINDOW& window)
 {
     const auto myWorkspace = getLayoutWorkspace();
     const auto myWorkspaceId = myWorkspace ? KartaCore::HyprlandRuntime::workspaceId(myWorkspace) : WORKSPACE_INVALID;
@@ -115,7 +114,7 @@ void KartaLayout::onWindowFocusChange(PHLWINDOW window)
     persistSnapshot();
 }
 
-bool KartaLayout::syncSpecialWorkspaceVisibilityState(PHLMONITOR visibleMonitor)
+bool KartaLayout::syncSpecialWorkspaceVisibilityState(const PHLMONITOR& visibleMonitor)
 {
     const auto workspace = getLayoutWorkspace();
     const auto currentLane = activeLane ? activeLane->data().get() : nullptr;
@@ -170,7 +169,7 @@ bool KartaLayout::syncSpecialWorkspaceVisibilityState(PHLMONITOR visibleMonitor)
 
 // Adopt the lane that owns Hyprland's current focused window, dropping a stale
 // empty temporary lane when necessary.
-bool KartaLayout::adoptFocusedLane(PHLWINDOW focusedWindow, PHLMONITOR fallbackMonitor)
+bool KartaLayout::adoptFocusedLane(const PHLWINDOW& focusedWindow, const PHLMONITOR& fallbackMonitor)
 {
     if (!focusedWindow)
         return false;
@@ -229,7 +228,7 @@ void KartaLayout::syncActiveStateFromWorkspaceFocus()
 
 // Resolve the window and lane that should receive focus after a cross-monitor
 // handoff, preferring the destination karta's active lane before geometry fallback.
-PHLWINDOW KartaLayout::resolveCrossMonitorFocusTarget(KartaLayout *targetLayout, PHLMONITOR monitor, WORKSPACEID workspaceId, Direction direction, PHLWINDOW sourceWindow, Lane **targetLane, const char **selection)
+PHLWINDOW KartaLayout::resolveCrossMonitorFocusTarget(KartaLayout *targetLayout, const PHLMONITOR& monitor, WORKSPACEID workspaceId, Direction direction, const PHLWINDOW& sourceWindow, Lane **targetLane, const char **selection)
 {
     const char *resolvedSelection = "geometry";
 
@@ -259,7 +258,7 @@ PHLWINDOW KartaLayout::resolveCrossMonitorFocusTarget(KartaLayout *targetLayout,
 }
 
 // Apply destination-karta state once a cross-monitor target has been chosen.
-void KartaLayout::activateCrossMonitorFocusTarget(KartaLayout *targetLayout, Lane *targetLane, PHLWINDOW targetWindow, PHLMONITOR fallbackMonitor)
+void KartaLayout::activateCrossMonitorFocusTarget(KartaLayout *targetLayout, Lane *targetLane, const PHLWINDOW& targetWindow, const PHLMONITOR& fallbackMonitor)
 {
     if (!targetLayout || !targetLane || !targetWindow)
         return;
@@ -278,7 +277,7 @@ void KartaLayout::activateCrossMonitorFocusTarget(KartaLayout *targetLayout, Lan
 
 // Execute the whole cross-monitor focus handoff and keep the destination karta
 // state coherent before Hyprland focus is switched.
-void KartaLayout::handoffFocusAcrossMonitor(int workspace, Direction direction, PHLWINDOW sourceWindow, PHLMONITOR sourceMonitor, WORKSPACEID sourceActiveWorkspaceId, WORKSPACEID sourceSpecialWorkspaceId, LaneNode *sourceLaneNode, PHLMONITOR targetMonitor)
+void KartaLayout::handoffFocusAcrossMonitor(int workspace, Direction direction, const PHLWINDOW& sourceWindow, const PHLMONITOR& sourceMonitor, WORKSPACEID sourceActiveWorkspaceId, WORKSPACEID sourceSpecialWorkspaceId, LaneNode *sourceLaneNode, const PHLMONITOR& targetMonitor)
 {
     const auto activeWorkspaceId = targetMonitor ? KartaCore::HyprlandRuntime::activeWorkspaceId(targetMonitor) : WORKSPACE_INVALID;
     const auto workspaceId = KartaLayoutInternal::preferred_workspace_id(targetMonitor, workspace);
@@ -363,7 +362,7 @@ void KartaLayout::handoffFocusAcrossMonitor(int workspace, Direction direction, 
 }
 
 void KartaLayout::focusAdjacentLane(int workspace, Direction direction, LaneNode *sourceLaneNode,
-                                     PHLMONITOR sourceMonitor, LaneNode *targetLaneNode) {
+                                     const PHLMONITOR& sourceMonitor, LaneNode *targetLaneNode) {
     if (!targetLaneNode)
         return;
 
@@ -391,7 +390,7 @@ void KartaLayout::focusAdjacentLane(int workspace, Direction direction, LaneNode
     }
 }
 
-void KartaLayout::createEphemeralLaneForFocus(int workspace, Direction direction, PHLMONITOR sourceMonitor,
+void KartaLayout::createEphemeralLaneForFocus(int workspace, Direction direction, const PHLMONITOR& sourceMonitor,
                                                Mode mode, LaneNode *anchor) {
     // Empty lanes are navigation-only placeholders. They let the user "move
     // into blank space" and then create/move content there later without

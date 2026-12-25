@@ -21,7 +21,7 @@
 namespace KartaCore {
 
 // Convert the generic tiled target used by Hyprland into a concrete window pointer.
-PHLWINDOW windowFromTarget(SP<Layout::ITarget> target);
+PHLWINDOW windowFromTarget(const SP<Layout::ITarget>& target);
 
 // Resolve keyboard action context from focus, falling back to the pointer.
 PHLMONITOR monitorForKeyboardAction();
@@ -29,17 +29,17 @@ PHLMONITOR monitorForKeyboardAction();
 // Cross-workspace bookmark table used by marks:* dispatchers.
 class Marks {
 public:
-    Marks() {}
+    Marks() = default;
     ~Marks() { reset(); }
 
     // Remove all marks.
     void reset();
     // Add/replace a mark for the given name.
-    void add(PHLWINDOW window, const std::string &name);
+    void add(const PHLWINDOW& window, const std::string &name);
     // Delete a mark by name.
     void del(const std::string &name);
     // Remove all marks that refer to a dying window.
-    void remove(PHLWINDOW window);
+    void remove(const PHLWINDOW& window);
     // Resolve a name to window pointer, or null if missing.
     PHLWINDOW visit(const std::string &name);
 

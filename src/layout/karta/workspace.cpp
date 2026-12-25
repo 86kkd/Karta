@@ -25,7 +25,7 @@
 namespace {
 // Special workspaces can be rendered on a different monitor than the fallback
 // monitor passed into relayout. Use the active window to recover the real one.
-PHLMONITOR effective_workspace_monitor(Lane* lane, PHLMONITOR monitor, PHLWORKSPACE workspace) {
+PHLMONITOR effective_workspace_monitor(Lane* lane, const PHLMONITOR& monitor, const PHLWORKSPACE& workspace) {
     if (!lane || !monitor || !workspace || !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace))
         return monitor;
 
@@ -46,7 +46,7 @@ PHLMONITOR effective_workspace_monitor(Lane* lane, PHLMONITOR monitor, PHLWORKSP
 }
 
 // Primary score: how close a candidate window is to the crossing edge.
-double primary_cross_monitor_score(PHLWINDOW window, PHLMONITOR monitor, Direction direction) {
+double primary_cross_monitor_score(const PHLWINDOW& window, const PHLMONITOR& monitor, Direction direction) {
     const auto window_position = KartaCore::HyprlandRuntime::windowPosition(window);
     const auto window_size = KartaCore::HyprlandRuntime::windowSize(window);
     const auto window_left = window_position.x;
@@ -75,7 +75,7 @@ double primary_cross_monitor_score(PHLWINDOW window, PHLMONITOR monitor, Directi
 
 // Secondary score: prefer candidates aligned with the source window on the
 // perpendicular axis.
-double secondary_cross_monitor_score(PHLWINDOW window, PHLWINDOW source_window, Direction direction) {
+double secondary_cross_monitor_score(const PHLWINDOW& window, const PHLWINDOW& source_window, Direction direction) {
     if (!source_window)
         return 0.0;
 
@@ -96,12 +96,12 @@ double secondary_cross_monitor_score(PHLWINDOW window, PHLWINDOW source_window, 
 
 namespace KartaLayoutInternal {
 // Recalculate a single lane against a workspace/monitor pairing.
-void recalculate_workspace_lane(Lane* lane, PHLMONITOR monitor, PHLWORKSPACE workspace, bool honor_fullscreen) {
+void recalculate_workspace_lane(Lane* lane, const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, bool honor_fullscreen) {
     if (!lane || !monitor || !workspace)
         return;
 
-    monitor = effective_workspace_monitor(lane, monitor, workspace);
-    lane->update_sizes(monitor);
+    const auto effectiveMonitor = effective_workspace_monitor(lane, monitor, workspace);
+    lane->update_sizes(effectiveMonitor);
     if (honor_fullscreen && KartaCore::HyprlandRuntime::workspaceHasFullscreen(workspace) &&
         KartaCore::HyprlandRuntime::workspaceFullscreenMode(workspace) == Fullscreen::FSMODE_FULLSCREEN) {
         lane->set_fullscreen_active_window();
@@ -112,7 +112,7 @@ void recalculate_workspace_lane(Lane* lane, PHLMONITOR monitor, PHLWORKSPACE wor
 }
 
 // Pick the workspace a cross-monitor action should land on for a monitor.
-WORKSPACEID preferred_workspace_id(PHLMONITOR monitor, WORKSPACEID) {
+WORKSPACEID preferred_workspace_id(const PHLMONITOR& monitor, WORKSPACEID) {
     if (!monitor)
         return WORKSPACE_INVALID;
 
@@ -126,7 +126,7 @@ WORKSPACEID preferred_workspace_id(PHLMONITOR monitor, WORKSPACEID) {
 }
 
 // Resolve the monitor currently showing a workspace, including special workspaces.
-PHLMONITOR visible_monitor_for_workspace(PHLWORKSPACE workspace) {
+PHLMONITOR visible_monitor_for_workspace(const PHLWORKSPACE& workspace) {
     if (!workspace)
         return nullptr;
 
@@ -162,20 +162,58 @@ KartaLayout* get_karta_for_workspace(const WORKSPACEID workspace_id) {
 std::optional<Math::eDirection> direction_to_math(Direction direction) {
     switch (direction) {
         case Direction::Left:
-            return Math::fromChar('l');
+            return Math::DIRECTION_LEFT;
         case Direction::Right:
-            return Math::fromChar('r');
+            return Math::DIRECTION_RIGHT;
         case Direction::Up:
-            return Math::fromChar('u');
+            return Math::DIRECTION_UP;
         case Direction::Down:
-            return Math::fromChar('d');
+            return Math::DIRECTION_DOWN;
         default:
             return std::nullopt;
     }
 }
 
+bool should_sync_workspace_focus_before_move(const Lane* activeLane) {
+    if (!activeLane)
+        return true;
+
+    return !(activeLane->is_ephemeral() && activeLane->empty());
+}
+
+PHLMONITOR resolve_monitor_in_direction(const PHLMONITOR& sourceMonitor, Direction direction) {
+    const auto monitorDirection = direction_to_math(direction);
+    if (!g_pCompositor || !sourceMonitor || !monitorDirection)
+        return nullptr;
+
+    return KartaCore::HyprlandRuntime::monitorInDirection(sourceMonitor, *monitorDirection);
+}
+
+void sync_hidden_special_workspace_kartas() {
+    // Hidden special workspaces still keep a backing karta. If that karta only
+    // contains an empty ephemeral lane, refresh its visibility bookkeeping so it
+    // does not retain stale "visible" state from the last monitor it was on.
+    for (const auto& workspaceRef : KartaCore::HyprlandRuntime::workspaces()) {
+        const auto workspace = workspaceRef.lock();
+        if (!workspace || !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace))
+            continue;
+        if (visible_monitor_for_workspace(workspace))
+            continue;
+
+        auto* layout = get_karta_for_workspace(KartaCore::HyprlandRuntime::workspaceId(workspace));
+        if (!layout || !layout->activeLane || !layout->activeLane->data())
+            continue;
+
+        auto* lane = layout->activeLane->data().get();
+        if (!lane->is_ephemeral() || !lane->empty())
+            continue;
+
+        (void)layout->syncSpecialWorkspaceVisibilityState(nullptr);
+    }
+}
+
 // Choose the best visible target window on another monitor for cross-monitor focus.
-PHLWINDOW pick_cross_monitor_target_window(PHLMONITOR monitor, WORKSPACEID workspace_id, Direction direction, PHLWINDOW source_window) {
+PHLWINDOW pick_cross_monitor_target_window(const PHLMONITOR& monitor, WORKSPACEID workspace_id, Direction direction, const PHLWINDOW& source_window) {
     PHLWINDOW best = nullptr;
     auto best_primary = std::numeric_limits<double>::infinity();
     auto best_secondary = std::numeric_limits<double>::infinity();
@@ -215,30 +253,6 @@ int get_workspace_id() {
 }
 } // namespace KartaLayoutInternal
 
-void KartaLayout::syncHiddenSpecialWorkspaceKartas()
-{
-    // Hidden special workspaces still keep a backing karta. If that karta only
-    // contains an empty ephemeral lane, refresh its visibility bookkeeping so it
-    // does not retain stale "visible" state from the last monitor it was on.
-    for (const auto& workspaceRef : KartaCore::HyprlandRuntime::workspaces()) {
-        const auto workspace = workspaceRef.lock();
-        if (!workspace || !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace))
-            continue;
-        if (KartaLayoutInternal::visible_monitor_for_workspace(workspace))
-            continue;
-
-        auto* layout = KartaLayoutInternal::get_karta_for_workspace(KartaCore::HyprlandRuntime::workspaceId(workspace));
-        if (!layout || !layout->activeLane || !layout->activeLane->data())
-            continue;
-
-        auto* lane = layout->activeLane->data().get();
-        if (!lane->is_ephemeral() || !lane->empty())
-            continue;
-
-        (void)layout->syncSpecialWorkspaceVisibilityState(nullptr);
-    }
-}
-
 // Recalculate this karta only when the requested monitor is the visible one.
 void KartaLayout::recalculateMonitor(const int &monitor_id)
 {
@@ -248,7 +262,7 @@ void KartaLayout::recalculateMonitor(const int &monitor_id)
 
     // Monitor-scoped relayout is only meaningful for the monitor currently
     // displaying this workspace. Everything else should be ignored.
-    syncHiddenSpecialWorkspaceKartas();
+    KartaLayoutInternal::sync_hidden_special_workspace_kartas();
     const auto monitor = KartaLayoutInternal::visible_monitor_for_workspace(workspace);
     (void)syncSpecialWorkspaceVisibilityState(monitor);
     if (!monitor)
