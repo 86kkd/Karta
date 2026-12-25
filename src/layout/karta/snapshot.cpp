@@ -37,20 +37,6 @@ Mode restored_mode_or_default(int value, Mode fallback) {
     }
 }
 
-KartaModel::WindowHeight restored_height_or_default(int value) {
-    switch (static_cast<KartaModel::WindowHeight>(value)) {
-    case KartaModel::WindowHeight::OneThird:
-    case KartaModel::WindowHeight::OneHalf:
-    case KartaModel::WindowHeight::TwoThirds:
-    case KartaModel::WindowHeight::One:
-    case KartaModel::WindowHeight::Free:
-    case KartaModel::WindowHeight::Auto:
-        return static_cast<KartaModel::WindowHeight>(value);
-    default:
-        return KartaModel::WindowHeight::One;
-    }
-}
-
 std::vector<PHLWINDOW> live_tiled_workspace_windows(const PHLWORKSPACE& workspace) {
     std::vector<PHLWINDOW> windows;
     if (!workspace)
@@ -157,11 +143,7 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
     std::unordered_map<uintptr_t, PHLWINDOW> windowsByKey;
     windowsByKey.reserve(liveWindows.size());
     for (const auto &window : liveWindows)
-        windowsByKey.emplace(KartaCore::snapshot_window_key(
-                                 window,
-                                 snapshot.version,
-                                 KartaLayoutSnapshot::kStableWindowKeyFormatVersion),
-                             window);
+        windowsByKey.emplace(KartaCore::snapshot_window_key(window, snapshot.stableWindowKeys), window);
 
     const auto visibleMonitor = getVisibleKartaMonitor();
     const auto fallbackMonitor = visibleMonitor ? visibleMonitor : KartaCore::HyprlandRuntime::monitorById(liveWindows.front()->monitorID());
@@ -201,8 +183,7 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
 
                 const auto matchedWindow = it->second;
                 auto window = std::make_unique<KartaModel::Window>(matchedWindow, windowSnapshot.geomH, lane->get_mode());
-                window->restore_state(restored_height_or_default(windowSnapshot.heightMode),
-                                      windowSnapshot.geomY,
+                window->restore_state(windowSnapshot.geomY,
                                       windowSnapshot.geomH,
                                       windowSnapshot.memY,
                                       windowSnapshot.memH);
@@ -217,15 +198,11 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
             stack->restore_state(KartaModel::StackWidth::from_snapshot(stackSnapshot.width),
                                  stackSnapshot.geom,
                                  stackSnapshot.memGeom,
-                                 stackSnapshot.fullscreened,
-                                 stackSnapshot.maximized);
+                                 stackSnapshot.fullscreened);
             if (stackSnapshot.activeWindowKey != 0) {
                 const auto activeWindowKey = stackSnapshot.activeWindowKey;
                 stack->for_each_window([&](const PHLWINDOW& window) {
-                    if (KartaCore::snapshot_window_key(
-                            window,
-                            snapshot.version,
-                            KartaLayoutSnapshot::kStableWindowKeyFormatVersion) == activeWindowKey)
+                    if (KartaCore::snapshot_window_key(window, snapshot.stableWindowKeys) == activeWindowKey)
                         stack->focus_window(window);
                 });
             }

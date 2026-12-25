@@ -19,8 +19,8 @@ inline uintptr_t legacy_window_key(const PHLWINDOW& window) {
     return window ? reinterpret_cast<uintptr_t>(window.get()) : 0;
 }
 
-inline uintptr_t snapshot_window_key(const PHLWINDOW& window, int snapshotVersion, int stableKeyVersion) {
-    return snapshotVersion >= stableKeyVersion ? window_key(window) : legacy_window_key(window);
+inline uintptr_t snapshot_window_key(const PHLWINDOW& window, bool stableWindowKeys) {
+    return stableWindowKeys ? window_key(window) : legacy_window_key(window);
 }
 
 } // namespace KartaCore

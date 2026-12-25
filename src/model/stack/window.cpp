@@ -79,43 +79,13 @@ void Window::set_fullsize_before_join(std::optional<bool> fullsize) {
     fullsizeBeforeJoin = fullsize;
 }
 
-WindowHeight Window::get_height() const {
-    return height;
-}
-
-void Window::update_height(WindowHeight h, double max) {
-    height = h;
-    switch (height) {
-    case WindowHeight::One:
-        box_h = max;
-        break;
-    case WindowHeight::TwoThirds:
-        box_h = 2.0 * max / 3.0;
-        break;
-    case WindowHeight::OneHalf:
-        box_h = 0.5 * max;
-        break;
-    case WindowHeight::OneThird:
-        box_h = max / 3.0;
-        break;
-    default:
-        break;
-    }
-}
-
-void Window::set_height_free() {
-    height = WindowHeight::Free;
-}
-
 void Window::swap_slot_geometry(Window &other) {
-    std::swap(height, other.height);
     std::swap(box_y, other.box_y);
     std::swap(box_h, other.box_h);
     std::swap(mem, other.mem);
 }
 
-void Window::restore_state(WindowHeight h, double geom_y, double geom_h, double mem_y, double mem_h) {
-    height = h;
+void Window::restore_state(double geom_y, double geom_h, double mem_y, double mem_h) {
     box_y = geom_y;
     box_h = geom_h;
     mem.box_y = mem_y;
@@ -126,7 +96,6 @@ KartaLayoutSnapshot::WindowSnapshot Window::capture_snapshot() const {
     const auto compositorWindow = window.lock();
     return {
         .key = KartaCore::window_key(compositorWindow),
-        .heightMode = static_cast<int>(height),
         .geomY = box_y,
         .geomH = box_h,
         .memY = mem.box_y,

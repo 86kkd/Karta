@@ -184,15 +184,11 @@ bool Stack::fullscreen() const {
 }
 
 bool Stack::uses_deck() const {
-    return windows.size() >= (expanded() ? 2u : 3u) && !fullscreen() && !maximized();
+    return windows.size() >= (expanded() ? 2u : 3u) && !fullscreen();
 }
 
 bool Stack::expanded() const {
     return fullscreened;
-}
-
-bool Stack::maximized() const {
-    return maxdim;
 }
 
 void Stack::set_mode(Mode nextMode, const KartaCore::Box &bounds) {
@@ -231,7 +227,7 @@ void Stack::set_mode(Mode nextMode, const KartaCore::Box &bounds) {
         restoredGeom.h = bounds.h;
     }
 
-    if (wasExpanded || maximized()) {
+    if (wasExpanded) {
         mem.geom = restoredGeom;
         geom = bounds;
     } else {
@@ -292,7 +288,7 @@ void Stack::adapt_to_bounds(const KartaCore::Box &previousBounds, const KartaCor
             geom.x += newPrimaryOrigin - oldPrimaryOrigin;
     }
 
-    if (expanded() || maximized()) {
+    if (expanded()) {
         if (column) {
             geom.h = newPrimarySpan;
             mem.geom.w = nextBounds.w;
@@ -351,13 +347,13 @@ void Stack::enter_solo_span(const KartaCore::Box &workarea) {
     geom = workarea;
     initialized = true;
     if (active && size() == 1) {
-        active->data()->update_height(WindowHeight::One, StackInternal::stack_local_span(geom, mode));
+        active->data()->set_geom_h(StackInternal::stack_local_span(geom, mode));
         active->data()->set_geom_y(StackInternal::stack_local_origin(geom, mode));
     }
 }
 
 void Stack::leave_solo_span(double maxw, double maxh) {
-    if (expanded() || maximized())
+    if (expanded())
         return;
 
     if (!width.is_free()) {
@@ -426,9 +422,9 @@ void Stack::update_width(StackWidth cwidth, double maxw, double maxh) {
     // is height-like (`geom.h`); in row mode it is width-like (`geom.w`).
     if (mode == Mode::Column) {
         geom.w = maxw;
-        geom.h = (maximized() || expanded()) ? maxh : cwidth.extent(maxh);
+        geom.h = expanded() ? maxh : cwidth.extent(maxh);
     } else {
-        geom.w = (maximized() || expanded()) ? maxw : cwidth.extent(maxw);
+        geom.w = expanded() ? maxw : cwidth.extent(maxw);
         geom.h = maxh;
     }
     width = cwidth;
@@ -436,7 +432,7 @@ void Stack::update_width(StackWidth cwidth, double maxw, double maxh) {
 }
 
 void Stack::apply_width(StackWidth cwidth, double maxw, double maxh) {
-    if (!expanded() && !maximized()) {
+    if (!expanded()) {
         update_width(cwidth, maxw, maxh);
         return;
     }
@@ -462,12 +458,11 @@ void Stack::append_restored_window(std::unique_ptr<Window> window) {
 
 void Stack::restore_state(StackWidth restoredWidth,
                           const KartaCore::Box &restoredGeom, const KartaCore::Box &restoredMemGeom,
-                          bool restoredFullscreened, bool /*restoredMaximized*/) {
+                          bool restoredFullscreened) {
     width = restoredWidth;
     geom = restoredGeom;
     mem.geom = restoredMemGeom;
     fullscreened = restoredFullscreened;
-    maxdim = false;
     soloSavedPrimarySpan.reset();
     initialized = true;
 }
@@ -476,7 +471,6 @@ KartaLayoutSnapshot::StackSnapshot Stack::capture_snapshot() const {
     KartaLayoutSnapshot::StackSnapshot snapshot;
     snapshot.width = width.to_snapshot();
     snapshot.fullscreened = fullscreened;
-    snapshot.maximized = maxdim;
     snapshot.geom = geom;
     snapshot.memGeom = mem.geom;
     snapshot.activeWindowKey = active

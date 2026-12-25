@@ -32,12 +32,11 @@ void test_snapshot_round_trip() {
     StackSnapshot firstStack;
     firstStack.width = 3;
     firstStack.fullscreened = true;
-    firstStack.maximized = false;
     firstStack.geom = {10.0, 20.0, 300.0, 400.0};
     firstStack.memGeom = {1.0, 2.0, 3.0, 4.0};
     firstStack.activeWindowKey = 0x22;
-    firstStack.windows.push_back({.key = 0x11, .heightMode = 0, .geomY = 50.0, .geomH = 150.0, .memY = 5.0, .memH = 15.0});
-    firstStack.windows.push_back({.key = 0x22, .heightMode = 5, .geomY = 200.0, .geomH = 125.0, .memY = 25.0, .memH = 35.0});
+    firstStack.windows.push_back({.key = 0x11, .geomY = 50.0, .geomH = 150.0, .memY = 5.0, .memH = 15.0});
+    firstStack.windows.push_back({.key = 0x22, .geomY = 200.0, .geomH = 125.0, .memY = 25.0, .memH = 35.0});
     firstLane.stacks.push_back(firstStack);
 
     LaneSnapshot secondLane;
@@ -47,11 +46,10 @@ void test_snapshot_round_trip() {
     secondLane.stacks.push_back({
         .width = 1,
         .fullscreened = false,
-        .maximized = true,
         .geom = {100.0, 120.0, 800.0, 900.0},
         .memGeom = {101.0, 121.0, 700.0, 800.0},
         .activeWindowKey = 0x33,
-        .windows = {{.key = 0x33, .heightMode = 4, .geomY = 15.0, .geomH = 600.0, .memY = 10.0, .memH = 580.0}},
+        .windows = {{.key = 0x33, .geomY = 15.0, .geomH = 600.0, .memY = 10.0, .memH = 580.0}},
     });
 
     karta.lanes.push_back(firstLane);
@@ -59,6 +57,7 @@ void test_snapshot_round_trip() {
     repository.emplace(karta.workspaceId, karta);
 
     const auto serialized = serialize_repository(repository);
+    expect_true(serialized.rfind("VERSION 7\n", 0) == 0, "layout snapshot serializes using clean v7 header");
     const auto parsed = deserialize_repository(serialized);
     expect_true(parsed.has_value(), "layout snapshot round trip parses");
     if (!parsed)
@@ -70,7 +69,7 @@ void test_snapshot_round_trip() {
         return;
 
     const auto &restored = it->second;
-    expect_eq(restored.version, kFormatVersion, "layout snapshot keeps current format version");
+    expect_true(restored.stableWindowKeys, "layout snapshot keeps stable window keys flag");
     expect_eq(restored.workspaceId, 7, "layout snapshot keeps workspace id");
     expect_eq(restored.activeLaneIndex, static_cast<size_t>(1), "layout snapshot keeps active lane index");
     expect_eq(restored.lanes.size(), static_cast<size_t>(2), "layout snapshot keeps lane count");
@@ -78,9 +77,8 @@ void test_snapshot_round_trip() {
     expect_eq(restored.lanes[0].stacks[0].windows.size(), static_cast<size_t>(2), "layout snapshot keeps window count");
     expect_true(restored.lanes[1].ephemeral, "layout snapshot keeps lane ephemeral flag");
     expect_true(restored.lanes[0].stacks[0].fullscreened, "layout snapshot keeps fullscreened flag");
-    expect_true(restored.lanes[1].stacks[0].maximized, "layout snapshot keeps maximized flag");
     expect_eq(restored.lanes[0].stacks[0].activeWindowKey, static_cast<uintptr_t>(0x22), "layout snapshot keeps active window key");
-    expect_eq(restored.lanes[0].stacks[0].windows[1].heightMode, 5, "layout snapshot keeps window height mode");
+    expect_near(restored.lanes[0].stacks[0].windows[1].geomH, 125.0, 1e-9, "layout snapshot keeps window geomH");
     expect_box_eq(restored.lanes[1].stacks[0].geom, {100.0, 120.0, 800.0, 900.0}, "layout snapshot keeps stack geom");
 }
 
@@ -102,7 +100,7 @@ void test_snapshot_accepts_legacy_lane_format() {
         return;
 
     expect_eq(it->second.lanes.size(), static_cast<size_t>(1), "legacy layout snapshot keeps lanes");
-    expect_eq(it->second.version, KartaLayoutSnapshot::kLegacyFormatVersion, "legacy snapshot keeps source format version");
+    expect_true(!it->second.stableWindowKeys, "legacy v1 snapshot preserves legacy window key mode");
     expect_eq(it->second.lanes[0].stacks[0].width, 2, "legacy one-half width becomes two visible stacks");
 }
 
@@ -167,10 +165,31 @@ void test_snapshot_preserves_mixed_window_key_versions() {
     if (!parsed)
         return;
 
-    expect_eq(parsed->at(1).version, KartaLayoutSnapshot::kFullscreenFormatVersion,
-              "mixed snapshot keeps legacy pointer key version");
-    expect_eq(parsed->at(2).version, KartaLayoutSnapshot::kStableWindowKeyFormatVersion,
-              "mixed snapshot keeps stable window key version");
+    expect_true(!parsed->at(1).stableWindowKeys,
+                "mixed snapshot keeps legacy pointer key mode for v4 workspace");
+    expect_true(parsed->at(2).stableWindowKeys,
+                "mixed snapshot keeps stable window key mode for v5 workspace");
+
+    const auto reparsed = KartaLayoutSnapshot::deserialize_repository(KartaLayoutSnapshot::serialize_repository(*parsed));
+    expect_true(reparsed.has_value() && !reparsed->at(1).stableWindowKeys && reparsed->at(2).stableWindowKeys,
+                "v7 serialization preserves per-workspace stableWindowKeys flags");
+
+    // Legacy v6 file with retired reorder/maximized/heightMode columns migrates cleanly to v7.
+    const std::string v6 =
+        "VERSION 6\n"
+        "WORKSPACE 9 0 1 6\n"
+        "LANE 1 0 0 0 1\n"
+        "STACK 3 0 1 1 10 20 300 400 1 2 3 4 99 1\n"
+        "WINDOW 99 5 20 400 10 380\n";
+    const auto migratedV6 = KartaLayoutSnapshot::deserialize_repository(v6);
+    expect_true(migratedV6.has_value(), "layout snapshot accepts legacy v6 files with retired columns");
+    if (migratedV6) {
+        const auto &ws = migratedV6->at(9);
+        expect_true(ws.stableWindowKeys, "migrated v6 workspace uses stable window keys");
+        expect_eq(ws.lanes[0].stacks[0].width, 3, "migrated v6 workspace keeps visible stack width");
+        expect_true(ws.lanes[0].stacks[0].fullscreened, "migrated v6 workspace keeps fullscreened flag");
+        expect_near(ws.lanes[0].stacks[0].windows[0].geomH, 400.0, 1e-9, "migrated v6 workspace keeps window geomH");
+    }
 }
 
 void test_snapshot_rejects_invalid_version() {
@@ -605,7 +624,7 @@ void test_layout_snapshot_hardening() {
         stack.geom = {12.345678901234567, -98.76543210987654, 1920.1234567890123, 1080.9876543210987};
         stack.memGeom = stack.geom;
         stack.activeWindowKey = 1;
-        stack.windows.push_back({.key = 1, .heightMode = 4, .geomY = 1.1234567890123456, .geomH = 500.55555555555554, .memY = 2.2222222222222223, .memH = 333.3333333333333});
+        stack.windows.push_back({.key = 1, .geomY = 1.1234567890123456, .geomH = 500.55555555555554, .memY = 2.2222222222222223, .memH = 333.3333333333333});
         lane.stacks.push_back(stack);
         karta.lanes.push_back(lane);
         repo.emplace(1, karta);
@@ -620,29 +639,57 @@ void test_layout_snapshot_hardening() {
         }
     }
 
-    // Reject NaN/Inf floats.
+    // Reject NaN/Inf floats (both v7 and legacy v6).
+    expect_true(!deserialize_repository(
+                    "VERSION 7\n"
+                    "WORKSPACE 1 0 1 1\n"
+                    "LANE 0 0 0 1\n"
+                    "STACK 2 0 nan 0 100 100 0 0 100 100 0 0\n")
+                    .has_value(),
+                "layout snapshot v7 rejects NaN coordinates");
+    expect_true(!deserialize_repository(
+                    "VERSION 7\n"
+                    "WORKSPACE 1 0 1 1\n"
+                    "LANE 0 0 0 1\n"
+                    "STACK 2 0 0 0 inf 100 0 0 100 100 0 0\n")
+                    .has_value(),
+                "layout snapshot v7 rejects Inf coordinates");
+    expect_true(!deserialize_repository(
+                    "VERSION 7\n"
+                    "WORKSPACE 1 0 1 1\n"
+                    "LANE 0 0 0 1\n"
+                    "STACK 2 0 0 0 100 100 0 0 100 100 1 1\n"
+                    "WINDOW 1 0 -inf 0 100\n")
+                    .has_value(),
+                "layout snapshot v7 rejects -Inf window geometry");
+    expect_true(!deserialize_repository(
+                    "VERSION 7\n"
+                    "WORKSPACE 1 0 1 1\n"
+                    "LANE 0 0 0 0 1\n")
+                    .has_value(),
+                "layout snapshot v7 rejects retired reorder column on LANE");
+    expect_true(!deserialize_repository(
+                    "VERSION 7\n"
+                    "WORKSPACE 1 0 1 1\n"
+                    "LANE 0 0 0 1\n"
+                    "STACK 2 0 0 0 0 0 100 100 0 0 100 100 0 0\n")
+                    .has_value(),
+                "layout snapshot v7 rejects retired columns on STACK");
+    expect_true(!deserialize_repository(
+                    "VERSION 7\n"
+                    "WORKSPACE 1 0 1 1\n"
+                    "LANE 0 0 0 1\n"
+                    "STACK 2 0 0 0 100 100 0 0 100 100 1 1\n"
+                    "WINDOW 1 0 0 100 0 100\n")
+                    .has_value(),
+                "layout snapshot v7 rejects retired heightMode column on WINDOW");
     expect_true(!deserialize_repository(
                     "VERSION 6\n"
                     "WORKSPACE 1 0 1 6\n"
                     "LANE 0 0 0 0 1\n"
                     "STACK 2 0 0 0 nan 0 100 100 0 0 100 100 0 0\n")
                     .has_value(),
-                "layout snapshot rejects NaN coordinates");
-    expect_true(!deserialize_repository(
-                    "VERSION 6\n"
-                    "WORKSPACE 1 0 1 6\n"
-                    "LANE 0 0 0 0 1\n"
-                    "STACK 2 0 0 0 0 0 inf 100 0 0 100 100 0 0\n")
-                    .has_value(),
-                "layout snapshot rejects Inf coordinates");
-    expect_true(!deserialize_repository(
-                    "VERSION 6\n"
-                    "WORKSPACE 1 0 1 6\n"
-                    "LANE 0 0 0 0 1\n"
-                    "STACK 2 0 0 0 0 0 100 100 0 0 100 100 1 1\n"
-                    "WINDOW 1 0 0 -inf 0 100\n")
-                    .has_value(),
-                "layout snapshot rejects -Inf window geometry");
+                "layout snapshot v6 rejects NaN coordinates");
 
     // Reject absurd declared counts (must not OOM) and count mismatches.
     expect_true(!deserialize_repository(

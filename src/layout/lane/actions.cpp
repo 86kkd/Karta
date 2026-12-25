@@ -104,8 +104,7 @@ void Lane::resize_active_window(const Vector2D &delta) {
     if (!active)
         return;
 
-    if (active->data()->maximized() ||
-        active->data()->fullscreen() ||
+    if (active->data()->fullscreen() ||
         active->data()->expanded())
         return;
 
@@ -139,7 +138,8 @@ void Lane::move_active_stack(Direction dir) {
                 - LaneInternal::stack_primary_span(activeStack, mode);
             LaneInternal::set_stack_primary_position(activeStack, mode, max, targetPos);
             LaneInternal::set_stack_primary_position(nextStack, mode, max, targetPos - nextSpan);
-            stacks.swap(active, next);
+            KartaCore::List<std::unique_ptr<Stack>>::swap_data(active, next);
+            active = next;
         }
     } else if (dir == KartaCore::local_item_backward_direction(mode)) {
         if (active != stacks.first()) {
@@ -150,7 +150,8 @@ void Lane::move_active_stack(Direction dir) {
             LaneInternal::set_stack_primary_position(activeStack, mode, max, targetPos);
             LaneInternal::set_stack_primary_position(prevStack, mode, max,
                                                      targetPos + LaneInternal::stack_primary_span(activeStack, mode));
-            stacks.swap(active, prev);
+            KartaCore::List<std::unique_ptr<Stack>>::swap_data(active, prev);
+            active = prev;
         }
     } else if (dir == KartaCore::stack_item_backward_direction(mode) ||
                dir == KartaCore::stack_item_forward_direction(mode)) {
@@ -214,8 +215,7 @@ void Lane::move_active_window_to_adjacent_stack(Direction dir) {
         return;
 
     auto *sourceStack = active->data().get();
-    if (sourceStack->maximized() ||
-        sourceStack->fullscreen())
+    if (sourceStack->fullscreen())
         return;
 
     auto *target = dir == backward ? active->prev() : active->next();
@@ -244,8 +244,7 @@ void Lane::move_active_window_to_new_stack(Direction dir) {
         return;
 
     auto *sourceStack = active->data().get();
-    if (sourceStack->maximized() ||
-        sourceStack->fullscreen() ||
+    if (sourceStack->fullscreen() ||
         sourceStack->size() == 1)
         return;
 

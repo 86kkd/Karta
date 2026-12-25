@@ -22,7 +22,7 @@
 #include "layout.h"
 #include "internal.h"
 
-bool KartaLayout::handoffMoveWindowAcrossMonitor(int workspace, Direction direction, Lane *sourceLane,
+bool KartaLayout::handoffMoveWindowAcrossMonitor(Direction direction, Lane *sourceLane,
                                                   const PHLWINDOW& currentWindow, const PHLMONITOR& sourceMonitor,
                                                   const PHLMONITOR& targetMonitor, bool silent) {
     if (!sourceLane || !currentWindow || !sourceMonitor || !targetMonitor)
@@ -30,7 +30,8 @@ bool KartaLayout::handoffMoveWindowAcrossMonitor(int workspace, Direction direct
     if (!getLaneNode(sourceLane))
         return false;
 
-    const auto workspaceId = KartaLayoutInternal::preferred_workspace_id(targetMonitor, workspace);
+    const auto sourceWorkspaceId = layoutWorkspaceId();
+    const auto workspaceId = KartaLayoutInternal::preferred_workspace_id(targetMonitor);
     const auto targetWorkspace = KartaCore::HyprlandRuntime::workspaceById(workspaceId);
     if (!targetWorkspace || !Desktop::globalWindowController())
         return false;
@@ -72,7 +73,7 @@ bool KartaLayout::handoffMoveWindowAcrossMonitor(int workspace, Direction direct
 
     if (KartaCore::HyprlandRuntime::windowWorkspaceId(currentWindow) != workspaceId || !liveTargetLayout) {
         spdlog::warn("move_window_cross_monitor: transfer failed workspace={} target_workspace={} actual_workspace={} direction={} window={}",
-                     workspace,
+                     sourceWorkspaceId,
                      workspaceId,
                      KartaCore::HyprlandRuntime::windowWorkspaceId(currentWindow),
                      KartaCore::direction_name(direction),
@@ -224,9 +225,8 @@ void KartaLayout::applyLocalWindowMove(Lane *lane, KartaLayoutInternal::LocalMov
 
 // Make `visibleStacks` the session-wide stack count: every stack on every
 // karta spans `workarea / visibleStacks`, and new stacks follow it too.
-void KartaLayout::setWindowSize(int workspace, int visibleStacks)
+void KartaLayout::setWindowSize(int visibleStacks)
 {
-    (void)workspace;
     const auto width = KartaModel::StackWidth::visible(visibleStacks);
     KartaModel::visible_stacks_override() = width.visible_stacks();
 
@@ -247,7 +247,7 @@ void KartaLayout::applyStackWidth(KartaModel::StackWidth width)
     persistSnapshot();
 }
 
-void KartaLayout::moveWindowImpl(int workspace, Lane *lane, const PHLWINDOW& currentWindow, Direction direction, bool silent) {
+void KartaLayout::moveWindowImpl(Lane *lane, const PHLWINDOW& currentWindow, Direction direction, bool silent) {
     if (!lane)
         return;
 
@@ -307,7 +307,7 @@ void KartaLayout::moveWindowImpl(int workspace, Lane *lane, const PHLWINDOW& cur
             persistSnapshot();
         return;
     case KartaLayoutInternal::NeighborKind::CrossMonitor:
-        if (!handoffMoveWindowAcrossMonitor(workspace, direction, lane, currentWindow, sourceMonitor, targetMonitor, silent)) {
+        if (!handoffMoveWindowAcrossMonitor(direction, lane, currentWindow, sourceMonitor, targetMonitor, silent)) {
             restoreSilentFocus();
             if (!silent)
                 KartaLayoutInternal::dispatch_builtin_movewindow(direction);
@@ -325,16 +325,16 @@ void KartaLayout::moveWindowImpl(int workspace, Lane *lane, const PHLWINDOW& cur
 // `dispatch_movewindow` resolves the active `KartaLayout` and lands here.
 // The destination comes from the same topology neighbor query `moveFocus`
 // uses; this function then runs the payload transfer for that answer.
-void KartaLayout::moveWindow(int workspace, Direction direction) {
+void KartaLayout::moveWindow(Direction direction) {
     withActiveLane(ActiveLaneSyncPolicy::WorkspaceFocus, [&](Lane *lane) {
-        moveWindowImpl(workspace, lane, lane->get_active_window(), direction, false);
+        moveWindowImpl(lane, lane->get_active_window(), direction, false);
     });
 }
 
 // Bypass local topology so a monitor shortcut always transfers directly to the
 // neighboring screen. Reuse the handoff transaction to preserve stack ownership
 // and focus; a missing destination must leave the current layout untouched.
-void KartaLayout::moveWindowToMonitor(int workspace, Direction direction) {
+void KartaLayout::moveWindowToMonitor(Direction direction) {
     withActiveLane(ActiveLaneSyncPolicy::WorkspaceFocus, [&](Lane *lane) {
         const auto window = lane->get_active_window();
         if (!window)
@@ -343,12 +343,11 @@ void KartaLayout::moveWindowToMonitor(int workspace, Direction direction) {
         const auto targetMonitor = KartaLayoutInternal::resolve_monitor_in_direction(sourceMonitor, direction);
         if (!targetMonitor || targetMonitor == sourceMonitor)
             return;
-        handoffMoveWindowAcrossMonitor(workspace, direction, lane, window, sourceMonitor, targetMonitor);
+        handoffMoveWindowAcrossMonitor(direction, lane, window, sourceMonitor, targetMonitor);
     });
 }
 
-void KartaLayout::swapWindow(int workspace, Direction direction) {
-    (void)workspace;
+void KartaLayout::swapWindow(Direction direction) {
     bool swapped = false;
     withActiveLane(ActiveLaneSyncPolicy::WorkspaceFocus, [&](Lane *lane) {
         const auto next = KartaLayoutInternal::swap_window_neighbor(topologyIndex(lane), direction);
@@ -359,7 +358,7 @@ void KartaLayout::swapWindow(int workspace, Direction direction) {
             return;
         swapped = true;
         spdlog::info("swap_window: workspace={} direction={} window={} target_stack={}",
-                     workspace,
+                     layoutWorkspaceId(),
                      KartaCore::direction_name(direction),
                      static_cast<const void*>(window ? window.get() : nullptr),
                      next.stackIndex);
@@ -371,8 +370,7 @@ void KartaLayout::swapWindow(int workspace, Direction direction) {
 
 // Change the traversal mode across all lanes so multi-lane paging and
 // directional navigation stay symmetric.
-void KartaLayout::setMode(int workspace, Mode mode) {
-    (void)workspace;
+void KartaLayout::setMode(Mode mode) {
     syncActiveStateFromWorkspaceFocus();
     if (lanes.empty())
         return;
@@ -386,8 +384,7 @@ void KartaLayout::setMode(int workspace, Mode mode) {
 }
 
 // Toggle karta-managed fullscreen/expanded behavior.
-void KartaLayout::toggleFullscreen(int workspace) {
-    (void)workspace;
+void KartaLayout::toggleFullscreen() {
     withActiveLane(handoffState.activeLaneSyncPolicy(), [](Lane *lane) {
         lane->toggle_fullscreen_active_window();
     });

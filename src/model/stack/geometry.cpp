@@ -328,9 +328,7 @@ void Stack::fit_windows_to_span() {
                 return node->data()->get_geom_h();
             },
             [](WindowNode *node, double scaledSpan) {
-                auto *window = node->data().get();
-                window->set_height_free();
-                window->set_geom_h(scaledSpan);
+                node->data()->set_geom_h(scaledSpan);
             }))
         return;
 
@@ -443,10 +441,8 @@ void Stack::resize_active_window(const KartaCore::Box &bounds, const Vector2D &g
         const bool windowValid = windowDelta < 0.0
             ? (nextLocalSpan > minLocalSpan)
             : (nextLocalSpan <= localSpan);
-        if (windowValid) {
+        if (windowValid)
             active->data()->set_geom_h(nextLocalSpan);
-            active->data()->set_height_free();
-        }
     }
 }
 

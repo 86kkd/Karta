@@ -39,28 +39,13 @@ struct WindowGeometryEntry {
     bool beforeActive = false;
 };
 
-enum class WindowHeight {
-    // Common per-window ratios for stack heights.
-    OneThird,
-    OneHalf,
-    TwoThirds,
-    One,
-    // Keep Number as the last standard cycling state.
-    Number,
-    // Window keeps a user-defined height and is not affected by preset cycling.
-    Free,
-    // Compatibility value used by optional IPC hooks / fallbacks.
-    Auto
-};
-
 /**
  * @brief Lightweight model wrapper around a compositor window.
  *
  * `Window` stores the logical geometry on the stack-local axis used by the
  * scrolling model.
  * It intentionally does not own lane/karta placement concerns; its job is to
- * remember the per-window height policy and the logical Y/H values that stack
- * relayout operates on.
+ * remember the logical Y/H values that stack relayout operates on.
  */
 class Window {
 public:
@@ -82,15 +67,9 @@ public:
     // joined its current stack; unset for windows that never joined one.
     std::optional<bool> get_fullsize_before_join() const;
     void set_fullsize_before_join(std::optional<bool> fullsize);
-    // Current height mode used for cycle logic.
-    WindowHeight get_height() const;
-    // Change height mode and sync the logical height for this mode.
-    void update_height(WindowHeight h, double max);
-    // Switch to free (custom) height mode.
-    void set_height_free();
     void swap_slot_geometry(Window &other);
     // Restore all persisted logical window state in one step.
-    void restore_state(WindowHeight h, double geom_y, double geom_h, double mem_y, double mem_h);
+    void restore_state(double geom_y, double geom_h, double mem_y, double mem_h);
     // Export this window's persisted logical state.
     KartaLayoutSnapshot::WindowSnapshot capture_snapshot() const;
 
@@ -105,8 +84,6 @@ private:
 
     // Weak reference to the backend Hyprland window.
     PHLWINDOWREF window;
-    // Current logical height preset for resize/cycle commands.
-    WindowHeight height = WindowHeight::One;
     // Logical origin inside the owning stack's local axis.
     double box_y = 0.0;
     // Logical height inside the owning stack.
@@ -192,7 +169,6 @@ public:
     bool uses_deck() const;
 
     bool fullscreen() const;
-    bool maximized() const;
     void set_mode(Mode mode, const KartaCore::Box &bounds);
     void adapt_to_bounds(const KartaCore::Box &previousBounds, const KartaCore::Box &nextBounds);
     void enter_solo_span(const KartaCore::Box &workarea);
@@ -232,8 +208,8 @@ public:
 
     // Apply a width intent against the current monitor bounds.
     void update_width(StackWidth cwidth, double maxw, double maxh);
-    // Adopt a new width intent. Fullsize and maximized stacks keep their
-    // temporary span and only change the span they restore to.
+    // Adopt a new width intent. Fullsize stacks keep their temporary span and
+    // only change the span they restore to.
     void apply_width(StackWidth cwidth, double maxw, double maxh);
     // Scale every window proportionally so together they fill the stack span.
     void fit_windows_to_span();
@@ -244,12 +220,12 @@ public:
     // Restore stack-wide persisted geometry and behavior flags.
     void restore_state(StackWidth restoredWidth,
                        const KartaCore::Box &restoredGeom, const KartaCore::Box &restoredMemGeom,
-                       bool restoredFullscreened, bool restoredMaximized);
+                       bool restoredFullscreened);
     // Export this stack's persisted state and ordered windows.
     KartaLayoutSnapshot::StackSnapshot capture_snapshot() const;
 
 private:
-    using WindowNode = ListNode<std::unique_ptr<Window>>;
+    using WindowNode = KartaCore::ListNode<std::unique_ptr<Window>>;
 
     struct DeckWindowEntry {
         Window *model = nullptr;
@@ -281,8 +257,6 @@ private:
     KartaCore::Box geom;
     // Karta-managed fullscreen state.
     bool fullscreened = false;
-    // Stack-level maximized state (forced off for snapshot compatibility).
-    bool maxdim = false;
     // Saved stack geometry for temporary transforms.
     Memory mem;
     // Saved free primary span while temporarily expanded as a solo lane window.
@@ -294,7 +268,7 @@ private:
     // Last selected model, cleared before removal; transient presentation state.
     Window *previousActive = nullptr;
     // Ordered windows inside this stack.
-    List<std::unique_ptr<Window>> windows;
+    KartaCore::List<std::unique_ptr<Window>> windows;
 };
 
 } // namespace KartaModel

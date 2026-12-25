@@ -24,7 +24,7 @@ void dispatch_setwindowsize(const std::string& arg) {
         return;
 
     if (const auto action = workspaceLayoutForAction())
-        action.layout->setWindowSize(static_cast<int>(action.workspace), *count);
+        action.layout->setWindowSize(*count);
 }
 
 // movefocus <dir>: move focus inside karta layout, with optional monitor
@@ -48,7 +48,7 @@ void dispatch_movefocus(const std::string& arg) {
     const auto action = workspaceLayoutForAction();
     if (action) {
         spdlog::info("dispatch_movefocus: arg='{}' workspace={}", arg, action.workspace);
-        action.layout->moveFocus(static_cast<int>(action.workspace), *direction);
+        action.layout->moveFocus(*direction);
         return;
     }
 
@@ -94,7 +94,7 @@ void dispatch_focusmonitor(const std::string& arg) {
         return;
     }
 
-    const auto targetWorkspaceId = KartaLayoutInternal::preferred_workspace_id(targetMonitor, KartaCore::HyprlandRuntime::activeWorkspaceId(targetMonitor));
+    const auto targetWorkspaceId = KartaLayoutInternal::preferred_workspace_id(targetMonitor);
     const auto targetWorkspace = KartaCore::HyprlandRuntime::workspaceById(targetWorkspaceId);
     if (!KartaLayoutInternal::focus_monitor_workspace(targetMonitor,
                                                        targetWorkspace,
@@ -122,7 +122,7 @@ void dispatch_movewindow(const std::string& arg) {
     const auto action = workspaceLayoutForAction();
     if (action) {
         spdlog::info("dispatch_movewindow: arg='{}' workspace={}", arg, action.workspace);
-        action.layout->moveWindow(static_cast<int>(action.workspace), *direction);
+        action.layout->moveWindow(*direction);
         return;
     }
 
@@ -133,7 +133,7 @@ void dispatch_movewindow(const std::string& arg) {
 void dispatch_setmode(const std::string& arg) {
     withParsedModeArgOrWarn("dispatch_setmode", arg, [&](Mode mode) {
         if (const auto action = workspaceLayoutForAction())
-            action.layout->setMode(static_cast<int>(action.workspace), mode);
+            action.layout->setMode(mode);
     });
 }
 
@@ -142,7 +142,7 @@ void dispatch_togglefullscreen(const std::string& arg) {
     (void)arg;
     if (const auto action = workspaceLayoutForAction()) {
         spdlog::info("dispatch_togglefullscreen: workspace={}", action.workspace);
-        action.layout->toggleFullscreen(static_cast<int>(action.workspace));
+        action.layout->toggleFullscreen();
     }
 }
 
@@ -182,7 +182,7 @@ void dispatch_move_window_to_monitor(const std::string& arg) {
     if (!direction || !KartaLayoutInternal::direction_to_math(*direction))
         return;
     if (const auto action = workspaceLayoutForAction())
-        action.layout->moveWindowToMonitor(static_cast<int>(action.workspace), *direction);
+        action.layout->moveWindowToMonitor(*direction);
 }
 
 void dispatch_move_window_to_workspace(const std::string& arg) {
@@ -203,7 +203,7 @@ void dispatch_swap_window(const std::string& arg) {
         return;
     if (const auto action = workspaceLayoutForAction()) {
         spdlog::info("dispatch_swapwindow: arg='{}' workspace={}", arg, action.workspace);
-        action.layout->swapWindow(static_cast<int>(action.workspace), *direction);
+        action.layout->swapWindow(*direction);
     }
 }
 

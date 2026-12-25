@@ -44,9 +44,9 @@ bool Stack::swap_windows(const PHLWINDOW &a, const PHLWINDOW &b) {
         return false;
 
     na->data()->swap_slot_geometry(*nb->data());
-    // Swapping list nodes would otherwise leave `active` pointing at the old
-    // node, so we repair the cursor to continue tracking the same logical window.
-    windows.swap(na, nb);
+    // Swapping node payloads leaves the old node holding the other window, so
+    // advance `active` to keep tracking the same logical window.
+    KartaCore::List<std::unique_ptr<Window>>::swap_data(na, nb);
     if (active == na)
         active = nb;
     else if (active == nb)
@@ -97,7 +97,7 @@ void Stack::remove_window(const PHLWINDOW &window) {
 
     // A single surviving window should reset to the canonical full-height state
     // rather than preserving whatever fragment size it previously had.
-    active->data()->update_height(WindowHeight::One, StackInternal::stack_local_span(geom, mode));
+    active->data()->set_geom_h(StackInternal::stack_local_span(geom, mode));
     active->data()->set_geom_y(StackInternal::stack_local_origin(geom, mode));
 }
 
@@ -149,7 +149,8 @@ void Stack::move_active(Direction direction) {
         activeWin->set_geom_y(targetPos);
         prevWin->set_geom_y(targetPos + activeWin->get_geom_h());
         previousActive = prevWin;
-        windows.swap(active, previous);
+        KartaCore::List<std::unique_ptr<Window>>::swap_data(active, previous);
+        active = previous;
         return;
     }
 
@@ -161,7 +162,8 @@ void Stack::move_active(Direction direction) {
         activeWin->set_geom_y(targetPos);
         nextWin->set_geom_y(targetPos - nextWin->get_geom_h());
         previousActive = nextWin;
-        windows.swap(active, next);
+        KartaCore::List<std::unique_ptr<Window>>::swap_data(active, next);
+        active = next;
     }
 }
 
@@ -231,7 +233,7 @@ std::unique_ptr<Window> Stack::expel_active() {
             previousActive = nullptr;
     }
     if (windows.size() == 1 && active) {
-        active->data()->update_height(WindowHeight::One, StackInternal::stack_local_span(geom, mode));
+        active->data()->set_geom_h(StackInternal::stack_local_span(geom, mode));
         active->data()->set_geom_y(StackInternal::stack_local_origin(geom, mode));
     }
     return window;

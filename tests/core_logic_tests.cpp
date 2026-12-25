@@ -312,7 +312,7 @@ void test_span_scale_helper() {
     FakeSpanItem itemB{.span = 20.0};
     FakeSpanItem itemC{.span = 30.0};
     FakeSpanItem itemD{.span = 40.0};
-    List<FakeSpanItem *> items;
+    KartaCore::List<FakeSpanItem *> items;
     items.push_back(&itemA);
     items.push_back(&itemB);
     items.push_back(&itemC);
@@ -322,10 +322,10 @@ void test_span_scale_helper() {
         items.first()->next(),
         items.last()->prev(),
         100.0,
-        [](ListNode<FakeSpanItem *> *node) {
+        [](KartaCore::ListNode<FakeSpanItem *> *node) {
             return node->data()->span;
         },
-        [](ListNode<FakeSpanItem *> *node, double scaledSpan) {
+        [](KartaCore::ListNode<FakeSpanItem *> *node, double scaledSpan) {
             node->data()->span = scaledSpan;
         });
     expect_true(normalized, "span scale helper normalizes non-empty ranges");
@@ -336,17 +336,17 @@ void test_span_scale_helper() {
 
     FakeSpanItem zeroA{.span = 0.0};
     FakeSpanItem zeroB{.span = 0.0};
-    List<FakeSpanItem *> zeros;
+    KartaCore::List<FakeSpanItem *> zeros;
     zeros.push_back(&zeroA);
     zeros.push_back(&zeroB);
     expect_true(!KartaCore::scale_range_to_span(
                     zeros.first(),
                     zeros.last(),
                     80.0,
-                    [](ListNode<FakeSpanItem *> *node) {
+                    [](KartaCore::ListNode<FakeSpanItem *> *node) {
                         return node->data()->span;
                     },
-                    [](ListNode<FakeSpanItem *> *node, double scaledSpan) {
+                    [](KartaCore::ListNode<FakeSpanItem *> *node, double scaledSpan) {
                         node->data()->span = scaledSpan;
                     }),
                 "span scale helper rejects zero-total ranges");
@@ -356,8 +356,8 @@ void test_span_scale_helper() {
     const double beforeB = itemB.span;
     const double beforeC = itemC.span;
     const double beforeD = itemD.span;
-    const auto getSpan = [](ListNode<FakeSpanItem *> *node) { return node->data()->span; };
-    const auto setSpan = [](ListNode<FakeSpanItem *> *node, double s) { node->data()->span = s; };
+    const auto getSpan = [](KartaCore::ListNode<FakeSpanItem *> *node) { return node->data()->span; };
+    const auto setSpan = [](KartaCore::ListNode<FakeSpanItem *> *node, double s) { node->data()->span = s; };
     expect_true(!KartaCore::scale_range_to_span(items.last(), items.first(), 100.0, getSpan, setSpan),
                 "span scale helper rejects reversed range where `to` is unreachable");
     expect_true(!KartaCore::scale_range_to_span(items.first(), zeros.first(), 100.0, getSpan, setSpan),
@@ -372,7 +372,7 @@ void test_span_scale_helper() {
     expect_near(itemD.span, beforeD, 1e-9, "failed span scale preserves itemD");
 
     FakeSpanItem nanItem{.span = std::numeric_limits<double>::quiet_NaN()};
-    List<FakeSpanItem *> badSpans;
+    KartaCore::List<FakeSpanItem *> badSpans;
     badSpans.push_back(&itemA);
     badSpans.push_back(&nanItem);
     expect_true(!KartaCore::scale_range_to_span(badSpans.first(), badSpans.last(), 100.0, getSpan, setSpan),
@@ -410,6 +410,7 @@ void test_stack_width_visible_count() {
 }
 
 void test_list_move_only() {
+    using KartaCore::List;
     static_assert(!std::is_copy_constructible_v<List<int>>);
     static_assert(!std::is_copy_assignable_v<List<int>>);
     static_assert(std::is_move_constructible_v<List<int>>);
@@ -446,12 +447,22 @@ void test_list_move_only() {
     expect_eq(assigned.size(), std::size_t{4}, "emplace_before(nullptr) on non-empty list prepends safely");
     expect_eq(assigned.first()->data(), 0, "emplace_before(nullptr) places element at head");
 
+    // Range-based for iteration over KartaCore::List.
+    std::vector<int> iterated;
+    for (const int value : assigned)
+        iterated.push_back(value);
+    expect_eq(iterated.size(), std::size_t{4}, "range-based for visits every element");
+    expect_true(iterated[0] == 0 && iterated[1] == 1 && iterated[2] == 2 && iterated[3] == 3,
+                "range-based for preserves list order");
+
     List<std::unique_ptr<int>> owned;
     owned.push_back(std::make_unique<int>(10));
     owned.push_back(std::make_unique<int>(20));
     auto *firstNode = owned.first();
     auto *lastNode = owned.last();
-    owned.swap(firstNode, lastNode);
+    List<std::unique_ptr<int>>::swap_data(firstNode, lastNode);
+    expect_true(firstNode == owned.first() && lastNode == owned.last(),
+                "swap_data exchanges payloads without mutating caller pointers");
     expect_eq(*owned.first()->data(), 20, "swapping unique_ptr nodes exchanges ownership");
     expect_eq(*owned.last()->data(), 10, "swapping unique_ptr nodes updates tail ownership");
 
@@ -514,7 +525,7 @@ void test_list_move_only() {
 }
 
 void test_stack_logic() {
-    List<int> values;
+    KartaCore::List<int> values;
     values.push_back(1);
     values.push_back(2);
     values.push_back(3);
@@ -527,7 +538,7 @@ void test_stack_logic() {
     expect_true(KartaModel::StackLogic::next_active_after_removal(last, last) == second,
                 "stack logic falls back to the previous node when removing the tail active item");
 
-    List<int> single;
+    KartaCore::List<int> single;
     single.push_back(42);
     expect_true(KartaModel::StackLogic::next_active_after_removal(single.first(), single.last()) == nullptr,
                 "stack logic clears active selection when removing the only node");

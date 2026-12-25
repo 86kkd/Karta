@@ -10,7 +10,7 @@ namespace KartaLayoutInternal {
 // Recalculate one lane against the given workspace/monitor pair.
 void                            recalculate_workspace_lane(Lane* lane, const PHLMONITOR& monitor, const PHLWORKSPACE& workspace, bool honor_fullscreen);
 // Pick the preferred visible workspace on a monitor for cross-monitor handoff.
-WORKSPACEID                     preferred_workspace_id(const PHLMONITOR& monitor, WORKSPACEID source_workspace_id);
+WORKSPACEID                     preferred_workspace_id(const PHLMONITOR& monitor);
 // Resolve the monitor currently showing a workspace, including special workspaces.
 PHLMONITOR                      visible_monitor_for_workspace(const PHLWORKSPACE& workspace);
 // Lookup the karta layout instance that owns a workspace.

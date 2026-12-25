@@ -9,7 +9,11 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <utility>
+
+namespace KartaCore {
 
 template<typename T> class List;
 
@@ -170,13 +174,50 @@ public:
         return value;
     }
 
-    // swaps the contents and the iterators
-    void swap(ListNode<T> *&it1, ListNode<T> *&it2) {
-        if (!it1 || !it2 || it1 == it2)
+    // Swap stored payloads without mutating the caller's node pointers.
+    static void swap_data(ListNode<T> *a, ListNode<T> *b) {
+        if (!a || !b || a == b)
             return;
-        std::swap(it1->m_data, it2->m_data);
-        std::swap(it1, it2);
+        std::swap(a->m_data, b->m_data);
     }
+
+    template <bool IsConst>
+    class Iterator {
+    public:
+        using iterator_category = std::forward_iterator_tag;
+        using difference_type = std::ptrdiff_t;
+        using value_type = T;
+        using reference = std::conditional_t<IsConst, const T &, T &>;
+        using pointer = std::conditional_t<IsConst, const T *, T *>;
+        using NodePtr = std::conditional_t<IsConst, const ListNode<T> *, ListNode<T> *>;
+
+        constexpr explicit Iterator(NodePtr node = nullptr) : m_node(node) {}
+        reference operator*() const { return m_node->data(); }
+        pointer operator->() const { return &m_node->data(); }
+        Iterator &operator++() {
+            m_node = m_node ? m_node->next() : nullptr;
+            return *this;
+        }
+        Iterator operator++(int) {
+            auto copy = *this;
+            ++(*this);
+            return copy;
+        }
+        bool operator==(const Iterator &other) const = default;
+
+    private:
+        NodePtr m_node = nullptr;
+    };
+
+    using iterator = Iterator<false>;
+    using const_iterator = Iterator<true>;
+
+    iterator begin() { return iterator(m_first); }
+    iterator end() { return iterator(nullptr); }
+    const_iterator begin() const { return const_iterator(m_first); }
+    const_iterator end() const { return const_iterator(nullptr); }
+    const_iterator cbegin() const { return const_iterator(m_first); }
+    const_iterator cend() const { return const_iterator(nullptr); }
 
     void move_before(ListNode<T> *dst, ListNode<T> *src) {
         if (src == dst || src == nullptr || dst == nullptr)
@@ -229,3 +270,5 @@ private:
     ListNode<T> *m_first = nullptr;
     ListNode<T> *m_last = nullptr;
 };
+
+} // namespace KartaCore

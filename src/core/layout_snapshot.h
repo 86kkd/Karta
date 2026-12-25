@@ -18,11 +18,11 @@ constexpr int kGridModeFormatVersion = 3;
 constexpr int kFullscreenFormatVersion = 4;
 constexpr int kStableWindowKeyFormatVersion = 5;
 constexpr int kVisibleStackWidthFormatVersion = 6;
-constexpr int kFormatVersion = kVisibleStackWidthFormatVersion;
+constexpr int kCleanV7FormatVersion = 7;
+constexpr int kFormatVersion = kCleanV7FormatVersion;
 
 struct WindowSnapshot {
     uintptr_t key = 0;
-    int       heightMode = 0;
     double    geomY = 0.0;
     double    geomH = 0.0;
     double    memY = 0.0;
@@ -33,9 +33,8 @@ struct StackSnapshot {
     // Visible-stack count (`workarea / n`), or 0 for a free-width stack.
     int                          width = 0;
     bool                         fullscreened = false;
-    bool                         maximized = false;
-    KartaCore::Box            geom;
-    KartaCore::Box            memGeom;
+    KartaCore::Box               geom;
+    KartaCore::Box               memGeom;
     uintptr_t                    activeWindowKey = 0;
     std::vector<WindowSnapshot>  windows;
 };
@@ -48,7 +47,7 @@ struct LaneSnapshot {
 };
 
 struct KartaSnapshot {
-    int                        version = kFormatVersion;
+    bool                       stableWindowKeys = true;
     int                        workspaceId = -1;
     size_t                     activeLaneIndex = 0;
     std::vector<LaneSnapshot>  lanes;

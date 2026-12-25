@@ -141,7 +141,7 @@ public:
     KartaLayoutSnapshot::LaneSnapshot capture_snapshot() const;
 
 private:
-    using StackNode = ListNode<std::unique_ptr<KartaModel::Stack>>;
+    using StackNode = KartaCore::ListNode<std::unique_ptr<KartaModel::Stack>>;
 
     KartaModel::Stack *getStackForWindow(const PHLWINDOW &window) const;
     StackNode *getStackNode(KartaModel::Stack *stack) const;
@@ -180,5 +180,5 @@ private:
     // Active stack node inside this lane.
     StackNode *active = nullptr;
     // Ordered stacks owned by this lane.
-    List<std::unique_ptr<KartaModel::Stack>> stacks;
+    KartaCore::List<std::unique_ptr<KartaModel::Stack>> stacks;
 };

@@ -128,6 +128,10 @@ PHLWORKSPACE KartaLayout::getLayoutWorkspace() const {
     return space ? space->workspace() : nullptr;
 }
 
+WORKSPACEID KartaLayout::layoutWorkspaceId() const {
+    return KartaCore::HyprlandRuntime::workspaceId(getLayoutWorkspace());
+}
+
 Lane *KartaLayout::getActiveLane() {
     // New readers often expect "no active lane" to remain null. In practice we
     // default to the first lane so command paths have a stable current lane as
@@ -619,7 +623,7 @@ void KartaLayout::moveTargetInDirection(SP<Layout::ITarget> t, Math::eDirection 
             return;
     }
 
-    moveWindowImpl(KartaCore::HyprlandRuntime::windowWorkspaceId(window), lane, window, dir, silent);
+    moveWindowImpl(lane, window, dir, silent);
 }
 
 // Insert a newly mapped tiled window into the active lane, creating one if

@@ -112,7 +112,7 @@ void recalculate_workspace_lane(Lane* lane, const PHLMONITOR& monitor, const PHL
 }
 
 // Pick the workspace a cross-monitor action should land on for a monitor.
-WORKSPACEID preferred_workspace_id(const PHLMONITOR& monitor, WORKSPACEID) {
+WORKSPACEID preferred_workspace_id(const PHLMONITOR& monitor) {
     if (!monitor)
         return WORKSPACE_INVALID;
 
@@ -243,7 +243,7 @@ int get_workspace_id() {
     if (!monitor)
         return -1;
 
-    const auto workspace_id = preferred_workspace_id(monitor, KartaCore::HyprlandRuntime::activeSpecialWorkspaceId(monitor));
+    const auto workspace_id = preferred_workspace_id(monitor);
     if (workspace_id == WORKSPACE_INVALID)
         return -1;
     if (KartaCore::HyprlandRuntime::workspaceById(workspace_id) == nullptr)

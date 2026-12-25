@@ -16,11 +16,6 @@ namespace {
 
 using namespace KartaCore::SnapshotParse;
 
-// LANE/STACK lines keep a column for the removed Auto/Lazy reorder policy so
-// the format stays readable by older builds. Its value is written as Auto and
-// ignored on read.
-constexpr int kRetiredReorderToken = 0;
-
 // Before v6 the STACK width column held the OneThird/OneHalf/TwoThirds/Free
 // enum. Two thirds has no whole visible-stack count, so it becomes a free
 // stack that keeps its stored span.
@@ -71,19 +66,18 @@ std::string serialize_repository(const RepositorySnapshot &snapshots) {
 
         const auto &karta = it->second;
         out << "WORKSPACE " << karta.workspaceId << ' ' << karta.activeLaneIndex << ' '
-            << karta.lanes.size() << ' ' << karta.version << '\n';
+            << karta.lanes.size() << ' ' << (karta.stableWindowKeys ? 1 : 0) << '\n';
         for (const auto &lane : karta.lanes) {
-            out << "LANE " << lane.mode << ' ' << kRetiredReorderToken << ' ' << (lane.ephemeral ? 1 : 0) << ' '
+            out << "LANE " << lane.mode << ' ' << (lane.ephemeral ? 1 : 0) << ' '
                 << lane.activeStackIndex << ' ' << lane.stacks.size() << '\n';
             for (const auto &stack : lane.stacks) {
-                out << "STACK " << stack.width << ' ' << kRetiredReorderToken << ' '
-                    << (stack.fullscreened ? 1 : 0) << ' ' << (stack.maximized ? 1 : 0) << ' ';
+                out << "STACK " << stack.width << ' ' << (stack.fullscreened ? 1 : 0) << ' ';
                 append_box(out, stack.geom);
                 out << ' ';
                 append_box(out, stack.memGeom);
                 out << ' ' << stack.activeWindowKey << ' ' << stack.windows.size() << '\n';
                 for (const auto &window : stack.windows) {
-                    out << "WINDOW " << window.key << ' ' << window.heightMode << ' '
+                    out << "WINDOW " << window.key << ' '
                         << window.geomY << ' ' << window.geomH << ' '
                         << window.memY << ' ' << window.memH << '\n';
                 }
@@ -151,12 +145,8 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
             if (sawVersion ||
                 tokens.size() != 2 ||
                 !parse_token(tokens[1], version) ||
-                (version != kLegacyFormatVersion &&
-                 version != kGridFormatVersion &&
-                 version != kGridModeFormatVersion &&
-                 version != kFullscreenFormatVersion &&
-                 version != kStableWindowKeyFormatVersion &&
-                 version != kFormatVersion))
+                version < kLegacyFormatVersion ||
+                version > kFormatVersion)
                 return std::nullopt;
             formatVersion = version;
             sawVersion = true;
@@ -165,6 +155,8 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
 
         if (!sawVersion)
             return std::nullopt;
+
+        const bool legacyFormat = formatVersion < kCleanV7FormatVersion;
 
         if (tokens[0] == "WORKSPACE") {
             if (!finish_karta())
@@ -179,14 +171,23 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
                 laneCount > remainingLines ||
                 snapshots.contains(karta.workspaceId))
                 return std::nullopt;
-            if (tokens.size() == 5) {
+            if (!legacyFormat) {
+                if (tokens.size() == 5) {
+                    if (!parse_bool_token(tokens[4], karta.stableWindowKeys))
+                        return std::nullopt;
+                } else {
+                    karta.stableWindowKeys = true;
+                }
+            } else if (tokens.size() == 5) {
+                int kartaVersion = 0;
                 if (formatVersion < kStableWindowKeyFormatVersion ||
-                    !parse_token(tokens[4], karta.version) ||
-                    karta.version < kLegacyFormatVersion ||
-                    karta.version > kFormatVersion)
+                    !parse_token(tokens[4], kartaVersion) ||
+                    kartaVersion < kLegacyFormatVersion ||
+                    kartaVersion > kVisibleStackWidthFormatVersion)
                     return std::nullopt;
+                karta.stableWindowKeys = kartaVersion >= kStableWindowKeyFormatVersion;
             } else {
-                karta.version = formatVersion;
+                karta.stableWindowKeys = formatVersion >= kStableWindowKeyFormatVersion;
             }
             karta.lanes.reserve(std::min(laneCount, kMaxReserveHint));
             const auto [it, inserted] = snapshots.emplace(karta.workspaceId, std::move(karta));
@@ -205,13 +206,22 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
 
             LaneSnapshot lane;
             size_t stackCount = 0;
-            if (tokens.size() != 6 ||
-                !parse_token(tokens[1], lane.mode) ||
-                !parse_token(tokens[2], retiredReorder) ||
-                !parse_bool_token(tokens[3], lane.ephemeral) ||
-                !parse_size_token(tokens[4], lane.activeStackIndex) ||
-                !parse_size_token(tokens[5], stackCount) ||
-                stackCount > remainingLines)
+            bool ok = false;
+            if (!legacyFormat) {
+                ok = tokens.size() == 5 &&
+                     parse_token(tokens[1], lane.mode) &&
+                     parse_bool_token(tokens[2], lane.ephemeral) &&
+                     parse_size_token(tokens[3], lane.activeStackIndex) &&
+                     parse_size_token(tokens[4], stackCount);
+            } else {
+                ok = tokens.size() == 6 &&
+                     parse_token(tokens[1], lane.mode) &&
+                     parse_token(tokens[2], retiredReorder) &&
+                     parse_bool_token(tokens[3], lane.ephemeral) &&
+                     parse_size_token(tokens[4], lane.activeStackIndex) &&
+                     parse_size_token(tokens[5], stackCount);
+            }
+            if (!ok || stackCount > remainingLines)
                 return std::nullopt;
             lane.stacks.reserve(std::min(stackCount, kMaxReserveHint));
             currentKarta->lanes.push_back(std::move(lane));
@@ -228,16 +238,28 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
 
             StackSnapshot stack;
             size_t windowCount = 0;
-            if (tokens.size() != 15 ||
-                !parse_token(tokens[1], stack.width) ||
-                !parse_token(tokens[2], retiredReorder) ||
-                !parse_bool_token(tokens[3], stack.fullscreened) ||
-                !parse_bool_token(tokens[4], stack.maximized) ||
-                !parse_box(tokens, 5, stack.geom) ||
-                !parse_box(tokens, 9, stack.memGeom) ||
-                !parse_key_token(tokens[13], stack.activeWindowKey) ||
-                !parse_size_token(tokens[14], windowCount) ||
-                windowCount > remainingLines)
+            bool ok = false;
+            if (!legacyFormat) {
+                ok = tokens.size() == 13 &&
+                     parse_token(tokens[1], stack.width) &&
+                     parse_bool_token(tokens[2], stack.fullscreened) &&
+                     parse_box(tokens, 3, stack.geom) &&
+                     parse_box(tokens, 7, stack.memGeom) &&
+                     parse_key_token(tokens[11], stack.activeWindowKey) &&
+                     parse_size_token(tokens[12], windowCount);
+            } else {
+                bool retiredMaximized = false;
+                ok = tokens.size() == 15 &&
+                     parse_token(tokens[1], stack.width) &&
+                     parse_token(tokens[2], retiredReorder) &&
+                     parse_bool_token(tokens[3], stack.fullscreened) &&
+                     parse_bool_token(tokens[4], retiredMaximized) &&
+                     parse_box(tokens, 5, stack.geom) &&
+                     parse_box(tokens, 9, stack.memGeom) &&
+                     parse_key_token(tokens[13], stack.activeWindowKey) &&
+                     parse_size_token(tokens[14], windowCount);
+            }
+            if (!ok || windowCount > remainingLines)
                 return std::nullopt;
             if (formatVersion < kVisibleStackWidthFormatVersion)
                 stack.width = visible_stack_width_from_legacy(stack.width);
@@ -253,22 +275,34 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
                 return std::nullopt;
 
             WindowSnapshot window;
-            if (tokens.size() != 7 ||
-                !parse_key_token(tokens[1], window.key) ||
-                !parse_token(tokens[2], window.heightMode) ||
-                !parse_token(tokens[3], window.geomY) ||
-                !parse_token(tokens[4], window.geomH) ||
-                !parse_token(tokens[5], window.memY) ||
-                !parse_token(tokens[6], window.memH))
+            bool ok = false;
+            if (!legacyFormat) {
+                ok = tokens.size() == 6 &&
+                     parse_key_token(tokens[1], window.key) &&
+                     parse_token(tokens[2], window.geomY) &&
+                     parse_token(tokens[3], window.geomH) &&
+                     parse_token(tokens[4], window.memY) &&
+                     parse_token(tokens[5], window.memH);
+            } else {
+                int retiredHeightMode = 0;
+                ok = tokens.size() == 7 &&
+                     parse_key_token(tokens[1], window.key) &&
+                     parse_token(tokens[2], retiredHeightMode) &&
+                     parse_token(tokens[3], window.geomY) &&
+                     parse_token(tokens[4], window.geomH) &&
+                     parse_token(tokens[5], window.memY) &&
+                     parse_token(tokens[6], window.memH);
+            }
+            if (!ok)
                 return std::nullopt;
             currentStack->windows.push_back(window);
             continue;
         }
 
-        // Older files may still carry state from the removed kartagrid
+        // Older files (v2..v6) may still carry state from the removed kartagrid
         // layout. Accept those lines so lane state from the same file restores.
         if (tokens[0] == "GRID" || tokens[0] == "GRIDITEM") {
-            if (!currentKarta || formatVersion < kGridFormatVersion || !finish_lane())
+            if (!currentKarta || !legacyFormat || formatVersion < kGridFormatVersion || !finish_lane())
                 return std::nullopt;
             continue;
         }

@@ -140,7 +140,7 @@ inline std::vector<DeckCard> deck_cards(size_t count, size_t activeIndex,
 
 // When the active node is erased, prefer the next sibling and fall back to the previous one.
 template <typename T>
-ListNode<T> *next_active_after_removal(ListNode<T> *active, ListNode<T> *last) {
+KartaCore::ListNode<T> *next_active_after_removal(KartaCore::ListNode<T> *active, KartaCore::ListNode<T> *last) {
     if (!active)
         return nullptr;
 

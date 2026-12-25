@@ -97,7 +97,7 @@ const void* active_window_ptr(Stack *stack) {
 }
 
 // Summarize the stack list for row-relayout debugging logs.
-std::string summarize_stacks(const List<std::unique_ptr<Stack>>& stacks, Mode mode) {
+std::string summarize_stacks(const KartaCore::List<std::unique_ptr<Stack>>& stacks, Mode mode) {
     std::ostringstream out;
     for (auto col = stacks.first(); col != nullptr; col = col->next()) {
         if (col != stacks.first())
@@ -116,7 +116,7 @@ std::string summarize_stacks(const List<std::unique_ptr<Stack>>& stacks, Mode mo
 
 namespace recalc {
 // Initialize active-stack geometry when a stack is placed for the first time.
-double initialize_active_stack_geometry(ListNode<std::unique_ptr<Stack>> *active, const KartaCore::Box &visible_box,
+double initialize_active_stack_geometry(KartaCore::ListNode<std::unique_ptr<Stack>> *active, const KartaCore::Box &visible_box,
                                         double active_span, Mode mode) {
     if (active->data()->get_init())
         return stack_primary_origin(active->data().get(), mode);
