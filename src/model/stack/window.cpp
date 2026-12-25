@@ -18,28 +18,37 @@ namespace KartaModel {
 
 Window::Window(PHLWINDOW window, double box_h, Mode mode)
     : window(window),
-      height(WindowHeight::One),
       box_y(window ? KartaCore::stack_local_origin_for_window(mode, KartaCore::HyprlandRuntime::windowPosition(window)) - KartaCore::HyprlandRuntime::windowBorderSize(window) : 0.0),
       box_h(box_h) {}
 
 Window::~Window() {
-    if (labelDecoration)
+    if (labelDecoration) {
         HyprlandAPI::removeWindowDecoration(PHANDLE, labelDecoration.get());
+        labelDecoration.reset();
+    }
 }
 
 void Window::set_deck_label(DeckLabelEdge edge, double span) {
+    if (edge == DeckLabelEdge::None) {
+        if (labelDecoration) {
+            labelDecoration->configure(DeckLabelEdge::None, 0.0);
+            HyprlandAPI::removeWindowDecoration(PHANDLE, labelDecoration.get());
+            labelDecoration.reset();
+        }
+        return;
+    }
+
     const auto win = window.lock();
     if (!win)
         return;
-    if (!labelDecoration && edge != DeckLabelEdge::None) {
+    if (!labelDecoration) {
         labelDecoration = makeShared<StackLabelDecoration>(win);
         if (!HyprlandAPI::addWindowDecoration(PHANDLE, win, SP<IHyprWindowDecoration>(labelDecoration))) {
             labelDecoration.reset();
             return;
         }
     }
-    if (labelDecoration)
-        labelDecoration->configure(edge, span);
+    labelDecoration->configure(edge, span);
 }
 
 PHLWINDOWREF Window::ptr() const {
@@ -60,26 +69,6 @@ void Window::set_geom_h(double geom_h) {
 
 void Window::set_geom_y(double geom_y) {
     box_y = geom_y;
-}
-
-void Window::push_geom() {
-    // Save logical geometry before a temporary transform such as expand/overview.
-    mem.box_h = box_h;
-    mem.box_y = box_y;
-}
-
-void Window::pop_geom() {
-    // Restore the previously saved logical geometry.
-    box_h = mem.box_h;
-    box_y = mem.box_y;
-}
-
-double Window::get_saved_geom_y() const {
-    return mem.box_y;
-}
-
-double Window::get_saved_geom_h() const {
-    return mem.box_h;
 }
 
 std::optional<bool> Window::get_fullsize_before_join() const {

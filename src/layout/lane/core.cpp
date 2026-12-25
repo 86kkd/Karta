@@ -15,20 +15,42 @@
 #include "lane.h"
 
 #include <algorithm>
-#include <cassert>
+#include <cmath>
 
 #include <hyprland/src/Compositor.hpp>
 
 #include "core/layout_profile.h"
 #include "core/monitor_geometry_runtime.h"
-#include "core/window_key.h"
 
 using KartaCore::Box;
 using KartaModel::Stack;
 using KartaModel::StackWidth;
 
-Lane::Lane(PHLWINDOW window)
-    : ephemeral(false), gap(0), mode(Mode::Row), active(nullptr) {
+namespace {
+
+Box page_aligned_full_box(const Box &full_box, const Box &max_box) {
+    Box aligned = full_box;
+    if (full_box.w > 0.0) {
+        const double pageX = std::floor((max_box.x - full_box.x + 1e-9) / full_box.w);
+        aligned.x = full_box.x + pageX * full_box.w;
+    }
+    if (full_box.h > 0.0) {
+        const double pageY = std::floor((max_box.y - full_box.y + 1e-9) / full_box.h);
+        aligned.y = full_box.y + pageY * full_box.h;
+    }
+    return aligned;
+}
+
+bool direction_inserts_before(Direction direction) {
+    return direction == Direction::Left || direction == Direction::Up || direction == Direction::Begin;
+}
+
+} // namespace
+
+Lane::Lane(PHLWINDOW window) {
+    if (!window)
+        return;
+
     const auto monitor = KartaCore::HyprlandRuntime::monitorById(window->monitorID());
     if (!monitor)
         return;
@@ -38,7 +60,7 @@ Lane::Lane(PHLWINDOW window)
 }
 
 Lane::Lane(PHLMONITOR monitor, Mode laneMode)
-    : ephemeral(false), gap(0), mode(laneMode), active(nullptr) {
+    : mode(laneMode) {
     if (monitor)
         update_sizes(monitor);
 }
@@ -49,19 +71,9 @@ Stack *Lane::getStackForWindow(PHLWINDOW window) const {
     if (!window)
         return nullptr;
 
-    // `stackByWindow` is a cache over the authoritative stack list. Validate a
-    // cached owner before trusting it, then fall back to a whole-lane scan.
-    const auto key = KartaCore::window_key(window);
-    if (auto *cachedStack = stackByWindow.find_valid(key, [&](Stack *owner) {
-            return owner && getStackNode(owner) && owner->has_window(window);
-        }))
-        return cachedStack;
-
     for (auto col = stacks.first(); col != nullptr; col = col->next()) {
-        if (col->data()->has_window(window)) {
-            stackByWindow.remember(key, col->data().get());
+        if (col->data()->has_window(window))
             return col->data().get();
-        }
     }
 
     return nullptr;
@@ -77,56 +89,6 @@ Lane::StackNode *Lane::getStackNode(Stack *stack) const {
     }
 
     return nullptr;
-}
-
-void Lane::rememberWindowStack(PHLWINDOW window, Stack *stack) {
-    if (!window)
-        return;
-
-    if (!stack) {
-        forgetWindowStack(window);
-        return;
-    }
-
-    stackByWindow.remember(KartaCore::window_key(window), stack);
-}
-
-void Lane::forgetWindowStack(PHLWINDOW window) {
-    if (!window)
-        return;
-
-    stackByWindow.forget(KartaCore::window_key(window));
-}
-
-void Lane::rememberStackWindows(Stack *stack) {
-    if (!stack)
-        return;
-
-    stackByWindow.remember_owner(stack, [&](auto &&remember) {
-        stack->for_each_window([&](PHLWINDOW window) {
-            remember(KartaCore::window_key(window));
-        });
-    });
-}
-
-void Lane::forgetStackWindows(Stack *stack) {
-    if (!stack)
-        return;
-
-    stackByWindow.forget_owner(stack);
-}
-
-void Lane::debugVerifyStackCache() const {
-#ifndef NDEBUG
-    assert(stackByWindow.matches_expected([&](auto &&addExpected) {
-        for (auto col = stacks.first(); col != nullptr; col = col->next()) {
-            auto *stack = col->data().get();
-            stack->for_each_window([&](PHLWINDOW window) {
-                addExpected(KartaCore::window_key(window), stack);
-            });
-        }
-    }));
-#endif
 }
 
 bool Lane::empty() const {
@@ -200,14 +162,22 @@ ActiveWindowRestorePlan Lane::capture_active_window_restore_plan(Direction direc
         return plan;
 
     auto *stack = active->data().get();
-    if (!stack || stack->size() <= 1)
+    if (!stack)
         return plan;
+
+    if (stack->size() <= 1) {
+        // Removing a non-tail stack shifts `active` to `active->next()`;
+        // rollback therefore reinserts before `active` unless it was the tail.
+        plan.insertBeforeCurrent = active != stacks.last();
+        return plan;
+    }
 
     // If the active stack still contains siblings after extraction, a failed
     // handoff should put the window back next to those siblings instead of
-    // materializing a brand-new stack.
+    // materializing a brand-new stack. `expel_active` advances to `next()`
+    // unless the extracted window was at the forward edge.
     plan.restoreIntoCurrentStack = true;
-    plan.insertBeforeCurrent = stack->active_at_edge(KartaCore::stack_item_backward_direction(mode));
+    plan.insertBeforeCurrent = !stack->active_at_edge(KartaCore::stack_item_forward_direction(mode));
     return plan;
 }
 
@@ -224,7 +194,6 @@ ActiveWindowPayload Lane::extract_active_window_payload() {
     // later reinsertion does not collapse back to the lane default preset.
     payload.width = stack->get_width();
     payload.primarySpan = stack_primary_span_for_transfer(stack);
-    const auto payloadWindow = stack->get_active_window();
     const auto stackExpanded = stack->expanded();
 
     payload.window = stack->expel_active(gap);
@@ -233,22 +202,18 @@ ActiveWindowPayload Lane::extract_active_window_payload() {
     payload.fullsize = payload.window->get_fullsize_before_join().value_or(stackExpanded);
     payload.window->set_fullsize_before_join(std::nullopt);
 
-    forgetWindowStack(payloadWindow);
-
     if (stack->size() == 0) {
         // If the extracted window was the last member of its stack, the lane no
         // longer owns that stack at all. Remove the empty stack immediately so
         // later relayout code only sees live stacks.
         auto *emptyNode = active;
         active = emptyNode == stacks.last() ? emptyNode->prev() : emptyNode->next();
-        forgetStackWindows(stack);
         stacks.erase(emptyNode);
-        debugVerifyStackCache();
         return payload;
     }
 
-    stack->fit_windows_to_span(calculate_gap_x(active), gap, max);
-    debugVerifyStackCache();
+    if (stack->size() > 1 && !stack->uses_deck())
+        stack->fit_windows_to_span();
     return payload;
 }
 
@@ -261,7 +226,7 @@ double Lane::stack_primary_span_for_transfer(const Stack *stack) const {
     if (!stack->get_width().is_free())
         return mode == Mode::Column ? max.h : max.w;
 
-    return mode == Mode::Column ? stack->get_geom_h() : stack->get_geom_w();
+    return stack->transfer_primary_span();
 }
 
 std::unique_ptr<Stack> Lane::create_stack_from_payload(ActiveWindowPayload payload) {
@@ -296,16 +261,16 @@ void Lane::position_stack_relative_to_reference(Stack *stack, const Stack *refer
     if (!stack || !reference)
         return;
 
-    const auto backward = KartaCore::local_item_backward_direction(mode);
+    const bool insertBefore = direction_inserts_before(direction);
     if (mode == Mode::Column) {
-        const auto y = direction == backward
+        const auto y = insertBefore
             ? reference->get_geom_y() - stack->get_geom_h()
             : reference->get_geom_y() + reference->get_geom_h();
         stack->set_geom_pos(max.x, y);
         return;
     }
 
-    const auto x = direction == backward
+    const auto x = insertBefore
         ? reference->get_geom_x() - stack->get_geom_w()
         : reference->get_geom_x() + reference->get_geom_w();
     stack->set_geom_pos(x, max.y);
@@ -321,73 +286,65 @@ void Lane::insert_window_payload(ActiveWindowPayload payload, Direction directio
         const auto targetWindowCountBefore = active->data()->size();
         payload.window->set_fullsize_before_join(payload.fullsize);
         auto window = payload.release_window();
-        const auto compositorWindow = window ? window->ptr().lock() : nullptr;
         if (!window)
             return;
         active->data()->admit_window(std::move(window));
-        rememberWindowStack(compositorWindow, active->data().get());
         if (targetWindowCountBefore == 1)
-            active->data()->fit_windows_to_span(calculate_gap_x(active), gap, max);
+            active->data()->fit_windows_to_span();
         recalculate_lane_geometry();
-        debugVerifyStackCache();
         return;
     }
+
+    const bool restoreFullsize = payload.fullsize;
     const bool singleWindowLane = stacks.size() == 1 && stacks.first()->data()->size() == 1;
     if (singleWindowLane)
-        stacks.first()->data()->apply_width(KartaModel::global_stack_width(), max.w, max.h);
+        stacks.first()->data()->leave_solo_span(max.w, max.h);
 
     auto stack = create_stack_from_payload(std::move(payload));
     if (!stack)
         return;
     auto *stackPtr = stack.get();
-    const auto compositorWindow = stackPtr->get_active_window();
-    if (singleWindowLane)
-        stackPtr->update_width(KartaModel::global_stack_width(), max.w, max.h);
-    stackPtr->set_geom_pos(max.x, max.y);
+    if (restoreFullsize)
+        (void)stackPtr->toggle_fullscreen(max);
+
     if (!active) {
+        stackPtr->set_geom_pos(max.x, max.y);
         stacks.push_back(std::move(stack));
         active = stacks.last();
-        rememberWindowStack(compositorWindow, stackPtr);
         recalculate_lane_geometry();
-        debugVerifyStackCache();
         return;
     }
 
-    // Insert relative to the current active stack, then repair widths when row
-    // mode would otherwise overflow the visible lane width.
+    // Insert relative to the current active stack, then repair widths when two
+    // free non-expanded stacks would otherwise overflow the visible lane span.
     auto *current = active;
     auto *currentStack = current->data().get();
 
-    auto inserted = stacks.emplace_after(current, std::move(stack));
-    if (direction == Direction::Left || direction == Direction::Up || direction == Direction::Begin)
+    auto *inserted = stacks.emplace_after(current, std::move(stack));
+    if (direction_inserts_before(direction))
         stacks.move_before(current, inserted);
 
-    if (mode == Mode::Row) {
-        const auto currentWidth = currentStack->get_geom_w();
-        const auto insertedWidth = stackPtr->get_geom_w();
-        const auto totalWidth = currentWidth + insertedWidth;
-        if (totalWidth <= max.w || currentWidth <= 0.0 || insertedWidth <= 0.0) {
-            active = inserted;
-            rememberWindowStack(compositorWindow, stackPtr);
-            recalculate_lane_geometry();
-            debugVerifyStackCache();
-            return;
+    const double maxPrimary = mode == Mode::Column ? max.h : max.w;
+    if (currentStack->get_width().is_free() && !currentStack->expanded() &&
+        stackPtr->get_width().is_free() && !stackPtr->expanded()) {
+        const double currentSpan = mode == Mode::Column ? currentStack->get_geom_h() : currentStack->get_geom_w();
+        const double insertedSpan = mode == Mode::Column ? stackPtr->get_geom_h() : stackPtr->get_geom_w();
+        const double totalSpan = currentSpan + insertedSpan;
+        if (maxPrimary > 0.0 && totalSpan > maxPrimary && currentSpan > 0.0 && insertedSpan > 0.0) {
+            const double scale = maxPrimary / totalSpan;
+            if (mode == Mode::Column) {
+                currentStack->set_geom_h(currentSpan * scale);
+                stackPtr->set_geom_h(insertedSpan * scale);
+            } else {
+                currentStack->set_geom_w(currentSpan * scale);
+                stackPtr->set_geom_w(insertedSpan * scale);
+            }
         }
-
-        // Two free-width stacks can easily overflow a row lane. Scale both
-        // widths down proportionally so insertion preserves relative intent but
-        // still fits the lane box.
-        const auto scale = max.w / totalWidth;
-        currentStack->set_width_free();
-        currentStack->set_geom_w(currentWidth * scale);
-        stackPtr->set_width_free();
-        stackPtr->set_geom_w(insertedWidth * scale);
     }
 
+    position_stack_relative_to_reference(stackPtr, currentStack, direction);
     active = inserted;
-    rememberWindowStack(compositorWindow, stackPtr);
     recalculate_lane_geometry();
-    debugVerifyStackCache();
 }
 
 void Lane::restore_active_window_payload(ActiveWindowPayload payload, const ActiveWindowRestorePlan &plan) {
@@ -398,42 +355,63 @@ void Lane::restore_active_window_payload(ActiveWindowPayload payload, const Acti
     // window back into the original active stack, depending on what was
     // captured before extraction.
     if (!plan.restoreIntoCurrentStack || !active || !active->data()) {
-        insert_window_payload(std::move(payload), plan.direction);
+        const auto restoreDirection = plan.insertBeforeCurrent
+            ? KartaCore::local_item_backward_direction(mode)
+            : KartaCore::local_item_forward_direction(mode);
+        if (!active || !active->data()) {
+            insert_window_payload(std::move(payload), restoreDirection);
+            return;
+        }
+
+        if (stacks.size() == 1 && stacks.first()->data()->size() == 1)
+            stacks.first()->data()->leave_solo_span(max.w, max.h);
+
+        const bool restoreFullsize = payload.fullsize;
+        auto stack = create_stack_from_payload(std::move(payload));
+        if (!stack)
+            return;
+        auto *stackPtr = stack.get();
+        if (restoreFullsize)
+            (void)stackPtr->toggle_fullscreen(max);
+
+        auto *current = active;
+        auto *currentStack = current->data().get();
+        auto *inserted = plan.insertBeforeCurrent
+            ? stacks.emplace_before(current, std::move(stack))
+            : stacks.emplace_after(current, std::move(stack));
+        position_stack_relative_to_reference(stackPtr, currentStack, restoreDirection);
+        active = inserted;
+        recalculate_lane_geometry();
         return;
     }
 
     auto *stack = active->data().get();
     payload.window->set_fullsize_before_join(payload.fullsize);
     auto window = payload.release_window();
-    const auto compositorWindow = window ? window->ptr().lock() : nullptr;
 
     stack->restore_window(std::move(window), plan.insertBeforeCurrent);
-    if (compositorWindow)
-        rememberWindowStack(compositorWindow, stack);
+    if (stack->size() > 1 && !stack->uses_deck())
+        stack->fit_windows_to_span();
 
     recalculate_lane_geometry();
-    debugVerifyStackCache();
 }
 
 void Lane::set_karta_geometry(const Box &full_box, const Box &max_box, int gap_size) {
-    // Lanes store stack-local positions relative to the karta workarea. If the
-    // workarea origin shifts, every owned stack must shift by the same delta so
-    // their local coordinates remain visually stable after relayout.
-    const auto previousLocalOrigin = mode == Mode::Column ? max.x : max.y;
-    const auto nextLocalOrigin = mode == Mode::Column ? max_box.x : max_box.y;
-    const auto localDelta = nextLocalOrigin - previousLocalOrigin;
-    if (localDelta != 0.0) {
+    const auto alignedFull = page_aligned_full_box(full_box, max_box);
+    const bool boundsChanged =
+        max.x != max_box.x || max.y != max_box.y || max.w != max_box.w || max.h != max_box.h;
+    if (boundsChanged && !stacks.empty()) {
         for (auto stack = stacks.first(); stack != nullptr; stack = stack->next())
-            stack->data()->shift_local_geometry(localDelta);
+            stack->data()->adapt_to_bounds(max, max_box);
     }
 
-    full = full_box;
+    full = alignedFull;
     max = max_box;
     gap = gap_size;
 }
 
 void Lane::set_restored_karta_geometry(const Box &full_box, const Box &max_box, int gap_size) {
-    full = full_box;
+    full = page_aligned_full_box(full_box, max_box);
     max = max_box;
     gap = gap_size;
 }
@@ -442,12 +420,9 @@ void Lane::append_restored_stack(std::unique_ptr<Stack> stack) {
     if (!stack)
         return;
 
-    auto *stackPtr = stack.get();
     stacks.push_back(std::move(stack));
-    rememberStackWindows(stackPtr);
     if (!active)
         active = stacks.first();
-    debugVerifyStackCache();
 }
 
 void Lane::set_active_stack_by_index(size_t index) {

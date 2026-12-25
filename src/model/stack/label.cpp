@@ -15,12 +15,22 @@
 #include "overview/session/session.h"
 
 namespace KartaModel {
+namespace {
+
+std::string normalized_title(const PHLWINDOW& window) {
+    const auto& raw = window->metadata().title();
+    return raw.empty() ? std::string("window") : raw;
+}
+
+} // namespace
 
 StackLabelDecoration::StackLabelDecoration(PHLWINDOW window) : IHyprWindowDecoration(window) {
-    titleListener = Event::bus()->m_events.window.title.listen([this](PHLWINDOW changed) {
-        if (changed == owningWindow())
-            updateWindow(changed);
-    });
+    if (Event::bus()) {
+        titleListener = Event::bus()->m_events.window.title.listen([this](PHLWINDOW changed) {
+            if (changed == owningWindow())
+                updateWindow(changed);
+        });
+    }
 }
 
 SDecorationPositioningInfo StackLabelDecoration::getPositioningInfo() {
@@ -46,8 +56,12 @@ void StackLabelDecoration::damageEntire() {
 }
 
 void StackLabelDecoration::updateWindow(PHLWINDOW window) {
-    if (window && window->metadata().title() != cachedTitle) {
-        cachedTitle = window->metadata().title();
+    if (!window)
+        return;
+
+    const auto title = normalized_title(window);
+    if (title != cachedTitle) {
+        cachedTitle = title;
         texture.reset();
         if (edge != DeckLabelEdge::None)
             damageEntire();
@@ -57,7 +71,9 @@ void StackLabelDecoration::updateWindow(PHLWINDOW window) {
 void StackLabelDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float& alpha,
                                 const Render::SWindowRenderPresentation& presentation) {
     const auto window = owningWindow();
-    if (!window || !monitor || edge == DeckLabelEdge::None || Overview::session().active())
+    if (!window || !monitor || !g_pHyprRenderer || edge == DeckLabelEdge::None)
+        return;
+    if (Overview::sessionSlot().hasInstance() && Overview::session().active())
         return;
 
     const bool vertical = edge == DeckLabelEdge::Left || edge == DeckLabelEdge::Right;
@@ -69,9 +85,11 @@ void StackLabelDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor,
         return;
 
     const double scale = monitor->m_scale;
+    if (!(scale > 0.0))
+        return;
     const int fontSize = std::max(1, static_cast<int>(std::round(std::min(18.0, thickness - 10.0) * scale)));
     const int maxWidth = std::max(1, static_cast<int>((length - 24.0) * scale));
-    const auto title = window->metadata().title().empty() ? std::string("window") : window->metadata().title();
+    const auto title = normalized_title(window);
     if (!texture || title != cachedTitle || maxWidth != cachedWidth || fontSize != cachedFontSize) {
         Hyprgraphics::CTextResource::STextResourceData data;
         data.text = title;
@@ -107,7 +125,7 @@ void StackLabelDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor,
     panel.scale(scale).round();
     CRectPassElement::SRectData backdrop;
     backdrop.box = panel;
-    backdrop.color = Overview::Style::titleBackdrop(1.0F);
+    backdrop.color = Overview::Style::titleBackdrop(alpha);
     backdrop.round = static_cast<int>(std::min(7.0 * scale, std::min(panel.w, panel.h) * 0.5));
     g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(backdrop));
 

@@ -43,6 +43,7 @@ bool Stack::swap_windows(PHLWINDOW a, PHLWINDOW b) {
     if (!na || !nb)
         return false;
 
+    na->data()->swap_slot_geometry(*nb->data());
     // Swapping list nodes would otherwise leave `active` pointing at the old
     // node, so we repair the cursor to continue tracking the same logical window.
     windows.swap(na, nb);
@@ -60,17 +61,21 @@ bool Stack::swap_active_window_with(Stack &other) {
 
     auto *a = active->data().get();
     auto *b = other.active->data().get();
-    a->set_fullsize_before_join(a->get_fullsize_before_join().value_or(expanded()));
-    b->set_fullsize_before_join(b->get_fullsize_before_join().value_or(other.expanded()));
+    if (other.size() > 1)
+        a->set_fullsize_before_join(a->get_fullsize_before_join().value_or(expanded()));
+    else
+        a->set_fullsize_before_join(std::nullopt);
+    if (size() > 1)
+        b->set_fullsize_before_join(b->get_fullsize_before_join().value_or(other.expanded()));
+    else
+        b->set_fullsize_before_join(std::nullopt);
     a->swap_slot_geometry(*b);
     // Swap payloads only: active cursors and list positions stay in their stacks.
-    auto *source = active;
-    auto *target = other.active;
-    windows.swap(source, target);
+    std::swap(active->data(), other.active->data());
     if (previousActive == a)
-        previousActive = b;
+        previousActive = nullptr;
     if (other.previousActive == b)
-        other.previousActive = a;
+        other.previousActive = nullptr;
     return true;
 }
 
@@ -93,6 +98,7 @@ void Stack::remove_window(PHLWINDOW window) {
     // A single surviving window should reset to the canonical full-height state
     // rather than preserving whatever fragment size it previously had.
     active->data()->update_height(WindowHeight::One, StackInternal::stack_local_span(geom, mode));
+    active->data()->set_geom_y(StackInternal::stack_local_origin(geom, mode));
 }
 
 void Stack::activate_window(WindowNode *node) {
@@ -137,14 +143,24 @@ void Stack::move_active(Direction direction) {
     const auto forward = KartaCore::stack_item_forward_direction(mode);
     if (direction == backward && active != windows.first()) {
         auto previous = active->prev();
-        previousActive = previous->data().get();
+        auto *activeWin = active->data().get();
+        auto *prevWin = previous->data().get();
+        const double targetPos = prevWin->get_geom_y();
+        activeWin->set_geom_y(targetPos);
+        prevWin->set_geom_y(targetPos + activeWin->get_geom_h());
+        previousActive = prevWin;
         windows.swap(active, previous);
         return;
     }
 
     if (direction == forward && active != windows.last()) {
         auto next = active->next();
-        previousActive = next->data().get();
+        auto *activeWin = active->data().get();
+        auto *nextWin = next->data().get();
+        const double targetPos = nextWin->get_geom_y() + nextWin->get_geom_h() - activeWin->get_geom_h();
+        activeWin->set_geom_y(targetPos);
+        nextWin->set_geom_y(targetPos - nextWin->get_geom_h());
+        previousActive = nextWin;
         windows.swap(active, next);
     }
 }
@@ -213,6 +229,10 @@ std::unique_ptr<Window> Stack::expel_active(double /*gap*/) {
         window->set_deck_label(DeckLabelEdge::None);
         if (previousActive == window.get())
             previousActive = nullptr;
+    }
+    if (windows.size() == 1 && active) {
+        active->data()->update_height(WindowHeight::One, StackInternal::stack_local_span(geom, mode));
+        active->data()->set_geom_y(StackInternal::stack_local_origin(geom, mode));
     }
     return window;
 }

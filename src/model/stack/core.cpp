@@ -16,13 +16,11 @@
 #include "model/stack/pointer.h"
 
 #include <algorithm>
-#include <cmath>
 #include <string>
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/layout/target/Target.hpp>
 
-#include "core/interval.h"
 #include "core/window_key.h"
 #include "plugin/config.h"
 
@@ -37,10 +35,6 @@ double stack_local_origin(const KartaCore::Box &geom, Mode mode) {
 
 double stack_local_span(const KartaCore::Box &geom, Mode mode) {
     return mode == Mode::Column ? geom.w : geom.h;
-}
-
-double stack_cross_span(const KartaCore::Box &geom, Mode mode) {
-    return mode == Mode::Column ? geom.h : geom.w;
 }
 
 double stack_primary_span(const KartaCore::Box &geom, Mode mode) {
@@ -65,7 +59,7 @@ Vector2D compose_window_position(const KartaCore::Box &geom, Mode mode, double b
 Vector2D compose_window_size(const KartaCore::Box &geom, Mode mode, double border,
                              const Vector2D &cross_gap, double local_size,
                              double local_gap0, double local_gap1) {
-    const auto cross_size = std::max(stack_cross_span(geom, mode) - 2.0 * border - cross_gap.x - cross_gap.y, 1.0);
+    const auto cross_size = std::max(stack_primary_span(geom, mode) - 2.0 * border - cross_gap.x - cross_gap.y, 1.0);
     const auto main_size = std::max(local_size - 2.0 * border - local_gap0 - local_gap1, 1.0);
     if (mode == Mode::Column)
         return Vector2D(main_size, cross_size);
@@ -73,53 +67,27 @@ Vector2D compose_window_size(const KartaCore::Box &geom, Mode mode, double borde
     return Vector2D(cross_size, main_size);
 }
 
-StackWidthPreset parse_stack_width_preset(PHLWINDOW window, double fallback_maxw) {
+StackWidthPreset parse_stack_width_preset(PHLWINDOW window, double maxw, double maxh, Mode mode) {
     // The setting is a visible-stack count, or "floating" to seed the stack
-    // from the window's last known floating size when possible.
+    // from the window's last known floating size along the lane primary axis.
     const auto defaultWidth = global_stack_width();
+    const double maxPrimary = mode == Mode::Column ? maxh : maxw;
     const std::string preset = karta::plugin_config::columnDefaultWidth();
     if (visible_stacks_override() || preset != "floating")
-        return {.width = defaultWidth, .maxw = fallback_maxw};
+        return {.width = defaultWidth, .primarySpan = maxPrimary};
 
-    auto target = window ? window->layoutTarget() : nullptr;
-    if (target && target->lastFloatingSize().y > 0)
-        return {.width = StackWidth::free(), .maxw = target->lastFloatingSize().x};
+    if (const auto target = window ? window->layoutTarget() : nullptr) {
+        const auto floatingSize = target->lastFloatingSize();
+        const double floatingPrimary = mode == Mode::Column ? floatingSize.y : floatingSize.x;
+        if (floatingPrimary > 0.0) {
+            const double clamped = maxPrimary > 0.0
+                ? std::clamp(floatingPrimary, 1.0, maxPrimary)
+                : floatingPrimary;
+            return {.width = StackWidth::free(), .primarySpan = clamped};
+        }
+    }
 
-    return {.width = defaultWidth, .maxw = fallback_maxw};
-}
-
-bool is_window_fully_visible(Window *window, const KartaCore::Box &geom, Mode mode) {
-    if (!window)
-        return false;
-
-    const auto p0 = std::round(window->get_geom_y());
-    const auto p1 = std::round(window->get_geom_y() + window->get_geom_h());
-    return KartaCore::Interval::fully_visible(p0, p1, stack_local_origin(geom, mode), local_viewport_end(geom, mode));
-}
-
-bool is_window_intersect_viewport(Window *window, const KartaCore::Box &geom, Mode mode) {
-    if (!window)
-        return false;
-
-    const auto p0 = window->get_geom_y();
-    const auto p1 = window->get_geom_y() + window->get_geom_h();
-    return KartaCore::Interval::intersects(p0, p1, stack_local_origin(geom, mode), local_viewport_end(geom, mode));
-}
-
-// Keep Hyprland's layout target in sync after stack code mutates the logical
-// model geometry. Stack/lane code treats the model as authoritative, then
-// mirrors the final result back into the compositor target.
-void sync_window_target_geometry(PHLWINDOW window) {
-    if (!window)
-        return;
-
-    const auto target = window->layoutTarget();
-    if (!target)
-        return;
-
-    target->setPositionGlobal(Hyprutils::Math::CBox(
-        KartaCore::HyprlandRuntime::windowPosition(window),
-        KartaCore::HyprlandRuntime::windowSize(window)));
+    return {.width = defaultWidth, .primarySpan = maxPrimary};
 }
 
 } // namespace KartaModel::StackInternal
@@ -135,26 +103,27 @@ StackWidth global_stack_width() {
 }
 
 Stack::Stack(PHLWINDOW cwindow, double maxw, double maxh, Mode mode)
-    : mode(mode), height(WindowHeight::One), initialized(false), maxdim(false) {
+    : mode(mode) {
     // New stacks start from the configured default width preset, then create one
     // model window whose local-axis span matches the stack's current mode.
-    const auto preset = StackInternal::parse_stack_width_preset(cwindow, maxw);
+    const auto preset = StackInternal::parse_stack_width_preset(cwindow, maxw, maxh, mode);
     width = preset.width;
-    maxw = preset.maxw;
+    const double targetMaxW = mode == Mode::Column ? maxw : preset.primarySpan;
+    const double targetMaxH = mode == Mode::Column ? preset.primarySpan : maxh;
 
     auto window = std::make_unique<Window>(cwindow, mode == Mode::Column ? maxw : maxh, mode);
-    update_width(width, maxw, maxh);
+    update_width(width, targetMaxW, targetMaxH);
     windows.push_back(std::move(window));
     active = windows.first();
 }
 
 Stack::Stack(double maxw, double maxh, Mode mode)
-    : mode(mode), height(WindowHeight::One), initialized(true), maxdim(false) {
+    : mode(mode), initialized(true) {
     update_width(width, maxw, maxh);
 }
 
 Stack::Stack(std::unique_ptr<Window> window, StackWidth width, double maxw, double maxh, Mode mode)
-    : width(width), mode(mode), height(WindowHeight::One), initialized(true), maxdim(false) {
+    : width(width), mode(mode), initialized(true) {
     // This constructor is used when a window model is already detached from a
     // source stack and must be rebuilt into a fresh one-window destination stack.
     update_width(width, maxw, maxh);
@@ -206,21 +175,6 @@ void Stack::set_geom_h(double h) {
     geom.h = h;
 }
 
-Vector2D Stack::get_height() const {
-    if (windows.empty())
-        return Vector2D(geom.y, geom.y);
-
-    if (mode == Mode::Column || uses_deck())
-        return Vector2D(geom.y, geom.y + geom.h);
-
-    Vector2D height;
-    auto *first = windows.first()->data().get();
-    auto *last = windows.last()->data().get();
-    height.x = first->get_geom_y();
-    height.y = last->get_geom_y() + last->get_geom_h();
-    return height;
-}
-
 bool Stack::fullscreen() const {
     if (!active)
         return false;
@@ -241,33 +195,203 @@ bool Stack::maximized() const {
     return maxdim;
 }
 
-Mode Stack::get_mode() const {
-    return mode;
-}
-
-void Stack::set_mode(Mode nextMode, double maxw, double maxh) {
+void Stack::set_mode(Mode nextMode, const KartaCore::Box &bounds) {
     if (mode == nextMode)
         return;
 
-    // Mode flips reinterpret which axis is local. Recompute stack bounds for the
-    // new orientation, then rewrite the single active window when the stack only
-    // owns one item so that its local coordinates still span the whole stack.
+    const Mode oldMode = mode;
+    const double oldLocalOrigin = StackInternal::stack_local_origin(geom, oldMode);
+    const double oldLocalSpan = StackInternal::stack_local_span(geom, oldMode);
+    const double oldMaxPrimary = oldMode == Mode::Column ? bounds.h : bounds.w;
+    const double newMaxPrimary = nextMode == Mode::Column ? bounds.h : bounds.w;
     const bool wasExpanded = expanded();
-    if (wasExpanded)
-        geom = mem.geom;
+    const double oldSavedPrimary = wasExpanded
+        ? StackInternal::stack_primary_span(mem.geom, oldMode)
+        : (soloSavedPrimarySpan ? *soloSavedPrimarySpan : StackInternal::stack_primary_span(geom, oldMode));
+
     mode = nextMode;
-    update_width(width, maxw, maxh);
-    if (wasExpanded) {
-        // Restore into the new orientation, while keeping the focused-window
-        // fullsize deck spread over the entire monitor workarea.
-        mem.geom = geom;
-        geom.w = maxw;
-        geom.h = maxh;
+
+    // Compute the non-expanded restored bounds directly in the target
+    // orientation so `fullscreened` never poisons `mem.geom` into full workarea.
+    double restoredPrimary = newMaxPrimary;
+    if (!width.is_free()) {
+        restoredPrimary = width.extent(newMaxPrimary);
+    } else if (oldSavedPrimary > 0.0 && oldMaxPrimary > 0.0 && newMaxPrimary > 0.0) {
+        restoredPrimary = std::clamp(oldSavedPrimary * (newMaxPrimary / oldMaxPrimary), 1.0, newMaxPrimary);
     }
+    if (soloSavedPrimarySpan && oldMaxPrimary > 0.0 && newMaxPrimary > 0.0)
+        *soloSavedPrimarySpan = std::clamp(*soloSavedPrimarySpan * (newMaxPrimary / oldMaxPrimary), 1.0, newMaxPrimary);
+
+    KartaCore::Box restoredGeom = bounds;
+    if (mode == Mode::Column) {
+        restoredGeom.w = bounds.w;
+        restoredGeom.h = restoredPrimary;
+    } else {
+        restoredGeom.w = restoredPrimary;
+        restoredGeom.h = bounds.h;
+    }
+
+    if (wasExpanded || maximized()) {
+        mem.geom = restoredGeom;
+        geom = bounds;
+    } else {
+        geom = restoredGeom;
+    }
+
+    const double newLocalOrigin = StackInternal::stack_local_origin(geom, mode);
+    const double newLocalSpan = StackInternal::stack_local_span(geom, mode);
     if (active && size() == 1) {
-        active->data()->set_geom_h(StackInternal::stack_local_span(geom, mode));
+        active->data()->set_geom_y(newLocalOrigin);
+        active->data()->set_geom_h(newLocalSpan);
+    } else if (size() > 1 && newLocalSpan > 0.0) {
+        if (oldLocalSpan > 0.0) {
+            const double scale = newLocalSpan / oldLocalSpan;
+            for (auto win = windows.first(); win != nullptr; win = win->next()) {
+                auto *window = win->data().get();
+                window->set_geom_y(newLocalOrigin + (window->get_geom_y() - oldLocalOrigin) * scale);
+                window->set_geom_h(window->get_geom_h() * scale);
+            }
+        } else {
+            const double equalSpan = newLocalSpan / static_cast<double>(size());
+            double cursor = newLocalOrigin;
+            for (auto win = windows.first(); win != nullptr; win = win->next()) {
+                auto *window = win->data().get();
+                window->set_geom_y(cursor);
+                window->set_geom_h(equalSpan);
+                cursor += equalSpan;
+            }
+        }
+    }
+}
+
+void Stack::adapt_to_bounds(const KartaCore::Box &previousBounds, const KartaCore::Box &nextBounds) {
+    const bool column = mode == Mode::Column;
+    const double oldLocalOrigin = column ? previousBounds.x : previousBounds.y;
+    const double newLocalOrigin = column ? nextBounds.x : nextBounds.y;
+    const double oldLocalSpan = column ? previousBounds.w : previousBounds.h;
+    const double newLocalSpan = column ? nextBounds.w : nextBounds.h;
+    const double oldPrimaryOrigin = column ? previousBounds.y : previousBounds.x;
+    const double newPrimaryOrigin = column ? nextBounds.y : nextBounds.x;
+    const double oldPrimarySpan = column ? previousBounds.h : previousBounds.w;
+    const double newPrimarySpan = column ? nextBounds.h : nextBounds.w;
+
+    if (newPrimarySpan <= 0.0 || newLocalSpan <= 0.0) {
+        shift_local_geometry(newLocalOrigin - oldLocalOrigin);
+        return;
+    }
+
+    if (column) {
+        geom.x = nextBounds.x;
+        geom.w = nextBounds.w;
+        if (oldPrimarySpan > 0.0 && newPrimaryOrigin != oldPrimaryOrigin)
+            geom.y += newPrimaryOrigin - oldPrimaryOrigin;
+    } else {
+        geom.y = nextBounds.y;
+        geom.h = nextBounds.h;
+        if (oldPrimarySpan > 0.0 && newPrimaryOrigin != oldPrimaryOrigin)
+            geom.x += newPrimaryOrigin - oldPrimaryOrigin;
+    }
+
+    if (expanded() || maximized()) {
+        if (column) {
+            geom.h = newPrimarySpan;
+            mem.geom.w = nextBounds.w;
+            mem.geom.h = !width.is_free()
+                ? width.extent(newPrimarySpan)
+                : (mem.geom.h > 0.0 ? std::clamp(mem.geom.h, 1.0, newPrimarySpan) : newPrimarySpan);
+        } else {
+            geom.w = newPrimarySpan;
+            mem.geom.h = nextBounds.h;
+            mem.geom.w = !width.is_free()
+                ? width.extent(newPrimarySpan)
+                : (mem.geom.w > 0.0 ? std::clamp(mem.geom.w, 1.0, newPrimarySpan) : newPrimarySpan);
+        }
+    } else if (!width.is_free()) {
+        if (column)
+            geom.h = width.extent(newPrimarySpan);
+        else
+            geom.w = width.extent(newPrimarySpan);
+    } else {
+        const double currentPrimary = StackInternal::stack_primary_span(geom, mode);
+        const double clampedPrimary = currentPrimary > 0.0
+            ? std::clamp(currentPrimary, 1.0, newPrimarySpan)
+            : newPrimarySpan;
+        if (column)
+            geom.h = clampedPrimary;
+        else
+            geom.w = clampedPrimary;
+    }
+
+    if (soloSavedPrimarySpan)
+        *soloSavedPrimarySpan = std::clamp(*soloSavedPrimarySpan, 1.0, newPrimarySpan);
+
+    if (size() == 1 && active) {
+        active->data()->set_geom_y(newLocalOrigin);
+        active->data()->set_geom_h(newLocalSpan);
+    } else if (oldLocalSpan > 0.0 && oldLocalSpan != newLocalSpan) {
+        const double localScale = newLocalSpan / oldLocalSpan;
+        for (auto win = windows.first(); win != nullptr; win = win->next()) {
+            auto *window = win->data().get();
+            window->set_geom_y(newLocalOrigin + (window->get_geom_y() - oldLocalOrigin) * localScale);
+            window->set_geom_h(window->get_geom_h() * localScale);
+        }
+    } else if (newLocalOrigin != oldLocalOrigin) {
+        shift_local_geometry(newLocalOrigin - oldLocalOrigin);
+    }
+}
+
+void Stack::enter_solo_span(const KartaCore::Box &workarea) {
+    const double maxPrimary = mode == Mode::Column ? workarea.h : workarea.w;
+    if (width.is_free() && !expanded() && !soloSavedPrimarySpan) {
+        const double currentPrimary = StackInternal::stack_primary_span(geom, mode);
+        if (currentPrimary > 0.0 && currentPrimary < maxPrimary)
+            soloSavedPrimarySpan = currentPrimary;
+    }
+
+    geom = workarea;
+    initialized = true;
+    if (active && size() == 1) {
+        active->data()->update_height(WindowHeight::One, StackInternal::stack_local_span(geom, mode));
         active->data()->set_geom_y(StackInternal::stack_local_origin(geom, mode));
     }
+}
+
+void Stack::leave_solo_span(double maxw, double maxh) {
+    if (expanded() || maximized())
+        return;
+
+    if (!width.is_free()) {
+        update_width(width, maxw, maxh);
+        return;
+    }
+
+    if (soloSavedPrimarySpan) {
+        const double maxPrimary = mode == Mode::Column ? maxh : maxw;
+        const double restored = maxPrimary > 0.0
+            ? std::clamp(*soloSavedPrimarySpan, 1.0, maxPrimary)
+            : *soloSavedPrimarySpan;
+        if (mode == Mode::Column) {
+            geom.w = maxw;
+            geom.h = restored;
+        } else {
+            geom.w = restored;
+            geom.h = maxh;
+        }
+        soloSavedPrimarySpan.reset();
+    }
+}
+
+double Stack::transfer_primary_span() const {
+    if (width.is_free()) {
+        if (soloSavedPrimarySpan)
+            return *soloSavedPrimarySpan;
+        if (expanded()) {
+            const double savedPrimary = StackInternal::stack_primary_span(mem.geom, mode);
+            if (savedPrimary > 0.0)
+                return savedPrimary;
+        }
+    }
+    return StackInternal::stack_primary_span(geom, mode);
 }
 
 void Stack::shift_local_geometry(double delta) {
@@ -294,24 +418,8 @@ const KartaCore::Box &Stack::get_saved_geom() const {
 
 void Stack::set_width_free() {
     width = StackWidth::free();
+    soloSavedPrimarySpan.reset();
 }
-
-#ifdef COLORS_IPC
-std::string Stack::get_width_name() const {
-    return width.is_free() ? "Free" : "Visible" + std::to_string(width.visible_stacks());
-}
-
-std::string Stack::get_height_name() const {
-    switch (height) {
-    case WindowHeight::Auto:
-        return "Auto";
-    case WindowHeight::Free:
-        return "Free";
-    default:
-        return "";
-    }
-}
-#endif
 
 void Stack::update_width(StackWidth cwidth, double maxw, double maxh) {
     // Width intent applies to the stack's primary axis. In column mode that axis
@@ -324,6 +432,7 @@ void Stack::update_width(StackWidth cwidth, double maxw, double maxh) {
         geom.h = maxh;
     }
     width = cwidth;
+    soloSavedPrimarySpan.reset();
 }
 
 void Stack::apply_width(StackWidth cwidth, double maxw, double maxh) {
@@ -333,6 +442,7 @@ void Stack::apply_width(StackWidth cwidth, double maxw, double maxh) {
     }
 
     width = cwidth;
+    soloSavedPrimarySpan.reset();
     if (cwidth.is_free())
         return;
     if (mode == Mode::Column)
@@ -352,12 +462,13 @@ void Stack::append_restored_window(std::unique_ptr<Window> window) {
 
 void Stack::restore_state(StackWidth restoredWidth,
                           const KartaCore::Box &restoredGeom, const KartaCore::Box &restoredMemGeom,
-                          bool restoredFullscreened, bool restoredMaximized) {
+                          bool restoredFullscreened, bool /*restoredMaximized*/) {
     width = restoredWidth;
     geom = restoredGeom;
     mem.geom = restoredMemGeom;
     fullscreened = restoredFullscreened;
-    maxdim = restoredMaximized;
+    maxdim = false;
+    soloSavedPrimarySpan.reset();
     initialized = true;
 }
 

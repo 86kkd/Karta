@@ -78,13 +78,6 @@ public:
     void set_geom_h(double geom_h);
     // Store logical geometry origin used by layout calculations.
     void set_geom_y(double geom_y);
-    // Save current geometry values into a lightweight undo buffer.
-    void push_geom();
-    // Restore geometry values from the undo buffer.
-    void pop_geom();
-    // Inspect the last saved logical geometry.
-    double get_saved_geom_y() const;
-    double get_saved_geom_h() const;
     // Karta-fullsize state of the stack this window lived in before it
     // joined its current stack; unset for windows that never joined one.
     std::optional<bool> get_fullsize_before_join() const;
@@ -165,13 +158,13 @@ public:
     void for_each_window(Fn&& fn) const {
         for (auto win = windows.first(); win != nullptr; win = win->next()) {
             if (auto window = win->data()->ptr().lock())
-                std::forward<Fn>(fn)(window);
+                fn(window);
         }
     }
     template <typename Fn>
     void for_each_window_model(Fn&& fn) const {
         for (auto win = windows.first(); win != nullptr; win = win->next())
-            std::forward<Fn>(fn)(win->data().get());
+            fn(win->data().get());
     }
     // Export each window's full logical compositor box before safety clipping.
     std::vector<WindowGeometryEntry> capture_window_boxes(const Vector2D &gap_x, double gap) const;
@@ -188,35 +181,31 @@ public:
     // Mutate current stack width only; callers must recalc afterwards.
     void set_geom_w(double w);
     void set_geom_h(double h);
-    // Return vertical bounds (top of first and bottom of last rendered window).
-    Vector2D get_height() const;
 
-    // Apply relative scale to all windows in this stack.
-    void scale(const Vector2D &bmin, const Vector2D &start, double scale, double gap);
     // Toggle fullscreen state request and report the target fullscreen flag.
-    bool toggle_fullscreen(const KartaCore::Box &fullbbox);
+    bool toggle_fullscreen(const KartaCore::Box &workarea);
     // Set fullscreen target bbox for internal bookkeeping.
     void set_fullscreen(const KartaCore::Box &fullbbox);
     // Return true when stack-managed fullscreen is active.
     bool expanded() const;
     // Fullsize uses a focused-window deck even with only two members.
     bool uses_deck() const;
-    // Snapshot/restore geometry for minimize-disruptive transforms.
-    void push_geom();
-    void pop_geom();
-    // Toggle maximized mode and preserve/restore active window geometry.
-    void toggle_maximized(double maxw, double maxh);
 
     bool fullscreen() const;
     bool maximized() const;
-    Mode get_mode() const;
-    void set_mode(Mode mode, double maxw, double maxh);
+    void set_mode(Mode mode, const KartaCore::Box &bounds);
+    void adapt_to_bounds(const KartaCore::Box &previousBounds, const KartaCore::Box &nextBounds);
+    void enter_solo_span(const KartaCore::Box &workarea);
+    void leave_solo_span(double maxw, double maxh);
+    double transfer_primary_span() const;
     void shift_local_geometry(double delta);
     // Set absolute x/y placement of the stack.
     void set_geom_pos(double x, double y);
 
     // Recompute active-window geometry and propagate updates to siblings.
-    void recalculate_stack_geometry(const Vector2D &gap_x, double gap, const KartaCore::Box &visibleBox);
+    void recalculate_stack_geometry(const Vector2D &gap_x, double gap,
+                                    const KartaCore::Box &visibleBox,
+                                    const KartaCore::Box &fullBox);
     // Return currently active compositor window.
     PHLWINDOW get_active_window();
     // Return whether the active model window is already at a stack edge.
@@ -240,10 +229,6 @@ public:
     StackWidth get_width() const;
     const KartaCore::Box &get_saved_geom() const;
     void set_width_free();
-#ifdef COLORS_IPC
-    std::string get_width_name() const;
-    std::string get_height_name() const;
-#endif
 
     // Apply a width intent against the current monitor bounds.
     void update_width(StackWidth cwidth, double maxw, double maxh);
@@ -251,7 +236,7 @@ public:
     // temporary span and only change the span they restore to.
     void apply_width(StackWidth cwidth, double maxw, double maxh);
     // Scale every window proportionally so together they fill the stack span.
-    void fit_windows_to_span(const Vector2D &gap_x, double gap, const KartaCore::Box &visibleBox);
+    void fit_windows_to_span();
     // Resize width and optional active height if height delta is valid.
     void resize_active_window(const KartaCore::Box &bounds, const Vector2D &gap_x, double gap, const Vector2D &delta);
     // Append a window model without applying insert heuristics. Used only when rebuilding snapshots.
@@ -266,12 +251,20 @@ public:
 private:
     using WindowNode = ListNode<std::unique_ptr<Window>>;
 
+    struct DeckWindowEntry {
+        Window *model = nullptr;
+        WindowGeometryEntry geometry;
+    };
+
+    // Build deck card geometry entries paired with their owning window model.
+    std::vector<DeckWindowEntry> build_deck_entries(const Vector2D &gap_x) const;
     // Record focus history only when selection actually changes.
     void activate_window(WindowNode *node);
     // Find the list node that owns a given compositor window.
     WindowNode *findWindowNode(PHLWINDOW window) const;
     // Shift a window range so the active window stays visible inside the stack viewport.
-    void adjust_windows(WindowNode *win, const Vector2D &gap_x, double gap, const KartaCore::Box &visibleBox);
+    void adjust_windows(WindowNode *win, const Vector2D &gap_x, double gap,
+                        const KartaCore::Box &visibleBox, const KartaCore::Box &fullBox);
 
     // Restore point for stack-level geometry transforms.
     struct Memory {
@@ -282,18 +275,18 @@ private:
     StackWidth width = StackWidth::visible(StackWidth::kDefaultVisibleStacks);
     // Orientation profile used for stack-vs-window axis decisions.
     Mode mode = Mode::Row;
-    // Height preset of the active window when cycling window sizes.
-    WindowHeight height = WindowHeight::One;
     // Whether this stack already has stable initial geometry.
     bool initialized = false;
     // Current stack geometry in karta coordinates.
     KartaCore::Box geom;
     // Karta-managed fullscreen state.
     bool fullscreened = false;
-    // Stack-level maximized state.
+    // Stack-level maximized state (forced off for snapshot compatibility).
     bool maxdim = false;
     // Saved stack geometry for temporary transforms.
     Memory mem;
+    // Saved free primary span while temporarily expanded as a solo lane window.
+    std::optional<double> soloSavedPrimarySpan;
     // Full monitor box used by fullscreen behavior.
     KartaCore::Box full;
     // Currently active model window node.

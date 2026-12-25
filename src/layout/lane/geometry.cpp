@@ -12,17 +12,12 @@
 #include <sstream>
 
 #include <hyprland/src/Compositor.hpp>
-#include <hyprland/src/config/ConfigValue.hpp>
 #include <spdlog/spdlog.h>
-#ifdef COLORS_IPC
-#include <hyprland/src/managers/EventManager.hpp>
-#endif
 
 #include "core/interval.h"
 #include "core/layout_math.h"
 #include "core/layout_profile.h"
 #include "core/workarea_pager.h"
-#include "plugin/config.h"
 #include "layout/karta/internal.h"
 
 using KartaCore::Box;
@@ -159,7 +154,8 @@ double initialize_active_stack_geometry(ListNode<std::unique_ptr<Stack>> *active
         Stack *prev = active->prev()->data().get();
         active_pos = stack_primary_origin(prev, mode) + stack_primary_span(prev, mode);
     } else if (active->next()) {
-        active_pos = stack_primary_origin(active->data().get(), mode);
+        Stack *next = active->next()->data().get();
+        active_pos = stack_primary_origin(next, mode) - active_span;
     } else {
         active_pos = visible_primary_origin(visible_box, mode) + 0.5 * (visible_primary_span(visible_box, mode) - active_span);
     }
@@ -200,7 +196,7 @@ void Lane::set_fullscreen_active_window() {
         return;
 
     active->data()->set_fullscreen(full);
-    active->data()->recalculate_stack_geometry(calculate_gap_x(active), gap, max);
+    active->data()->recalculate_stack_geometry(calculate_gap_x(active), gap, max, full);
 }
 
 // Toggle karta-managed fullscreen on the active stack and relayout.
@@ -214,7 +210,7 @@ void Lane::toggle_fullscreen_active_window() {
     // Leaving a fullsize 2-window deck returns to normal split tiling. Fit
     // child spans so windows admitted while expanded cannot overflow off-screen.
     if (wasExpanded && !nowExpanded && stack->size() > 1 && !stack->uses_deck())
-        stack->fit_windows_to_span(calculate_gap_x(active), gap, max);
+        stack->fit_windows_to_span();
     recalculate_lane_geometry();
     spdlog::info("toggle_fullscreen: window={} expanded={} stacks={} stack_windows={} geom=({}, {}, {}, {}) saved_geom=({}, {}, {}, {}) mode={}",
                  logging::active_window_ptr(stack),
@@ -232,16 +228,6 @@ void Lane::toggle_fullscreen_active_window() {
                  mode == Mode::Column ? "column" : "row");
 }
 
-// Toggle maximized width/height behavior for the active stack.
-void Lane::toggle_maximize_active_stack() {
-    if (!active)
-        return;
-
-    Stack *stack = active->data().get();
-    stack->toggle_maximized(max.w, max.h);
-    recalculate_lane_geometry();
-}
-
 // Main geometry pass for a lane: keep the active stack visible and reposition
 // neighbors around it.
 void Lane::recalculate_lane_geometry() {
@@ -251,30 +237,16 @@ void Lane::recalculate_lane_geometry() {
     // Hyprland-native fullscreen bypasses the normal overview/karta viewport
     // rules. In that mode we only refresh the active stack's child-window layout.
     if (const auto activeWindow = active->data()->get_active_window(); KartaCore::HyprlandRuntime::windowIsFullscreen(activeWindow)) {
-        active->data()->recalculate_stack_geometry(calculate_gap_x(active), gap, max);
+        active->data()->recalculate_stack_geometry(calculate_gap_x(active), gap, max, full);
         return;
     }
-#ifdef COLORS_IPC
-    static auto activeBorderData = CConfigValue<Config::IComplexConfigValue>("general:col.active_border");
-    if (const auto activeWindow = active->data()->get_active_window()) {
-        if (active->data()->get_width().is_free()) {
-            activeWindow->m_realBorderColor = karta::plugin_config::freeColumnBorder();
-        } else if (auto* activeColor = dynamic_cast<Config::CGradientValueData*>(activeBorderData.ptr())) {
-            activeWindow->m_realBorderColor = *activeColor;
-        }
-    }
-    g_pEventManager->postEvent(SHyprIPCEvent{"karta", active->data()->get_width_name() + "," + active->data()->get_height_name()});
-#endif
+
     // Degenerate case: one stack with one window should just occupy the entire
     // lane instead of running the more general anchor-selection logic below.
     if (stacks.size() == 1 && active->data()->size() == 1) {
         auto *stack = active->data().get();
-        stack->apply_width(stack->get_width(), max.w, max.h);
-        stack->set_geom_pos(max.x, max.y);
-        stack->set_geom_w(max.w);
-        stack->set_geom_h(max.h);
-        stack->fit_windows_to_span(calculate_gap_x(active), gap, max);
-        stack->recalculate_stack_geometry(calculate_gap_x(active), gap, max);
+        stack->enter_solo_span(max);
+        stack->recalculate_stack_geometry(calculate_gap_x(active), gap, max, full);
         spdlog::debug("lane_recalc_single: active_window={} stacks={}",
                       logging::active_window_ptr(stack),
                       logging::summarize_stacks(stacks, mode));
@@ -293,10 +265,26 @@ void Lane::recalculate_lane_geometry() {
                   max.w,
                   max.h,
                   logging::summarize_stacks(stacks, mode));
+    const auto viewportStart = visible_primary_origin(max, mode);
+    const auto visibleSpan = visible_primary_span(max, mode);
+    const auto viewportEnd = visible_primary_end(max, mode);
+
+    // Pin oversized stacks unconditionally so repeated relayouts cannot oscillate.
+    if (activeSpan >= visibleSpan) {
+        activePos = viewportStart;
+        set_stack_primary_position(activeStack, mode, max, activePos);
+        adjust_stacks(active);
+        spdlog::debug("lane_recalc_pin_full: active_window={} active_pos={} stacks_after={}",
+                      logging::active_window_ptr(activeStack),
+                      stack_primary_origin(activeStack, mode),
+                      logging::summarize_stacks(stacks, mode));
+        return;
+    }
+
     // First clamp the active stack back into the visible viewport. This handles
     // drag/resize overflow before we think about smarter re-anchoring.
-    if (activePos < visible_primary_origin(max, mode)) {
-        activePos = visible_primary_origin(max, mode);
+    if (std::round(activePos) < std::round(viewportStart)) {
+        activePos = viewportStart;
         set_stack_primary_position(activeStack, mode, max, activePos);
         adjust_stacks(active);
         spdlog::debug("lane_recalc_clamp_before: active_window={} active_pos={} stacks_after={}",
@@ -305,8 +293,8 @@ void Lane::recalculate_lane_geometry() {
                       logging::summarize_stacks(stacks, mode));
         return;
     }
-    if (std::round(activePos + activeSpan) > visible_primary_end(max, mode)) {
-        activePos = visible_primary_end(max, mode) - activeSpan;
+    if (std::round(activePos + activeSpan) > std::round(viewportEnd)) {
+        activePos = viewportEnd - activeSpan;
         set_stack_primary_position(activeStack, mode, max, activePos);
         adjust_stacks(active);
         spdlog::debug("lane_recalc_clamp_after: active_window={} active_pos={} stacks_after={}",
@@ -347,7 +335,7 @@ void Lane::recalculate_lane_geometry() {
 
 void Lane::commit_restored_geometry() {
     for (auto stack = stacks.first(); stack != nullptr; stack = stack->next())
-        stack->data()->recalculate_stack_geometry(calculate_gap_x(stack), gap, max);
+        stack->data()->recalculate_stack_geometry(calculate_gap_x(stack), gap, max, full);
 }
 
 void Lane::adjust_stacks(StackNode *stack) {
@@ -410,6 +398,6 @@ void Lane::adjust_stacks(StackNode *stack) {
     for (auto col = stacks.first(); col != nullptr; col = col->next()) {
         auto gap0 = col == stacks.first() ? 0.0 : gap;
         auto gap1 = col == stacks.last() ? 0.0 : gap;
-        col->data()->recalculate_stack_geometry(Vector2D(gap0, gap1), gap, max);
+        col->data()->recalculate_stack_geometry(Vector2D(gap0, gap1), gap, max, full);
     }
 }

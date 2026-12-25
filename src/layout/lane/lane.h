@@ -14,7 +14,6 @@
 #include <utility>
 
 #include "core/layout_snapshot.h"
-#include "core/owner_index.h"
 #include "core/types.h"
 #include "model/stack/stack.h"
 
@@ -81,12 +80,12 @@ public:
     template <typename Fn>
     void for_each_window(Fn&& fn) const {
         for (auto col = stacks.first(); col != nullptr; col = col->next())
-            col->data()->for_each_window(std::forward<Fn>(fn));
+            col->data()->for_each_window(fn);
     }
     template <typename Fn>
     void for_each_stack(Fn&& fn) const {
         for (auto col = stacks.first(); col != nullptr; col = col->next())
-            std::forward<Fn>(fn)(col->data().get());
+            fn(col->data().get());
     }
     // Export every window's full logical box before compositor safety clipping.
     std::vector<KartaModel::WindowGeometryEntry> capture_window_boxes() const;
@@ -114,12 +113,11 @@ public:
                                       const KartaCore::Box &max_box,
                                       int gap_size);
 
-    // Remove a window and re-adapt lanes and stacks, returning true on success.
+    // Remove a window and re-adapt stacks; returns true while this lane still
+    // owns windows and false when it becomes empty.
     bool remove_window(PHLWINDOW window);
     bool swapWindows(PHLWINDOW a, PHLWINDOW b);
     void focus_window(PHLWINDOW window);
-    bool active_item_at_edge(Direction direction) const;
-    bool active_stack_has_multiple_windows() const;
     // Focus the stack at `stackIndex`, and the window at `windowIndex` inside
     // it when given; otherwise that stack keeps its own active window.
     void focus_position(size_t stackIndex, std::optional<size_t> windowIndex);
@@ -136,7 +134,6 @@ public:
     void update_sizes(PHLMONITOR monitor);
     void set_fullscreen_active_window();
     void toggle_fullscreen_active_window();
-    void toggle_maximize_active_stack();
     void recalculate_lane_geometry();
     void commit_restored_geometry();
     void append_restored_stack(std::unique_ptr<KartaModel::Stack> stack);
@@ -148,11 +145,6 @@ private:
 
     KartaModel::Stack *getStackForWindow(PHLWINDOW window) const;
     StackNode *getStackNode(KartaModel::Stack *stack) const;
-    void rememberWindowStack(PHLWINDOW window, KartaModel::Stack *stack);
-    void forgetWindowStack(PHLWINDOW window);
-    void rememberStackWindows(KartaModel::Stack *stack);
-    void forgetStackWindows(KartaModel::Stack *stack);
-    void debugVerifyStackCache() const;
 
     // Calculate lateral gaps for a stack based on neighbor presence.
     Vector2D calculate_gap_x(const StackNode *stack) const;
@@ -181,6 +173,4 @@ private:
     StackNode *active = nullptr;
     // Ordered stacks owned by this lane.
     List<std::unique_ptr<KartaModel::Stack>> stacks;
-    // Cached window -> stack index used to avoid repeated whole-lane scans.
-    mutable KartaCore::OwnerIndex<uintptr_t, KartaModel::Stack> stackByWindow;
 };
