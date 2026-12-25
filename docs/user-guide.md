@@ -1,301 +1,321 @@
-# Karta user guide
+# Karta User Guide
 
-[Back to the project](../README.md) · [Installation](../README.md#get-started)
+[Back to README](../README.md) · [Quick Start](../README.md#5-minute-quick-start) · **English** · [简体中文](user-guide-cn.md)
 
-This guide describes the Hyprland 0.57 Lua API. The plugin is named
-`karta`; its layout, options, and Lua namespace use `karta`.
-Old `karta:movefocus`-style dispatcher bindings are not supported by this
-version. Use `hl.plugin.karta.move_focus(...)` and the other functions below.
+This guide covers Karta for **Hyprland 0.57 with Lua configuration**. The plugin, layout, options, and Lua namespace all use `karta`. Old string dispatchers such as `karta:movefocus` are not supported in this version — call functions under `hl.plugin.karta.*`.
 
-## Karta workspaces
+## Contents
 
-A karta workspace groups one native Hyprland workspace per connected monitor.
-Switching kartas changes those member workspaces together. Special scratchpads
-remain separate overlays.
+1. [Core Concepts & Mental Model](#1-core-concepts--mental-model)
+2. [Keybinding System & Ready-Made Config](#2-keybinding-system--ready-made-config)
+3. [Lanes, Sizing, Card Stacks & Expansion](#3-lanes-sizing-card-stacks--expansion)
+4. [Moving, Splitting, Swapping & Transfers](#4-moving-splitting-swapping--transfers)
+5. [2D Karta Workspaces](#5-2d-karta-workspaces)
+6. [Live Karta Map HUD & Overview Minimap](#6-live-karta-map-hud--overview-minimap)
+7. [Overview and Window Marks](#7-overview-and-window-marks)
+8. [Lua API & Options Reference](#8-lua-api--options-reference)
+9. [Migrating an Existing Installation](#migrating-an-existing-installation)
 
-```lua
-hl.bind("SUPER + TAB", function()
-    hl.plugin.karta.switch_workspace("r")
-end)
-hl.bind("SUPER + SHIFT + TAB", function()
-    hl.plugin.karta.switch_workspace("l")
-end)
-hl.bind("SUPER + 1", function()
-    hl.plugin.karta.switch_workspace("1")
-end)
-```
+---
 
-Karta workspaces follow the same lane model as windows: kartas are organized
-into horizontal rows. Left and right move within the current row and create a
-temporary blank karta at either end of the row; up and down switch between
-adjacent rows (returning to each row's last active karta) and create a new row
-at the top or bottom edge.
+## 1. Core Concepts & Mental Model
 
-Karta switches slide according to the source and destination positions in the
-karta grid. A karta to the right enters from the right while the current one
-exits left; vertical and diagonal jumps follow their corresponding directions.
-All monitors share that direction, with travel scaled to each monitor's logical
-size. Numbered jumps use the same spatial rule rather than creation order.
-Native workspace animation timing and the animations-enabled setting still apply.
-Selecting the current karta or cancelling an unchanged overview does not start
-a karta slide.
+Karta builds your desktop from four simple pieces:
 
-Numbers `"1"` through `"10"` address karta creation order, **not native
-Hyprland workspace IDs**. Only the next missing karta can be created; jumping
-past it does not allocate a chain of empty pages. A new karta has separate
-backing workspaces for each monitor and stays temporary until a window is opened
-or moved into any member (including floating windows). An empty temporary karta
-cannot create another page beyond it. Leaving it removes it; once populated, it
-remains a regular karta even if its last window later closes.
+- **Window:** Any normal tiled window managed by Hyprland. (Floating windows and special scratchpad workspaces remain outside the scrolling lane.)
+- **Stack:** A vertical group of windows on a landscape monitor (or horizontal group on a portrait monitor).
+  - **1–2 windows:** Split evenly inside the stack.
+  - **3+ windows:** Automatically fan into an **overlapping card deck** with the focused window in front.
+- **Lane:** One endless scrolling track of stacks per monitor workspace.
+  - **Landscape monitors (`width >= height`)** default to `row` mode (stacks scroll left/right).
+  - **Portrait monitors (`width < height`)** default to `col` mode (stacks scroll up/down).
+- **Karta Workspace:** A synchronized multi-monitor desktop page that binds **one native Hyprland workspace per connected monitor**. Kartas are arranged in **2D horizontal rows**, so switching kartas moves all monitors together.
 
-During overview, switching changes the preview;
-accepting the selection switches the actual desktop. Outside overview, it
-switches immediately.
+---
 
-For a fuller set of bindings, copy
-[`examples/karta-layout.lua`](../examples/karta-layout.lua) into
-`~/.config/hypr/lua/karta-layout.lua`, then load it after your normal
-keybinding modules:
+## 2. Keybinding System & Ready-Made Config
+
+### The Modifier Algebra
+
+Karta's recommended layout (`examples/karta-layout.lua`) keeps every desktop shortcut inside the `Super` namespace (so application shortcuts like `Ctrl + Shift + H/J/K/L` stay free) using **four consistent rules**:
+
+1. **Two directional rows (both ordered Left / Down / Up / Right):**
+   - **Upper row (`H / J / K / L`)** operates **inside the current karta** (windows and physical monitors).
+   - **Lower row (`N / M / , / .`)** operates **across 2D kartas** (switching rows/pages and carrying windows).
+2. **`Super` alone** = navigate (change focus or switch karta).
+3. **`+ Alt`** = **carry the focused window** along that same navigation path.
+4. **`+ Ctrl` (on `H/J/K/L`)** = upgrade from window-level to **physical monitor-level**; **`+ Shift` (on `H/J/K/L`)** = **swap in place**.
+
+Ergonomic tip: anchor your left little finger on `Super` to browse; drop your ring finger onto `Alt` to carry the window without changing hand position; lift `Alt` to keep browsing.
+
+### Installing `examples/karta-layout.lua`
+
+Copy [`examples/karta-layout.lua`](../examples/karta-layout.lua) into `~/.config/hypr/lua/karta-layout.lua` and load it **after** your normal keybinding modules in `~/.config/hypr/hyprland.lua`:
 
 ```lua
 dofile(os.getenv("HOME") .. "/.config/hypr/lua/karta-layout.lua")
 ```
 
-The module installs these bindings in karta. Both direction groups use
-left / down / up / right order:
+When `general.layout == "karta"`, the module installs these exact bindings:
 
-| Keys | Action |
-| --- | --- |
-| `Super + H / J / K / L` | Focus a window. |
-| `Super + Alt + H / J / K / L` | Move a window. |
-| `Ctrl + Shift + H / J / K / L` | Swap windows. |
-| `Super + Ctrl + N / M / comma / period` | Switch the karta workspace in four directions. |
-| `Super + Ctrl + Alt + N / M / comma / period` | Move the focused window to the adjacent karta and follow it. |
-| `Super + N / M / comma / period` | Focus a physical monitor. |
-| `Super + Alt + N / M / comma / period` | Move a window directly to an adjacent monitor and follow it. |
-| `Super + I` | Open overview or accept its selection and exit. |
-| `Super + F` | Expand or restore the active stack. |
-
-H/J/K/L address individual windows; N/M/comma/period address monitors and
-karta workspaces. Ctrl selects the workspace layer, and Alt carries the window.
-
-Keep the left little finger on Super when navigating; add Alt with the ring
-finger to move the selected window, including across monitors.
-
-Read the module before installing it: its native fallbacks match the local
-user configuration. Outside karta it restores Super+Alt+H/J/K/L swapping,
-Super+Ctrl+H/J/K/L movement, Ctrl+Shift+H/L workspace transfers, Super+N night
-light, Super+M split ratio, and Super+comma/period workspace navigation.
-Plugin-only shortcuts are removed. The old Super+Shift+N/M monitor movement
-aliases are retired; those keys retain the notification panel and music launcher.
-
-It also replaces Tab, number, and wheel workspace shortcuts, and disables
-numbered window transfers and whole-workspace monitor moves while using karta.
-Other layouts retain native behavior. Number keys select workspaces; configure
-visible-stack counts in Lua rather than binding the README's sizing examples.
-
-Native workspace commands, gestures, and external workspace widgets still use
-Hyprland's per-monitor semantics. Route ordinary karta switching through
-`switch_workspace` to keep all monitors together.
-
-[`ChangeLayout.sh`](../examples/ChangeLayout.sh) switches between `master`,
-`dwindle`, and `karta` and installs the associated bindings. Its Lua path
-also reloads the workspace module above, so install both files when using it.
-
-## Karta map
-
-A compact map appears in the top-right workarea of the focused monitor for
-1.5 seconds after directly switching kartas from the desktop, including empty
-temporary kartas. Expiration does not depend on opening a window and leaves
-no persistent badge or explanatory message. During overview
-it stays on the monitor where overview opened and disappears immediately on
-accept or cancel; exiting overview does not start a desktop HUD. Each cell represents a whole multi-monitor karta;
-positions preserve the actual karta grid, including gaps and negative coordinates.
-
-- A filled cell with a dot marks the current desktop; a gold outline marks the preview.
-- Numbers follow karta creation order, matching numbered karta shortcuts.
-- Dashed cells with `*` mark temporary or uncommitted kartas; dashed `+` cells
-  advertise an adjacent creation slot. Empty temporary pages cannot extend further.
-- During overview, click a cell to preview it or `+` to preview a new karta.
-  Accept overview to switch, or cancel to return. Desktop HUD clicks pass through.
-- Large maps show a local region up to five rows/columns around the preview.
-  Footer arrows indicate retained kartas beyond the visible region.
-
-Set `plugin:karta:karta_map` to `0` to disable both map surfaces (default `1`).
-The first version uses fixed placement and duration; the independent, zoomable
-world-map design is tracked in [planned work](planned-work.md).
-
-## Lanes and stacks
-
-| Mode | Lane direction | Windows within a stack |
+| Keys | Action | Lua Function |
 | --- | --- | --- |
-| `row` | Horizontal | Vertical |
-| `col` | Vertical | Horizontal |
+| `Super + H / J / K / L` | Focus window (crosses monitors at lane edge) | `move_focus` |
+| `Super + Alt + H / J / K / L` | Move / reorder / join / split window | `move_window` |
+| `Super + Shift + H / J / K / L` | Swap active windows between neighboring stacks | `swap_window` |
+| `Super + Ctrl + H / J / K / L` | Focus adjacent physical monitor (cursor follows) | `focus_monitor` |
+| `Super + Ctrl + Alt + H / J / K / L` | Send focused window straight to adjacent monitor | `move_window_to_monitor` |
+| `Super + N / M / , / .` | Switch 2D karta workspace (`← ↓ ↑ →`) | `switch_workspace` |
+| `Super + Alt + N / M / , / .` | Carry focused window to adjacent karta (all monitors follow) | `move_window_to_workspace` |
+| `Super + Tab` / `Super + Shift + Tab` | Next / previous karta in current row | `switch_workspace("r" / "l")` |
+| `Super + Wheel Down / Up` | Next / previous karta in current row | `switch_workspace("r" / "l")` |
+| `Super + 1` … `Super + 0` | Jump to karta #1–#10 (by creation order) | `switch_workspace("1"…"10")` |
+| `Super + I` | Open Overview, or accept current selection | `toggle_overview` |
+| `Super + F` | Expand or restore the active stack | `toggle_fullscreen` |
 
-Use `set_mode("row")` or `set_mode("col")` to change orientation.
+> **Before installing `examples/karta-layout.lua`, skim its native fallbacks:**
+>
+> - In `karta`, it frees `Ctrl + Shift + H/J/K/L` back to applications, disables native numbered window moves (`Super + Shift/Ctrl + 1..0`) and whole-workspace monitor moves (`Super + Ctrl + F9..F12`) that would break karta membership, and unbinds unused `Super + Shift/Ctrl + N/M/,/.` shortcuts.
+> - When switching out of `karta` (to `master` or `dwindle`), it removes Karta-only shortcuts and restores native focus/move/swap bindings plus the maintainer's local defaults (`Super + N` night light, `Super + M` split ratio, `Super + ,/.` workspace cycling, `Super + Shift + K` keybind search, `Ctrl + Shift + H/L` workspace transfer). Adjust those fallback entries if your local config differs.
+> - Because number keys `Super + 1..0` select kartas, configure stack width via `plugin.karta.column_default_width` or separate keys rather than binding `set_window_size` to `Super + 2/3`.
 
-### Sizing
+[`examples/ChangeLayout.sh`](../examples/ChangeLayout.sh) cycles between `master`, `dwindle`, and `karta` and automatically reloads `~/.config/hypr/lua/karta-layout.lua` so bindings stay cleanly synchronized without duplicates.
 
-`set_window_size(n)` sets how many stacks fit along the monitor's lane axis:
-width in row mode, height in column mode. The count ranges from 1 to 8 and
-applies across workspaces to existing and future stacks for the current session.
-A typical monitor may use 2; an ultrawide may use 3 or 4.
+---
 
-A lane with a single window fills the workarea. Expanded or maximized stacks
-keep their current span and return to the chosen size when restored. Free
-resizing can override a stack's size until `set_window_size` is called again.
-The `column_default_width` option supplies the initial setting before the
-first call.
+## 3. Lanes, Sizing, Card Stacks & Expansion
 
-### Card stacks
+### Auto Orientation (`row` vs `col`)
 
-Stacks with three or more windows automatically become overlapping cards:
+Each monitor picks its natural scrolling direction automatically based on its logical dimensions:
 
-- The active window gets 61.8% of the stack axis, the previously focused window
-  gets 19.1%, and the remaining windows share 19.1%.
-- The active card uses the full cross-axis span; the secondary uses 95%.
-  Other cards shrink by a factor of 0.9 per layer outward on each side,
-  starting from the secondary size. Cards stay centered.
-- Window order is preserved. Without focus history, an adjacent window becomes
-  the secondary card. Returning to one or two windows restores normal sizing.
-- Background cards have edge labels. Pointer focus follows visible card areas
-  and native animations rather than covered portions of windows.
+| Monitor Shape | Default Mode | Scrolling Lane Axis | Windows Inside a Stack |
+| --- | --- | --- | --- |
+| Landscape (`width >= height`) | `row` | Horizontal (`← →`) | Vertical (`↑ ↓`) |
+| Portrait (`width < height`) | `col` | Vertical (`↑ ↓`) | Horizontal (`← →`) |
 
-Card movement uses Hyprland's existing animation settings. The plugin does not
-register replacement animation curves.
+You rarely need to toggle orientation manually, but `hl.plugin.karta.set_mode("row")` or `set_mode("col")` can override the active workspace at any time.
 
-### Stack expansion
+### Stack Sizing (`set_window_size`)
 
-`toggle_fullscreen()` expands the stack inside the layout model. It is separate
-from Hyprland-native fullscreen and maximization, so scrolling and plugin focus
-navigation remain available.
+`hl.plugin.karta.set_window_size(n)` sets how many stacks share the monitor along the lane axis (`1` through `8`):
 
-With multiple windows, the active window receives 90% of the stack axis.
-For two windows, the other gets 10%; for three or more, the secondary gets 5%
-and the remaining windows share 5%. Cross-axis card scaling still applies.
-Switching focus transfers the large region to the newly focused window;
-restoring the stack returns to its ordinary proportions.
+- Standard 16:9 / 16:10 monitor: **`2`** (default) gives comfortable side-by-side windows.
+- Ultrawide monitor: **`3`** or **`4`**.
+- Applies across workspaces to existing and future stacks for the current session; before the first call, `plugin:karta:column_default_width` supplies the initial setting.
+- A lane with a **single window** automatically expands to fill the workarea.
+- Mouse/free resizing overrides a stack's size until `set_window_size` is called again.
 
-## Moving windows
+### Overlapping Card Stacks (3+ Windows)
 
-Use plugin focus and movement functions to reach windows outside the monitor's
-visible area.
+When a stack reaches **three or more windows**, Karta automatically switches it into a fanned card deck:
 
-`move_window(direction)` has two behaviors:
+- **Stack-axis proportions:** Active window gets **61.8%**, the previously focused window (or adjacent neighbor if no history exists) gets **19.1%**, and all remaining windows share **19.1%** equally.
+- **Cross-axis depth scaling:** Active card uses **100%** cross-axis width/height, the secondary card uses **95%**, and each further layer outward shrinks by a factor of **`0.9`** while staying centered.
+- **Order & visibility:** Window order never jumps unpredictably. Background cards display **edge title labels**, and pointer focus/hover hit-tests only exposed visible strips (not covered portions).
+- **Automatic restoration:** Closing or splitting windows down to 1–2 returns the stack to normal sizing. Card animations inherit Hyprland's native animation settings.
+
+### Stack Expansion (`toggle_fullscreen`)
+
+`hl.plugin.karta.toggle_fullscreen()` expands the active stack to fill the monitor **inside Karta's layout model**:
+
+- Separate from Hyprland-native fullscreen/maximize, so you can still scroll to other stacks, switch cards, and navigate across monitors.
+- **Multi-window expanded stack:** Active window gets **90%** of the stack axis; with 2 windows, the other gets **10%**; with 3+ windows, the secondary gets **5%** and the remaining cards share **5%** (with cross-axis card scaling).
+- Focusing another window inside the expanded stack gives it the 90% region; calling `toggle_fullscreen()` again restores the stack's normal width and proportions cleanly.
+
+---
+
+## 4. Moving, Splitting, Swapping & Transfers
+
+Karta separates **four distinct window operations** so every shortcut has a predictable result:
+
+| Operation | Function | What It Does |
+| --- | --- | --- |
+| **Layout move** | `move_window(dir)` | Reorders within a stack, joins/splits stacks along the lane, or crosses into an adjacent monitor at the lane edge. |
+| **In-place swap** | `swap_window(dir)` | Trades the active window with the neighboring stack's active window without changing stack sizes or card counts. |
+| **Direct cross-monitor** | `move_window_to_monitor(dir)` | Sends the active tiled window straight to an adjacent physical monitor, skipping any local stacks in between. |
+| **Cross-karta carry** | `move_window_to_workspace(dir)` | Moves the active tiled window to an adjacent karta on the **same physical monitor**; all monitors switch with it. |
+
+### How `move_window(dir)` Works
 
 | Direction | Behavior |
 | --- | --- |
-| Within a stack: up/down in row mode, left/right in column mode | Swap with the adjacent window. At the edge, route out of the stack without wrapping. |
-| Along the lane: left/right in row mode, up/down in column mode | A single-window stack joins its neighbor; a window in a multi-window stack splits into a new stack on that side. |
+| **Within a stack** (`u`/`d` in row mode, `l`/`r` in col mode) | Swaps with the adjacent window in the stack. At the stack edge, routes out of the stack without wrapping. |
+| **Along the lane** (`l`/`r` in row mode, `u`/`d` in col mode) | A **single-window stack joins** its neighbor stack (including expanded stacks, keeping fullsize deck behavior intact). A window inside a **multi-window stack splits off** into a new stack on that side. |
 
-Moving toward an expanded stack creates a separate stack instead of joining
-it. Directional movement can cross physical monitors within the visible karta.
+Directional `move_focus` and `move_window` also cross physical monitor boundaries seamlessly within the visible karta.
 
-`move_window_to_monitor(direction)` moves the active tiled window directly to
-the adjacent physical monitor's visible workspace, even when there are local
-windows in that direction. Focus follows the transferred window. It accepts
-only cardinal directions and does nothing if there is no adjacent monitor or
-overview is open.
+### `swap_window(dir)`
+
+Exchanges the active windows of adjacent stacks in the same lane. Focus stays on the window you moved; stack widths, window counts, and expansion states are preserved. Does not wrap, does not operate within a single stack, and is inactive during Overview or native fullscreen.
 
 ```lua
-hl.bind("SUPER + SHIFT + N", function() hl.plugin.karta.move_window_to_monitor("l") end)
-hl.bind("SUPER + SHIFT + period", function() hl.plugin.karta.move_window_to_monitor("r") end)
+hl.bind("SUPER + SHIFT + H", function() hl.plugin.karta.swap_window("l") end)
+hl.bind("SUPER + SHIFT + L", function() hl.plugin.karta.swap_window("r") end)
 ```
 
-`move_window_to_workspace(direction)` transfers the focused tiled window to an
-adjacent karta, keeping its physical monitor. All monitors switch to the target
-karta and focus follows the transferred window. A missing neighbor is created
-using the same spatial routing as `switch_workspace`. Returning to the source
-restores its remaining selected window; background monitors retain their focus
-history. Floating/special-workspace windows, invalid directions and calls during
-overview are ignored. Native numbered transfers remain disabled in the example.
+### `move_window_to_monitor(dir)` & `focus_monitor(dir)`
+
+- `focus_monitor(dir)` jumps focus straight to an adjacent physical monitor and synchronizes the mouse cursor to its active window (or the monitor center if empty).
+- `move_window_to_monitor(dir)` moves the active tiled window straight to the adjacent physical monitor's visible workspace even when other stacks sit in that direction; focus and cursor follow. Accepts cardinal directions (`"l"`, `"r"`, `"u"`, `"d"`) and is a no-op if no monitor exists there or Overview is open.
 
 ```lua
-hl.bind("SUPER + CTRL + ALT + N", function() hl.plugin.karta.move_window_to_workspace("l") end)
+hl.bind("SUPER + CTRL + L", function() hl.plugin.karta.focus_monitor("r") end)
+hl.bind("SUPER + CTRL + ALT + L", function() hl.plugin.karta.move_window_to_monitor("r") end)
 ```
 
-`swap_window(direction)` exchanges the active windows of adjacent stacks in
-the same lane. Focus follows the original window; stack sizes, membership
-counts, and expansion states are preserved. It does not wrap, accept
-`begin`/`end`, or act within the same stack. It is inactive during overview or
-when either selected window is in native fullscreen.
+### `move_window_to_workspace(dir)`
+
+Transfers the focused tiled window into an adjacent karta while keeping its physical monitor. Every monitor switches to the target karta together and focus follows the transferred window. If no karta exists in that direction, Karta creates one using the same workspace-lane routing as `switch_workspace`. Returning to the source karta restores its remaining focused window, while background monitors keep their own focus history. Floating windows, special-workspace windows, and calls during Overview are ignored.
 
 ```lua
-hl.bind("SUPER + ALT + LEFT", function() hl.plugin.karta.swap_window("l") end)
-hl.bind("SUPER + ALT + RIGHT", function() hl.plugin.karta.swap_window("r") end)
+hl.bind("SUPER + ALT + N", function() hl.plugin.karta.move_window_to_workspace("l") end)
+hl.bind("SUPER + ALT + period", function() hl.plugin.karta.move_window_to_workspace("r") end)
 ```
 
-## Overview and marks
+---
 
-Overview is a navigation layer. It renders workspace cards while leaving real
-window geometry untouched. It can select tiled windows, empty workspaces, and
-new empty-workspace targets reached through directional navigation.
+## 5. 2D Karta Workspaces
 
-Directional focus moves between whole stacks, skipping sibling windows inside a
-stack. The selection outline surrounds the entire stack, including all its
-cards. Entering a stack selects its remembered active window. Empty workspaces
-remain selectable.
+A **karta workspace** groups one native Hyprland workspace per connected monitor so your entire multi-monitor desktop switches as one unit. Special scratchpads remain independent overlays.
 
-While overview is open:
+> **Tip:** Route everyday workspace switching through `hl.plugin.karta.switch_workspace(...)` rather than native Hyprland workspace dispatchers so all monitors stay synchronized.
 
-- `move_focus(direction)` changes the logical selection.
-- `focus_monitor(direction)` changes the karta preview selection.
-- `toggle_overview("accept")` accepts the target.
-- `cancel_overview()` restores the original workspace/window.
+### Workspace Lane Model (2D Rows)
 
-Calling `toggle_overview()` without an argument opens overview or accepts the
-current selection if it is already open.
+Karta workspaces follow the same intuitive lane model as windows:
 
-Marks are named references to windows across workspaces, including special
-workspaces. Use `marks_add("name")` to record a window, `marks_visit("name")`
-to focus it, `marks_delete("name")` to remove one mark, and `marks_reset()` to
-clear all marks. Visiting a mark may switch workspaces.
+- **Horizontal rows:** Kartas are organized into horizontal rows (`Row 1`, `Row 2`, …).
+- **Left / Right (`"l"` / `"r"`):** Moves strictly within the **current row**. Reaching the left or right end creates a new temporary blank karta at that edge (never jumps diagonally into another row).
+- **Up / Down (`"u"` / `"d"`):** Switches between **adjacent rows**, automatically landing on the target row's **most recently active karta** (or the horizontally closest one if unvisited). Pressing up on the top row or down on the bottom row creates a new row.
 
-## Lua API
+### Active-Spine Alignment & Directional Slide Transitions
 
-All functions live under `hl.plugin.karta`. Call them from keybinding
-callbacks after the plugin has loaded.
+To keep spatial orientation unmistakable across rows of different lengths:
 
-| Function | Purpose |
-| --- | --- |
-| `move_focus(direction)` | Move layout focus or overview selection. |
-| `move_window(direction)` | Reorder, join, split, or move a window. |
-| `move_window_to_workspace(direction)` | Move a tiled window to the adjacent karta on the same physical monitor and follow it. |
-| `move_window_to_monitor(direction)` | Move a tiled window directly to an adjacent monitor and follow focus. |
-| `swap_window(direction)` | Exchange active windows in adjacent stacks. |
-| `focus_monitor(direction)` | Focus another monitor or change the overview karta selection. |
-| `switch_workspace(target)` | Switch the whole karta by direction or `"1"`–`"10"`. |
-| `set_mode("row" / "col")` | Change layout orientation. |
-| `set_window_size(n)` | Set the session-wide visible-stack count, 1–8. |
-| `toggle_fullscreen()` | Expand or restore the active stack. |
-| `toggle_overview()` | Open overview or accept its current selection. |
-| `toggle_overview("accept" / "cancel")` | Explicitly accept or cancel overview. |
-| `cancel_overview()` | Cancel overview. |
-| `marks_add(name)` / `marks_delete(name)` | Create or remove a named mark. |
-| `marks_visit(name)` / `marks_reset()` | Visit a mark or clear all marks. |
+- Each row's active karta is aligned vertically along the center axis (**active spine**) in both the Karta Map and workspace slide transitions.
+- Left/right moves always slide purely horizontally; up/down row switches always slide purely vertically.
+- All monitors share the same slide direction, scaled to each monitor's logical size, respecting Hyprland's native workspace animation speed and enable/disable settings.
 
-Cardinal directions are `"l"`, `"r"`, `"u"`, `"d"`, with aliases `"left"`,
-`"right"`, `"up"`, and `"down"` / `"dn"`. Focus and movement also recognize
-`"begin"` / `"b"` / `"beginning"` and `"end"` / `"e"`; individual commands
-may restrict supported directions as described above.
+### Numbered Shortcuts (`"1"`–`"10"`)
 
-## Options
+Numbers `"1"` through `"10"` address kartas by **creation order** — **not** native Hyprland workspace IDs:
 
-Options are registered under `plugin:karta:*`. The normal build exposes:
+```lua
+hl.bind("SUPER + 1", function() hl.plugin.karta.switch_workspace("1") end)
+hl.bind("SUPER + TAB", function() hl.plugin.karta.switch_workspace("r") end)
+hl.bind("SUPER + SHIFT + TAB", function() hl.plugin.karta.switch_workspace("l") end)
+```
 
-| Option | Default | Values |
+Only the next missing page (`count + 1`) can be created by number; jumping past it will not spawn a chain of empty pages.
+
+### Temporary Kartas & Automatic Empty-Page Recycling
+
+- A newly created blank karta starts **temporary** (shown with a dashed border and `*` on the map). You cannot extend past an already-empty temporary page.
+- Opening or moving any window (including floating windows) into any monitor of that karta promotes it to a regular karta.
+- **Auto cleanup:** If you leave an empty temporary karta — or later close/move out the **last window** of a karta and leave — Karta automatically recycles the empty page (always retaining at least one karta) and compacts the remaining relative tile positions so no gaps or disconnected holes accumulate.
+
+---
+
+## 6. Live Karta Map HUD & Overview Minimap
+
+Karta renders two synchronized map surfaces with live window thumbnails (both controlled by `plugin:karta:karta_map`, default `1`):
+
+### 1. Desktop Direct-Switch HUD (`KARTA WORKSPACES`)
+
+- Appears **centered** on the focused monitor for **1.5 seconds** whenever you directly switch kartas or carry a window across kartas on the desktop, then fades out smoothly.
+- Renders **large live-thumbnail cards** showing real window previews across all monitors in each karta, plus creation-order badge numbers and short app summaries.
+- Highlights the destination with a **smoothly sliding gold outline** following your movement direction.
+- Mouse clicks pass straight through so it never gets in your way.
+
+### 2. Overview Compact Minimap (`KARTA MAP`)
+
+- Appears at the **bottom-center** of the **currently focused monitor** while Overview is open — and **automatically follows focus across monitors** as you browse.
+- Disappears immediately when Overview closes (accepting or cancelling Overview does not flash a second desktop HUD).
+- **Interactive with the mouse:** Click any karta card to preview it, or click a dashed `+` slot to preview a brand-new karta.
+
+### Reading the Map
+
+- **Filled card + corner dot:** Your currently active desktop karta.
+- **Gold outline:** Your current selection / preview target (slides smoothly when moving).
+- **Badge number (`1`, `2`, `3`…):** Creation order, matching `switch_workspace("1"…"10")`.
+- **Dashed card with `*`:** Empty temporary karta (auto-recycled if left empty).
+- **Dashed `+` card:** Available immediate creation slot matching keyboard directional routing.
+- **Large grids:** Displays up to a 5×5 local viewport around the selected karta; footer arrows (`<`, `^`, `v`, `>`) indicate additional kartas off-edge.
+
+Set `plugin:karta:karta_map = 0` to disable both map surfaces.
+
+---
+
+## 7. Overview and Window Marks
+
+### Interactive Overview
+
+Overview is a **read-only navigation overlay**. It previews live window surfaces across your kartas and monitors without modifying real tiled window geometry.
+
+- **Stack-level selection:** Directional `move_focus` hops cleanly between whole stacks (even across monitors), drawing a smoothly sliding gold outline around the entire stack. Selecting a stack lands on its remembered active window. Empty workspaces remain selectable.
+- **While Overview is open:**
+  - `move_focus(dir)` moves the stack/monitor selection (the bottom-center minimap follows your focused monitor).
+  - `switch_workspace(dir / "1"–"10")` or `focus_monitor(dir)` previews another karta (or click cells/`+` on the minimap).
+  - `toggle_overview()` / `toggle_overview("accept")` commits the target and switches directly there.
+  - **Hold-to-preview shortcut:** If you hold a modifier key (such as `Super`) while navigating inside Overview, **releasing the last modifier key automatically accepts** the highlighted target.
+  - `cancel_overview()` / `toggle_overview("cancel")` closes Overview and restores your exact starting karta and window without switching.
+
+### Window Marks
+
+Marks let you bookmark any window across kartas (including special workspaces) by name and jump back in one keystroke:
+
+```lua
+hl.bind("SUPER + SHIFT + M", function() hl.plugin.karta.marks_add("main") end)
+hl.bind("SUPER + apostrophe", function() hl.plugin.karta.marks_visit("main") end)
+```
+
+Visiting a mark automatically switches to its workspace/karta if needed. Use `marks_delete(name)` to remove one mark or `marks_reset()` to clear all marks.
+
+---
+
+## 8. Lua API & Options Reference
+
+### Lua Functions (`hl.plugin.karta.*`)
+
+Call these inside keybinding callbacks so they resolve after the plugin has loaded:
+
+| Function | Arguments | Purpose |
 | --- | --- | --- |
-| `column_default_width` | `"2"` | A string count `"1"`–`"8"`, or `"floating"` to use the last floating size. |
-| `focus_wrap` | `0` | `0` disables wrapping at lane/stack edges; `1` enables it. |
-| `karta_map` | `1` | `1` shows the karta map HUD/overview panel; `0` disables it. |
+| `move_focus(dir)` | `"l"`, `"r"`, `"u"`, `"d"`, `"begin"`, `"end"` | Move layout focus (crosses monitor at edge) or Overview selection. |
+| `move_window(dir)` | `"l"`, `"r"`, `"u"`, `"d"`, `"begin"`, `"end"` | Reorder within stack, join/split stacks, or cross monitor at edge. |
+| `swap_window(dir)` | `"l"`, `"r"`, `"u"`, `"d"` | Swap active windows between neighboring stacks in the same lane. |
+| `focus_monitor(dir)` | `"l"`, `"r"`, `"u"`, `"d"` | Focus adjacent physical monitor (cursor follows), or switch karta preview in Overview. |
+| `move_window_to_monitor(dir)` | `"l"`, `"r"`, `"u"`, `"d"` | Send active tiled window straight to adjacent physical monitor and follow focus. |
+| `switch_workspace(target)` | `"l"`, `"r"`, `"u"`, `"d"`, or `"1"`–`"10"` | Switch all monitors to another karta (or preview it in Overview). |
+| `move_window_to_workspace(dir)` | `"l"`, `"r"`, `"u"`, `"d"` | Carry active tiled window to adjacent karta on the same monitor; all monitors follow. |
+| `set_mode(mode)` | `"row"` or `"col"` | Override lane orientation for the active workspace. |
+| `set_window_size(n)` | `1`–`8` (number or string) | Set session-wide visible stack count per monitor along the lane axis. |
+| `toggle_fullscreen()` | *(none)* | Expand or restore the active stack inside the layout model. |
+| `toggle_overview([action])` | *(none)*, `"accept"`, or `"cancel"` | Open Overview, accept selection, or cancel. |
+| `cancel_overview()` | *(none)* | Close Overview without switching. |
+| `marks_add(name)` | string | Bookmark the focused window under `name`. |
+| `marks_visit(name)` | string | Focus and jump to the bookmarked window. |
+| `marks_delete(name)` | string | Delete one named mark. |
+| `marks_reset()` | *(none)* | Clear all window marks. |
 
-After the plugin has loaded, these can be set through Lua configuration:
+**Direction aliases:** `"l"` / `"left"`, `"r"` / `"right"`, `"u"` / `"up"`, `"d"` / `"dn"` / `"down"`, plus `"b"` / `"begin"` / `"beginning"` and `"e"` / `"end"` where supported.
+
+### Configuration Options (`plugin:karta:*`)
+
+| Option | Default | Values & Meaning |
+| --- | --- | --- |
+| `column_default_width` | `"2"` | String `"1"`–`"8"` (stacks visible along lane axis), or `"floating"` to inherit the last floating size. Legacy names (`onehalf`, `onethird`, etc.) fall back to `"2"`. |
+| `focus_wrap` | `0` | `0` disables wrapping at lane/stack edges (recommended for multi-monitor crossing); `1` wraps around. |
+| `karta_map` | `1` | `1` enables the desktop Karta Map HUD and Overview minimap; `0` disables both. |
+
+Example configuration in `~/.config/hypr/hyprland.lua`:
 
 ```lua
 hl.config({
     plugin = {
         karta = {
-            column_default_width = "3",
+            column_default_width = "2",
             focus_wrap = 0,
             karta_map = 1,
         },
@@ -303,35 +323,25 @@ hl.config({
 })
 ```
 
-`set_window_size` overrides the initial stack count for the rest of the session.
-Old size names such as `onehalf`, `onethird`, `twothirds`, and `maximized` are no
-longer recognized and fall back to `2`.
+---
 
-## Migrating an existing installation
+## Migrating an Existing Installation
 
-Save your work first. Changing plugin configuration can unload the active
-layout, and replacing it may rearrange windows.
+Save your work first. Changing plugin configuration can unload the active layout and rearrange open windows.
 
-### From manual loading
+### From Manual `.so` Loading
 
-Remove `hl.plugin.load(...)` and any startup `hyprctl plugin load` command
-for either `hyprscroller.so` or `karta.so`. Use the
-[hyprpm startup configuration](../README.md#2-configure-startup-and-layout)
-instead. Automatic config reload may unload the manual plugin immediately.
-Enable the managed plugin only once the old copy is unloaded, or complete the
-switch in a fresh session. Keep the old file as a rollback copy until verified.
+Remove any `hl.plugin.load(...)` or startup `hyprctl plugin load` lines referencing `hyprscroller.so` or `karta.so`, and switch to the [hyprpm startup config](../README.md#step-2--enable-karta-on-startup). Unload the old manual copy before enabling the `hyprpm`-managed build (or finish the switch in a fresh Hyprland session). Keep the old `.so` as a rollback copy until verified.
 
-### From an older hyprpm installation
+### From an Older `hyprscroller` / `hyprpm` Installation
 
-The rename changes the plugin identifier to `karta`. If an update has
-already built it, `hyprpm list` may show `karta` disabled under a repository
-still named `hyprscroller`. Once the old plugin is unloaded, enable the new one:
+The plugin identifier is now `karta`. If an update already built it under an old repository entry:
 
 ```sh
 hyprpm enable karta
 ```
 
-To replace the old repository record as well, remove and add it again:
+To cleanly replace the old repository record as well:
 
 ```sh
 hyprpm remove https://github.com/86kkd/karta.git
@@ -339,7 +349,4 @@ hyprpm add https://github.com/86kkd/karta.git
 hyprpm enable karta
 ```
 
-If the old installation used a different repository URL, use the URL shown by
-that installation when removing it. Verify with `hyprpm list` and
-`hyprctl plugin list`. Unload hyprscroller before enabling karta, and
-update any remaining `scroller` layout/Lua config entries to `karta`.
+*(If your previous install used a different URL, pass the exact URL listed by `hyprpm list`.)* Unload `hyprscroller` before enabling `karta`, update any remaining `scroller` layout/option/Lua references to `karta`, and verify with `hyprpm list` and `hyprctl plugin list`.
