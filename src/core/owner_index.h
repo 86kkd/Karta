@@ -25,7 +25,10 @@ public:
             if (std::forward<decltype(validate)>(validate)(owner))
                 return owner;
 
-            owners_.erase(it);
+            if (const auto current = owners_.find(key);
+                current != owners_.end() && current->second == owner) {
+                owners_.erase(current);
+            }
         }
 
         return nullptr;

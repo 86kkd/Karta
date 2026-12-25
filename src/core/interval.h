@@ -14,9 +14,8 @@ namespace KartaCore::Interval {
  * @brief Return true when a segment intersects a viewport interval.
  */
 inline bool intersects(double start, double end, double viewportStart, double viewportEnd) {
-    return (start < viewportEnd && start >= viewportStart) ||
-           (end > viewportStart && end <= viewportEnd) ||
-           (start < viewportStart && end >= viewportEnd);
+    return start < end && viewportStart < viewportEnd &&
+           start < viewportEnd && end > viewportStart;
 }
 
 /**

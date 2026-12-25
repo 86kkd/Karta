@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <exception>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,8 +16,8 @@
 #include <hyprland/src/layout/algorithm/Algorithm.hpp>
 #include <hyprland/src/layout/space/Space.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
-#include <hyprlang.hpp>
 #include <hyprutils/string/VarList.hpp>
+#include <lua.hpp>
 #include <spdlog/spdlog.h>
 
 #include "core/direction.h"
@@ -44,22 +45,6 @@ inline bool isOverviewCancelArg(std::string_view arg) {
 
 inline bool isOverviewAcceptArg(std::string_view arg) {
     return arg == "accept" || arg == "confirm" || arg == "enter";
-}
-
-inline KartaLayout* getKartaForWorkspace(const int workspaceId) {
-    const auto workspace = KartaCore::HyprlandRuntime::workspaceById(workspaceId);
-    if (!workspace || !workspace->space())
-        return nullptr;
-
-    const auto algorithm = workspace->space()->algorithm();
-    if (!algorithm)
-        return nullptr;
-
-    const auto& tiled = algorithm->tiledAlgo();
-    if (!tiled)
-        return nullptr;
-
-    return dynamic_cast<KartaLayout*>(tiled.get());
 }
 
 inline PHLWORKSPACE getWorkspaceForAction(PHLMONITOR monitor) {
@@ -125,10 +110,14 @@ inline PHLWORKSPACE workspaceForActionContext(int* workspace) {
 
 inline KartaLayout* layoutForAction(int* workspace) {
     const auto selectedWorkspace = workspaceForActionContext(workspace);
-    if (!selectedWorkspace)
+    if (!selectedWorkspace || !selectedWorkspace->space())
         return nullptr;
 
-    auto* layout = getKartaForWorkspace(KartaCore::HyprlandRuntime::workspaceId(selectedWorkspace));
+    const auto algorithm = selectedWorkspace->space()->algorithm();
+    if (!algorithm || !algorithm->tiledAlgo())
+        return nullptr;
+
+    auto* layout = dynamic_cast<KartaLayout*>(algorithm->tiledAlgo().get());
     if (layout)
         layout->prepareForActionContext();
     return layout;
@@ -149,15 +138,6 @@ inline void withWorkspaceLayout(Fn&& fn) {
     fn(*action.layout, action.workspace);
 }
 
-template <typename Fn>
-inline void withLayout(Fn&& fn) {
-    auto* layout = layoutForAction(nullptr);
-    if (!layout)
-        return;
-
-    fn(*layout);
-}
-
 inline std::string firstDispatchArg(const std::string& arg) {
     auto args = Hyprutils::String::CVarList(arg);
     return args[0];
@@ -172,12 +152,6 @@ inline std::optional<Mode> parsedModeArg(const std::string& arg) {
 }
 
 template <typename Fn>
-inline void withParsedDirectionArg(const std::string& arg, Fn&& fn) {
-    if (const auto direction = parsedDirectionArg(arg))
-        fn(*direction);
-}
-
-template <typename Fn>
 inline void withParsedModeArgOrWarn(const char* dispatcher, const std::string& arg, Fn&& fn) {
     const auto mode = parsedModeArg(arg);
     if (!mode) {
@@ -188,15 +162,6 @@ inline void withParsedModeArgOrWarn(const char* dispatcher, const std::string& a
     fn(*mode);
 }
 
-template <typename Fn>
-inline void withWorkspaceDirectionArg(const std::string& arg, Fn&& fn) {
-    withWorkspaceLayout([&](KartaLayout& layout, int workspace) {
-        withParsedDirectionArg(arg, [&](Direction direction) {
-            fn(layout, workspace, direction);
-        });
-    });
-}
-
 inline Overview::Session& overviewSessionForDispatch() {
     auto& overview = Overview::session();
     overview.markInputHandled();
@@ -204,9 +169,37 @@ inline Overview::Session& overviewSessionForDispatch() {
 }
 
 inline void closeOverviewIfActive(bool acceptSelection) {
-    auto& overview = overviewSessionForDispatch();
-    if (overview.active())
-        overview.close(acceptSelection);
+    auto& overview = Overview::session();
+    if (!overview.active())
+        return;
+    overview.markInputHandled();
+    overview.close(acceptSelection);
+}
+
+inline std::string luaStringArg(lua_State* state) {
+    if (!state || lua_gettop(state) < 1 || !lua_isstring(state, 1))
+        return {};
+
+    size_t length = 0;
+    const char* value = lua_tolstring(state, 1, &length);
+    return value ? std::string(value, length) : std::string();
+}
+
+template <typename Fn>
+inline int runLuaCallback(const char* name, lua_State* state, Fn&& fn) {
+    try {
+        std::forward<Fn>(fn)(luaStringArg(state));
+    } catch (const std::exception& e) {
+        spdlog::error("hl.plugin.karta.{}: uncaught exception: {}", name, e.what());
+    } catch (...) {
+        spdlog::error("hl.plugin.karta.{}: uncaught unknown exception", name);
+    }
+    return 0;
+}
+
+inline void registerLuaFunction(const char* name, PLUGIN_LUA_FN function) {
+    if (!HyprlandAPI::addLuaFunction(PHANDLE, "karta", name, function))
+        spdlog::warn("failed to register Lua function hl.plugin.karta.{}", name);
 }
 
 void registerLayoutLuaFunctions();

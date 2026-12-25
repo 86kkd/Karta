@@ -14,70 +14,53 @@
  * That path shows the whole runtime shell before you dive into lane or stack
  * details.
  */
-#include <hyprland/src/config/ConfigManager.hpp>
-#include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/layout/algorithm/Algorithm.hpp>
-#include <hyprland/src/layout/space/Space.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
-#include <cerrno>
-#include <cstring>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
-#include <spdlog/spdlog.h>
-
-#include "core/hyprland_runtime.h"
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
-#include <string>
+#include <spdlog/spdlog.h>
 #include <stdexcept>
-#include <sys/stat.h>
+#include <string>
+#include <system_error>
 #include <typeinfo>
+#include <unistd.h>
 
-#include "plugin/config.h"
-#include "plugin/dispatch/registration.h"
-#include "hyprlang.hpp"
-#include "layout/karta/internal.h"
-#include "layout/karta/layout.h"
-#include "layout/karta/layout_repository.h"
-#include "layout/karta/karta_workspace_repository.h"
-#include "layout/karta/workspace_controller.h"
 #include "core/core.h"
 #include "core/focus_pointer_sync.h"
+#include "core/hyprland_runtime.h"
+#include "layout/karta/internal.h"
+#include "layout/karta/karta_workspace_repository.h"
+#include "layout/karta/layout.h"
+#include "layout/karta/layout_repository.h"
+#include "layout/karta/workspace_controller.h"
 #include "model/stack/pointer.h"
 #include "overview/render/render.h"
 #include "overview/render/state.h"
 #include "overview/session/session.h"
+#include "plugin/config.h"
+#include "plugin/dispatch/registration.h"
 
 // Hyprland plugin handle used by config lookups and dispatcher registration.
 HANDLE PHANDLE = nullptr;
 
 namespace {
+constexpr auto kLogLevel =
+#ifndef NDEBUG
+    spdlog::level::debug;
+#else
+    spdlog::level::info;
+#endif
+
 // Resolve the dedicated log file used by the plugin across sessions.
-std::string log_file_path() {
-    const char* home = std::getenv("HOME");
-    const std::string base = home && home[0] != '\0' ? home : "/tmp";
-    return base + "/.hyprland/plugins/karta/karta.log";
-}
-
-bool ensure_directory(const std::string& path) {
-    if (path.empty())
-        return false;
-
-    std::string current;
-    current.reserve(path.size());
-
-    for (size_t i = 0; i < path.size(); ++i) {
-        current.push_back(path[i]);
-        if (path[i] != '/' || current.size() == 1)
-            continue;
-
-        if (::mkdir(current.c_str(), 0755) == 0 || errno == EEXIST)
-            continue;
-
-        return false;
-    }
-
-    return ::mkdir(path.c_str(), 0755) == 0 || errno == EEXIST;
+std::filesystem::path log_file_path() {
+    if (const char* home = std::getenv("HOME"); home && home[0] != '\0')
+        return std::filesystem::path(home) / ".hyprland" / "plugins" / "karta" / "karta.log";
+    if (const char* xdgRuntime = std::getenv("XDG_RUNTIME_DIR"); xdgRuntime && xdgRuntime[0] != '\0')
+        return std::filesystem::path(xdgRuntime) / "karta" / "karta.log";
+    return std::filesystem::path("/tmp") / ("karta-" + std::to_string(::geteuid())) / "karta.log";
 }
 
 std::shared_ptr<spdlog::logger> make_stderr_logger() {
@@ -88,36 +71,35 @@ std::shared_ptr<spdlog::logger> make_stderr_logger() {
 // Initialize the plugin logger without letting filesystem setup abort plugin init.
 void init_logging() {
     const auto path = log_file_path();
-    const auto split = path.find_last_of('/');
-    const auto directory = split == std::string::npos ? std::string() : path.substr(0, split);
+    const auto directory = path.parent_path();
 
     spdlog::drop("karta");
 
     std::shared_ptr<spdlog::logger> logger;
     try {
-        if (!directory.empty() && !ensure_directory(directory))
-            throw std::runtime_error(std::string("failed to create log directory: ") + directory + " (" + std::strerror(errno) + ")");
+        if (!directory.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(directory, ec);
+            if (ec)
+                throw std::runtime_error("failed to create log directory: " + directory.string() + " (" + ec.message() + ")");
+        }
 
-        auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path, true);
+        auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.string(), true);
         logger = std::make_shared<spdlog::logger>("karta", std::move(sink));
     } catch (const std::exception& e) {
         logger = make_stderr_logger();
         spdlog::set_default_logger(logger);
         spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [karta] [%^%l%$] %v");
-        spdlog::set_level(spdlog::level::debug);
+        spdlog::set_level(kLogLevel);
         spdlog::error("logging fallback to stderr: {}", e.what());
         return;
     }
 
     spdlog::set_default_logger(std::move(logger));
     spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [karta] [%^%l%$] %v");
-#ifndef NDEBUG
-    spdlog::set_level(spdlog::level::debug);
-#else
-    spdlog::set_level(spdlog::level::info);
-#endif
+    spdlog::set_level(kLogLevel);
     spdlog::flush_on(spdlog::level::debug);
-    spdlog::info("logging initialized path={}", path);
+    spdlog::info("logging initialized path={}", path.string());
 }
 } // namespace
 
@@ -152,12 +134,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     // Register karta as a custom tiled algorithm only after all config values
     // it may read during initial workspace population have been registered.
     spdlog::info("pluginInit: registering tiled algorithm karta");
-    HyprlandAPI::addTiledAlgo(
-        PHANDLE,
-        "karta",
-        &typeid(KartaLayout),
-        []() -> UP<Layout::ITiledAlgorithm> { return makeUnique<KartaLayout>(); });
-    spdlog::info("pluginInit: tiled algorithm registered");
+    if (!HyprlandAPI::addTiledAlgo(
+            PHANDLE,
+            "karta",
+            &typeid(KartaLayout),
+            []() -> UP<Layout::ITiledAlgorithm> { return makeUnique<KartaLayout>(); })) {
+        spdlog::error("pluginInit: failed to register tiled algorithm karta");
+    } else {
+        spdlog::info("pluginInit: tiled algorithm registered");
+    }
 
     spdlog::info("pluginInit: initializing overview renderer hooks");
     Overview::initializeRendererHooks(PHANDLE);
@@ -169,26 +154,37 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     return {"karta", "karta window layout", "86kkd", "1.0"};
 }
 
-// Plugin shutdown hook: flush snapshots and release all managed service slots
-// in reverse dependency order.
+// Plugin shutdown hook: close overview, persist snapshots, remove the tiled
+// algorithm before tearing down shared services, and release all plugin state.
 APICALL EXPORT void PLUGIN_EXIT() {
-    KartaCore::FocusPointerSync::shutdown();
-    KartaModel::DeckPointer::shutdown();
-    for (const auto &workspaceRef : KartaCore::HyprlandRuntime::workspaces()) {
+    if (Overview::sessionSlot().hasInstance() && Overview::session().active())
+        Overview::session().close(false);
+
+    for (const auto& workspaceRef : KartaCore::HyprlandRuntime::workspaces()) {
         const auto workspace = workspaceRef.lock();
         if (!workspace)
             continue;
-        if (auto *layout = KartaLayoutInternal::get_karta_for_workspace(KartaCore::HyprlandRuntime::workspaceId(workspace)))
+        if (auto* layout = KartaLayoutInternal::get_karta_for_workspace(KartaCore::HyprlandRuntime::workspaceId(workspace)))
             layout->persistCurrentSnapshot();
     }
+
+    if (!HyprlandAPI::removeAlgo(PHANDLE, "karta"))
+        spdlog::warn("pluginExit: failed to remove tiled algorithm karta");
+
+    KartaCore::FocusPointerSync::shutdown();
+    KartaModel::DeckPointer::shutdown();
     Overview::shutdownRendererHooks(PHANDLE);
     Overview::sessionSlot().reset();
     Overview::renderStateSlot().reset();
     KartaLayoutState::workspaceControllerSlot().reset();
-    KartaLayoutState::repository().flush();
-    KartaLayoutState::kartaRepository().shutdown();
+    if (KartaLayoutState::repositorySlot().hasInstance())
+        KartaLayoutState::repository().flush();
+    if (KartaLayoutState::kartaRepositorySlot().hasInstance())
+        KartaLayoutState::kartaRepository().shutdown();
     KartaLayoutState::kartaRepositorySlot().reset();
     KartaLayoutState::repositorySlot().reset();
     KartaCore::marksSlot().reset();
+    karta::plugin_config::resetConfigValues();
     spdlog::info("pluginExit");
+    spdlog::drop("karta");
 }

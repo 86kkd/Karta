@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -23,6 +25,29 @@
 
 #include "test_suite.h"
 #include "test_support.h"
+
+struct ThrowingLruKey {
+    int id = 0;
+    static inline int throwOnCopy = 0;
+
+    ThrowingLruKey() = default;
+    explicit ThrowingLruKey(int v) : id(v) {}
+    ThrowingLruKey(const ThrowingLruKey &other) : id(other.id) {
+        if (throwOnCopy > 0 && --throwOnCopy == 0)
+            throw std::runtime_error("key copy failure");
+    }
+    ThrowingLruKey(ThrowingLruKey &&other) noexcept : id(other.id) {}
+    ThrowingLruKey &operator=(const ThrowingLruKey &) = default;
+    ThrowingLruKey &operator=(ThrowingLruKey &&) noexcept = default;
+    bool operator==(const ThrowingLruKey &other) const = default;
+};
+
+template <>
+struct std::hash<ThrowingLruKey> {
+    size_t operator()(const ThrowingLruKey &k) const noexcept {
+        return std::hash<int>{}(k.id);
+    }
+};
 
 namespace {
 
@@ -86,7 +111,16 @@ void test_karta_transition() {
 void test_interval() {
     expect_true(KartaCore::Interval::intersects(0.0, 10.0, 5.0, 15.0), "interval partial overlap intersects");
     expect_true(KartaCore::Interval::intersects(0.0, 20.0, 5.0, 15.0), "interval containing viewport intersects");
+    expect_true(KartaCore::Interval::intersects(5.0, 15.0, 5.0, 15.0), "interval matching viewport intersects");
     expect_true(!KartaCore::Interval::intersects(0.0, 5.0, 5.0, 15.0), "touching edge does not intersect");
+    expect_true(!KartaCore::Interval::intersects(10.0, 10.0, 5.0, 15.0), "zero-width interior interval does not intersect");
+    expect_true(!KartaCore::Interval::intersects(5.0, 5.0, 5.0, 15.0), "zero-width left-edge interval does not intersect");
+    expect_true(!KartaCore::Interval::intersects(15.0, 15.0, 5.0, 15.0), "zero-width right-edge interval does not intersect");
+    expect_true(!KartaCore::Interval::intersects(12.0, 8.0, 5.0, 15.0), "inverted interval does not intersect");
+    expect_true(!KartaCore::Interval::intersects(0.0, 10.0, 5.0, 5.0), "zero-width viewport does not intersect");
+    expect_true(!KartaCore::Interval::intersects(0.0, 10.0, 15.0, 5.0), "inverted viewport does not intersect");
+    expect_true(!KartaCore::Interval::intersects(std::numeric_limits<double>::quiet_NaN(), 10.0, 5.0, 15.0),
+                "NaN interval bound does not intersect");
     expect_true(KartaCore::Interval::fully_visible(6.0, 9.0, 5.0, 15.0), "fully visible interval reports true");
     expect_true(!KartaCore::Interval::fully_visible(4.0, 9.0, 5.0, 15.0), "partially clipped interval reports false");
 }
@@ -136,10 +170,24 @@ void test_anchor_selection() {
 
     expect_near(KartaCore::choose_anchor_y(true, false, 120.0, 100.0, 0.0, visible),
                 130.0, 1e-9, "choose_anchor_y keeps next visible when possible");
+    expect_near(KartaCore::choose_anchor_y(true, true, 180.0, 150.0, 100.0, visible),
+                150.0, 1e-9, "choose_anchor_y falls back to prev when next does not fit");
+    expect_near(KartaCore::choose_anchor_y(true, true, 250.0, 150.0, 100.0, visible),
+                50.0, 1e-9, "choose_anchor_y falls back to top when neither neighbor fits");
     expect_near(KartaCore::choose_anchor_y(false, true, 180.0, 0.0, 100.0, visible),
                 150.0, 1e-9, "choose_anchor_y positions after prev when it fits");
     expect_near(KartaCore::choose_anchor_y(false, true, 250.0, 0.0, 100.0, visible),
                 100.0, 1e-9, "choose_anchor_y aligns to bottom when only prev exists but cannot fit");
+
+    const std::vector<KartaCore::OverviewRect> overviewItems = {
+        {.x0 = 0.0, .x1 = 100.0, .y0 = 0.0, .y1 = 80.0},
+    };
+    const auto zeroWidthProj = KartaCore::compute_overview_projection(overviewItems, {0.0, 0.0, 0.0, 100.0});
+    expect_near(zeroWidthProj.width, 0.0, 1e-9, "compute_overview_projection rejects zero visible width");
+    expect_near(zeroWidthProj.scale, 1.0, 1e-9, "compute_overview_projection keeps default scale on zero visible width");
+    const auto negHeightProj = KartaCore::compute_overview_projection(overviewItems, {0.0, 0.0, 100.0, -50.0});
+    expect_near(negHeightProj.height, 0.0, 1e-9, "compute_overview_projection rejects negative visible height");
+    expect_near(negHeightProj.scale, 1.0, 1e-9, "compute_overview_projection keeps default scale on negative visible height");
 
     expect_near(KartaCore::center_span(100.0, 400.0, 150.0),
                 225.0, 1e-9, "center_span preserves the outer origin when centering");
@@ -349,6 +397,26 @@ void test_owner_index() {
     index.clear();
     expect_true(index.matches_expected([&](auto &&) {}),
                 "owner index clear removes every cached key");
+
+    // Re-entrant cache mutation inside validate must not invalidate iterators.
+    index.remember(10, &stackA);
+    expect_true(index.find_valid(10, [&](FakeOwner *) {
+                    for (int k = 100; k < 400; ++k)
+                        index.remember(k, &stackB);
+                    return false;
+                }) == nullptr,
+                "owner index survives rehash inside validate callback");
+    expect_true(index.find_valid(10, [](FakeOwner *) { return true; }) == nullptr,
+                "owner index still evicts stale key after callback triggers rehash");
+
+    index.remember(11, &stackA);
+    expect_true(index.find_valid(11, [&](FakeOwner *) {
+                    index.remember(11, &stackB);
+                    return false;
+                }) == nullptr,
+                "owner index handles key rebinding inside validate callback");
+    expect_true(index.find_valid(11, [](FakeOwner *owner) { return owner != nullptr; }) == &stackB,
+                "owner index preserves fresh owner rebound during validate callback");
 }
 
 void test_span_scale_helper() {
@@ -394,6 +462,34 @@ void test_span_scale_helper() {
                         node->data()->span = scaledSpan;
                     }),
                 "span scale helper rejects zero-total ranges");
+
+    // Unreachable `to` (reversed order or node from another list) must fail without modifying spans.
+    const double beforeA = itemA.span;
+    const double beforeB = itemB.span;
+    const double beforeC = itemC.span;
+    const double beforeD = itemD.span;
+    const auto getSpan = [](ListNode<FakeSpanItem *> *node) { return node->data()->span; };
+    const auto setSpan = [](ListNode<FakeSpanItem *> *node, double s) { node->data()->span = s; };
+    expect_true(!KartaCore::scale_range_to_span(items.last(), items.first(), 100.0, getSpan, setSpan),
+                "span scale helper rejects reversed range where `to` is unreachable");
+    expect_true(!KartaCore::scale_range_to_span(items.first(), zeros.first(), 100.0, getSpan, setSpan),
+                "span scale helper rejects `to` from a different list");
+    expect_true(!KartaCore::scale_range_to_span(items.first(), items.last(), std::numeric_limits<double>::quiet_NaN(), getSpan, setSpan),
+                "span scale helper rejects NaN target span");
+    expect_true(!KartaCore::scale_range_to_span(items.first(), items.last(), std::numeric_limits<double>::infinity(), getSpan, setSpan),
+                "span scale helper rejects infinite target span");
+    expect_near(itemA.span, beforeA, 1e-9, "failed span scale preserves itemA");
+    expect_near(itemB.span, beforeB, 1e-9, "failed span scale preserves itemB");
+    expect_near(itemC.span, beforeC, 1e-9, "failed span scale preserves itemC");
+    expect_near(itemD.span, beforeD, 1e-9, "failed span scale preserves itemD");
+
+    FakeSpanItem nanItem{.span = std::numeric_limits<double>::quiet_NaN()};
+    List<FakeSpanItem *> badSpans;
+    badSpans.push_back(&itemA);
+    badSpans.push_back(&nanItem);
+    expect_true(!KartaCore::scale_range_to_span(badSpans.first(), badSpans.last(), 100.0, getSpan, setSpan),
+                "span scale helper rejects non-finite item span");
+    expect_near(itemA.span, beforeA, 1e-9, "non-finite item span leaves sibling spans untouched");
 }
 
 void test_stack_width_visible_count() {
@@ -475,6 +571,58 @@ void test_list_move_only() {
     expect_true(extracted != nullptr && *extracted == 20, "extract transfers unique_ptr ownership out of list");
     expect_eq(owned.size(), std::size_t{1}, "extract shrinks list size");
     expect_eq(*owned.first()->data(), 10, "extract preserves remaining elements");
+
+    // Re-entrant observation from element destructors must see consistent list state.
+    struct ReentrantGuard {
+        List<ReentrantGuard>* owner = nullptr;
+        bool* sawConsistentState = nullptr;
+        size_t expectedSize = 0;
+        bool expectNullEndpoints = false;
+
+        ReentrantGuard() = default;
+        ReentrantGuard(List<ReentrantGuard>* o, bool* flag, size_t sz, bool nullEnds)
+            : owner(o), sawConsistentState(flag), expectedSize(sz), expectNullEndpoints(nullEnds) {}
+        ReentrantGuard(ReentrantGuard&& other) noexcept
+            : owner(std::exchange(other.owner, nullptr)),
+              sawConsistentState(std::exchange(other.sawConsistentState, nullptr)),
+              expectedSize(other.expectedSize),
+              expectNullEndpoints(other.expectNullEndpoints) {}
+        ReentrantGuard& operator=(ReentrantGuard&& other) noexcept {
+            if (this != &other) {
+                owner = std::exchange(other.owner, nullptr);
+                sawConsistentState = std::exchange(other.sawConsistentState, nullptr);
+                expectedSize = other.expectedSize;
+                expectNullEndpoints = other.expectNullEndpoints;
+            }
+            return *this;
+        }
+        ~ReentrantGuard() {
+            if (owner && sawConsistentState) {
+                const bool sizeOk = owner->size() == expectedSize;
+                const bool endsOk = !expectNullEndpoints || (owner->first() == nullptr && owner->last() == nullptr);
+                *sawConsistentState = *sawConsistentState && sizeOk && endsOk;
+            }
+        }
+    };
+
+    {
+        List<ReentrantGuard> list;
+        bool eraseObservedConsistent = true;
+        list.push_back(ReentrantGuard(&list, &eraseObservedConsistent, 1, false));
+        list.push_back(ReentrantGuard(&list, &eraseObservedConsistent, 0, true));
+        list.erase(list.first());
+        expect_true(eraseObservedConsistent, "erase updates size and links before deleting node");
+        list.clear();
+        expect_true(eraseObservedConsistent, "clear zeroes size and endpoints before deleting nodes");
+    }
+    {
+        List<ReentrantGuard> list;
+        bool clearObservedEmpty = true;
+        list.push_back(ReentrantGuard(&list, &clearObservedEmpty, 0, true));
+        list.push_back(ReentrantGuard(&list, &clearObservedEmpty, 0, true));
+        list.clear();
+        expect_true(clearObservedEmpty, "multi-node clear zeroes list header before deleting any node");
+    }
 }
 
 void test_stack_logic() {
@@ -802,6 +950,38 @@ void test_lru_cache() {
     KartaCore::LruCache<std::string, int> zeroCap(0);
     zeroCap.put("x", 9);
     expect_true(zeroCap.empty(), "zero-capacity lru cache stores nothing");
+
+    // Exception-safe put: a throwing Key copy inside index_.emplace must not desync entries_ and index_.
+    KartaCore::LruCache<ThrowingLruKey, int> safeCache(2);
+    ThrowingLruKey::throwOnCopy = 0;
+    safeCache.put(ThrowingLruKey(1), 10);
+    safeCache.put(ThrowingLruKey(2), 20);
+    expect_eq(safeCache.size(), size_t{2}, "exception-safe lru cache populates normally");
+
+    ThrowingLruKey::throwOnCopy = 1;
+    bool threw = false;
+    try {
+        safeCache.put(ThrowingLruKey(3), 30);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    ThrowingLruKey::throwOnCopy = 0;
+    expect_true(threw, "throwing key copy propagates exception from put");
+    expect_eq(safeCache.size(), size_t{2}, "failed put preserves cache size without desync");
+    expect_true(safeCache.find(ThrowingLruKey(3)) == nullptr, "failed put does not expose uncommitted key");
+    const auto* first = safeCache.find(ThrowingLruKey(1));
+    const auto* second = safeCache.find(ThrowingLruKey(2));
+    expect_true(first != nullptr && *first == 10, "failed put preserves existing entry 1");
+    expect_true(second != nullptr && *second == 20, "failed put preserves existing entry 2");
+
+    // Subsequent put after recovery evicts cleanly (entry 1 was touched before entry 2, so 1 is LRU).
+    safeCache.put(ThrowingLruKey(4), 40);
+    expect_eq(safeCache.size(), size_t{2}, "cache remains bounded after recovering from failed put");
+    expect_true(safeCache.find(ThrowingLruKey(1)) == nullptr, "lru eviction stays consistent after failed put");
+    expect_true(safeCache.find(ThrowingLruKey(2)) != nullptr && *safeCache.find(ThrowingLruKey(2)) == 20,
+                "mru entry survives eviction after failed put");
+    expect_true(safeCache.find(ThrowingLruKey(4)) != nullptr && *safeCache.find(ThrowingLruKey(4)) == 40,
+                "newly inserted entry is searchable after failed put");
 }
 
 } // namespace

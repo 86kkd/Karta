@@ -1,15 +1,20 @@
 #include "layout_snapshot.h"
 
 #include <algorithm>
-#include <charconv>
-#include <cstdlib>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "snapshot_parse.h"
+
 namespace KartaLayoutSnapshot {
 namespace {
+
+using namespace KartaCore::SnapshotParse;
 
 // LANE/STACK lines keep a column for the removed Auto/Lazy reorder policy so
 // the format stays readable by older builds. Its value is written as Auto and
@@ -33,77 +38,6 @@ int visible_stack_width_from_legacy(int legacyWidth) {
     }
 }
 
-template <typename T>
-bool parse_token(std::string_view token, T &out);
-
-template <>
-bool parse_token<unsigned long long>(std::string_view token, unsigned long long &out) {
-    const auto *begin = token.data();
-    const auto *end = token.data() + token.size();
-    auto [ptr, ec] = std::from_chars(begin, end, out);
-    return ec == std::errc{} && ptr == end;
-}
-
-bool parse_size_token(std::string_view token, size_t &out) {
-    unsigned long long value = 0;
-    if (!parse_token(token, value))
-        return false;
-    out = static_cast<size_t>(value);
-    return true;
-}
-
-bool parse_key_token(std::string_view token, uintptr_t &out) {
-    unsigned long long value = 0;
-    if (!parse_token(token, value))
-        return false;
-    out = static_cast<uintptr_t>(value);
-    return true;
-}
-
-template <>
-bool parse_token<int>(std::string_view token, int &out) {
-    const auto *begin = token.data();
-    const auto *end = token.data() + token.size();
-    auto [ptr, ec] = std::from_chars(begin, end, out);
-    return ec == std::errc{} && ptr == end;
-}
-
-template <>
-bool parse_token<double>(std::string_view token, double &out) {
-    std::string owned(token);
-    char *end = nullptr;
-    out = std::strtod(owned.c_str(), &end);
-    return end == owned.c_str() + owned.size();
-}
-
-bool parse_bool_token(std::string_view token, bool &out) {
-    int value = 0;
-    if (!parse_token(token, value))
-        return false;
-    if (value != 0 && value != 1)
-        return false;
-    out = value != 0;
-    return true;
-}
-
-std::vector<std::string_view> split_tokens(std::string_view line) {
-    std::vector<std::string_view> tokens;
-    size_t start = 0;
-    while (start < line.size()) {
-        const auto first = line.find_first_not_of(" \t\r", start);
-        if (first == std::string_view::npos)
-            break;
-        const auto last = line.find_first_of(" \t\r", first);
-        if (last == std::string_view::npos) {
-            tokens.emplace_back(line.substr(first));
-            break;
-        }
-        tokens.emplace_back(line.substr(first, last - first));
-        start = last + 1;
-    }
-    return tokens;
-}
-
 void append_box(std::ostringstream &out, const KartaCore::Box &box) {
     out << box.x << ' ' << box.y << ' ' << box.w << ' ' << box.h;
 }
@@ -120,6 +54,8 @@ bool parse_box(const std::vector<std::string_view> &tokens, size_t index, KartaC
 
 std::string serialize_repository(const RepositorySnapshot &snapshots) {
     std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
     out << "VERSION " << kFormatVersion << '\n';
 
     std::vector<int> workspaceIds;
@@ -163,21 +99,57 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
     std::istringstream input{std::string(data)};
     std::string line;
 
+    size_t remainingLines = count_lines(data);
     bool sawVersion = false;
     int formatVersion = 0;
     KartaSnapshot *currentKarta = nullptr;
     LaneSnapshot *currentLane = nullptr;
     StackSnapshot *currentStack = nullptr;
+    size_t expectedLanes = 0;
+    size_t expectedStacks = 0;
+    size_t expectedWindows = 0;
     int retiredReorder = 0;
 
+    const auto finish_stack = [&]() -> bool {
+        if (currentStack && currentStack->windows.size() != expectedWindows)
+            return false;
+        currentStack = nullptr;
+        expectedWindows = 0;
+        return true;
+    };
+
+    const auto finish_lane = [&]() -> bool {
+        if (!finish_stack())
+            return false;
+        if (currentLane && currentLane->stacks.size() != expectedStacks)
+            return false;
+        currentLane = nullptr;
+        expectedStacks = 0;
+        return true;
+    };
+
+    const auto finish_karta = [&]() -> bool {
+        if (!finish_lane())
+            return false;
+        if (currentKarta && currentKarta->lanes.size() != expectedLanes)
+            return false;
+        currentKarta = nullptr;
+        expectedLanes = 0;
+        return true;
+    };
+
     while (std::getline(input, line)) {
+        if (remainingLines > 0)
+            --remainingLines;
+
         const auto tokens = split_tokens(line);
         if (tokens.empty())
             continue;
 
         if (tokens[0] == "VERSION") {
             int version = 0;
-            if (tokens.size() != 2 ||
+            if (sawVersion ||
+                tokens.size() != 2 ||
                 !parse_token(tokens[1], version) ||
                 (version != kLegacyFormatVersion &&
                  version != kGridFormatVersion &&
@@ -195,12 +167,17 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
             return std::nullopt;
 
         if (tokens[0] == "WORKSPACE") {
+            if (!finish_karta())
+                return std::nullopt;
+
             KartaSnapshot karta;
             size_t laneCount = 0;
             if ((tokens.size() != 4 && tokens.size() != 5) ||
                 !parse_token(tokens[1], karta.workspaceId) ||
                 !parse_size_token(tokens[2], karta.activeLaneIndex) ||
-                !parse_size_token(tokens[3], laneCount))
+                !parse_size_token(tokens[3], laneCount) ||
+                laneCount > remainingLines ||
+                snapshots.contains(karta.workspaceId))
                 return std::nullopt;
             if (tokens.size() == 5) {
                 if (formatVersion < kStableWindowKeyFormatVersion ||
@@ -211,16 +188,19 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
             } else {
                 karta.version = formatVersion;
             }
-            karta.lanes.reserve(laneCount);
-            currentKarta = &snapshots[karta.workspaceId];
-            *currentKarta = std::move(karta);
-            currentLane = nullptr;
-            currentStack = nullptr;
+            karta.lanes.reserve(std::min(laneCount, kMaxReserveHint));
+            const auto [it, inserted] = snapshots.emplace(karta.workspaceId, std::move(karta));
+            if (!inserted)
+                return std::nullopt;
+            currentKarta = &it->second;
+            expectedLanes = laneCount;
             continue;
         }
 
         if (tokens[0] == "LANE") {
-            if (!currentKarta)
+            if (!currentKarta || !finish_lane())
+                return std::nullopt;
+            if (currentKarta->lanes.size() >= expectedLanes)
                 return std::nullopt;
 
             LaneSnapshot lane;
@@ -230,17 +210,20 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
                 !parse_token(tokens[2], retiredReorder) ||
                 !parse_bool_token(tokens[3], lane.ephemeral) ||
                 !parse_size_token(tokens[4], lane.activeStackIndex) ||
-                !parse_size_token(tokens[5], stackCount))
+                !parse_size_token(tokens[5], stackCount) ||
+                stackCount > remainingLines)
                 return std::nullopt;
-            lane.stacks.reserve(stackCount);
+            lane.stacks.reserve(std::min(stackCount, kMaxReserveHint));
             currentKarta->lanes.push_back(std::move(lane));
             currentLane = &currentKarta->lanes.back();
-            currentStack = nullptr;
+            expectedStacks = stackCount;
             continue;
         }
 
         if (tokens[0] == "STACK") {
-            if (!currentLane)
+            if (!currentLane || !finish_stack())
+                return std::nullopt;
+            if (currentLane->stacks.size() >= expectedStacks)
                 return std::nullopt;
 
             StackSnapshot stack;
@@ -253,18 +236,20 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
                 !parse_box(tokens, 5, stack.geom) ||
                 !parse_box(tokens, 9, stack.memGeom) ||
                 !parse_key_token(tokens[13], stack.activeWindowKey) ||
-                !parse_size_token(tokens[14], windowCount))
+                !parse_size_token(tokens[14], windowCount) ||
+                windowCount > remainingLines)
                 return std::nullopt;
             if (formatVersion < kVisibleStackWidthFormatVersion)
                 stack.width = visible_stack_width_from_legacy(stack.width);
-            stack.windows.reserve(windowCount);
+            stack.windows.reserve(std::min(windowCount, kMaxReserveHint));
             currentLane->stacks.push_back(std::move(stack));
             currentStack = &currentLane->stacks.back();
+            expectedWindows = windowCount;
             continue;
         }
 
         if (tokens[0] == "WINDOW") {
-            if (!currentStack)
+            if (!currentStack || currentStack->windows.size() >= expectedWindows)
                 return std::nullopt;
 
             WindowSnapshot window;
@@ -283,17 +268,15 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
         // Older files may still carry state from the removed kartagrid
         // layout. Accept those lines so lane state from the same file restores.
         if (tokens[0] == "GRID" || tokens[0] == "GRIDITEM") {
-            if (!currentKarta || formatVersion < kGridFormatVersion)
+            if (!currentKarta || formatVersion < kGridFormatVersion || !finish_lane())
                 return std::nullopt;
-            currentLane = nullptr;
-            currentStack = nullptr;
             continue;
         }
 
         return std::nullopt;
     }
 
-    if (!sawVersion)
+    if (!sawVersion || !finish_karta())
         return std::nullopt;
 
     return snapshots;

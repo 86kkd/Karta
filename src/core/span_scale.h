@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 #include "core/linked_list.h"
 
 namespace KartaCore {
@@ -11,20 +13,29 @@ bool scale_range_to_span(ListNode<T> *from,
                          double targetSpan,
                          GetSpanFn &&getSpan,
                          SetSpanFn &&setSpan) {
-    if (!from || !to || targetSpan <= 0.0)
+    if (!from || !to || !std::isfinite(targetSpan) || targetSpan <= 0.0)
         return false;
 
     double totalSpan = 0.0;
+    bool reachedTo = false;
     for (auto *node = from; node != nullptr; node = node->next()) {
-        totalSpan += getSpan(node);
-        if (node == to)
+        const double span = getSpan(node);
+        if (!std::isfinite(span) || span < 0.0)
+            return false;
+        totalSpan += span;
+        if (node == to) {
+            reachedTo = true;
             break;
+        }
     }
 
-    if (totalSpan <= 0.0)
+    if (!reachedTo || !std::isfinite(totalSpan) || totalSpan <= 0.0)
         return false;
 
-    const auto scale = targetSpan / totalSpan;
+    const double scale = targetSpan / totalSpan;
+    if (!std::isfinite(scale) || scale <= 0.0)
+        return false;
+
     for (auto *node = from; node != nullptr; node = node->next()) {
         setSpan(node, getSpan(node) * scale);
         if (node == to)

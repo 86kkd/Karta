@@ -1,7 +1,5 @@
 #include "core.h"
 
-#include <hyprland/src/Compositor.hpp>
-
 namespace KartaCore {
 
 // Return null if target doesn't carry a window yet.
@@ -21,39 +19,50 @@ void Marks::reset() {
 
 // Add or replace bookmark name with the provided window.
 void Marks::add(PHLWINDOW window, const std::string &name) {
-    const auto mark = marks.find(name);
-    if (mark != marks.end()) {
-        mark->second = window;
+    if (!window || name.empty())
         return;
-    }
-    marks[name] = window;
+
+    marks.insert_or_assign(name, window);
 }
 
 // Delete bookmark by name only.
 void Marks::del(const std::string &name) {
-    const auto mark = marks.find(name);
-    if (mark != marks.end()) {
-        marks.erase(mark);
-    }
+    if (name.empty())
+        return;
+
+    marks.erase(name);
 }
 
-// Remove every mark that points at the closed/unmanaged window.
+// Remove every mark that points at the closed/unmanaged window, pruning
+// expired weak references along the way.
 void Marks::remove(PHLWINDOW window) {
-    for(auto it = marks.begin(); it != marks.end();) {
-        if (it->second.lock() == window)
+    if (!window)
+        return;
+
+    for (auto it = marks.begin(); it != marks.end();) {
+        const auto locked = it->second.lock();
+        if (!locked || locked == window)
             it = marks.erase(it);
         else
-            it++;
+            ++it;
     }
 }
 
 // Resolve bookmark name to a live window handle.
 PHLWINDOW Marks::visit(const std::string &name) {
+    if (name.empty())
+        return nullptr;
+
     const auto mark = marks.find(name);
-    if (mark != marks.end()) {
-        return mark->second.lock();
+    if (mark == marks.end())
+        return nullptr;
+
+    auto window = mark->second.lock();
+    if (!window) {
+        marks.erase(mark);
+        return nullptr;
     }
-    return nullptr;
+    return window;
 }
 
 ServiceSlot<Marks>& marksSlot() {

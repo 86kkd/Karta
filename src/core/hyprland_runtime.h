@@ -1,5 +1,9 @@
 #pragma once
 
+#include <cstdint>
+#include <limits>
+#include <vector>
+
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
@@ -21,7 +25,7 @@ inline WORKSPACEID workspaceId(PHLWORKSPACE workspace) {
     if (const auto* numbered = std::get_if<Workspace::SWorkspaceNumberedID>(&id))
         return static_cast<WORKSPACEID>(numbered->value);
 
-    uint64_t hash = 1469598103934665603ULL;
+    uint64_t hash = 14695981039346656037ULL;
     for (const unsigned char byte : workspace->addressableName()) {
         hash ^= byte;
         hash *= 1099511628211ULL;
@@ -30,10 +34,18 @@ inline WORKSPACEID workspaceId(PHLWORKSPACE workspace) {
 }
 
 inline PHLWORKSPACE workspaceById(WORKSPACEID id) {
-    if (id >= 0)
-        return State::workspaceState()->query().numbered(Workspace::SWorkspaceNumberedID(static_cast<Workspace::WorkspaceIDContainer>(id))).run();
+    if (id == WORKSPACE_INVALID || id == 0 ||
+        id > static_cast<WORKSPACEID>(std::numeric_limits<uint32_t>::max()))
+        return nullptr;
 
-    for (const auto& workspaceRef : State::workspaceState()->workspaceRefs()) {
+    const auto& workspaceState = State::workspaceState();
+    if (!workspaceState)
+        return nullptr;
+
+    if (id > 0)
+        return workspaceState->query().numbered(Workspace::SWorkspaceNumberedID(static_cast<Workspace::WorkspaceIDContainer>(id))).run();
+
+    for (const auto& workspaceRef : workspaceState->workspaceRefs()) {
         const auto workspace = workspaceRef.lock();
         if (workspaceId(workspace) == id)
             return workspace;
@@ -42,7 +54,8 @@ inline PHLWORKSPACE workspaceById(WORKSPACEID id) {
 }
 
 inline PHLMONITOR monitorById(MONITORID id) {
-    return State::monitorState()->query().id(id).run();
+    const auto& monitorState = State::monitorState();
+    return monitorState ? monitorState->query().id(id).run() : nullptr;
 }
 
 inline WORKSPACEID activeWorkspaceId(PHLMONITOR monitor) {
@@ -54,44 +67,55 @@ inline WORKSPACEID activeSpecialWorkspaceId(PHLMONITOR monitor) {
 }
 
 inline PHLMONITOR monitorFromCursor() {
-    return State::monitorState()->query().vec(Pointer::mgr()->position()).run();
+    const auto& monitorState = State::monitorState();
+    const auto& pointerMgr = Pointer::mgr();
+    if (!monitorState || !pointerMgr)
+        return nullptr;
+    return monitorState->query().vec(pointerMgr->position()).run();
 }
 
 // Keyboard focus is independent of pointer position when cursor.no_warps is
 // enabled. Use the pointer only before Hyprland has established keyboard focus.
 inline PHLMONITOR monitorForKeyboardAction() {
-    if (const auto monitor = Desktop::focusState()->monitor())
-        return monitor;
+    if (const auto focusState = Desktop::focusState()) {
+        if (const auto monitor = focusState->monitor())
+            return monitor;
+    }
     return monitorFromCursor();
 }
 
 inline PHLMONITOR monitorInDirection(PHLMONITOR source, Math::eDirection direction) {
-    if (!source)
+    const auto& monitorState = State::monitorState();
+    if (!source || !monitorState)
         return nullptr;
-    return State::monitorState()->query().inDirection(direction).relativeTo(source).run();
+    return monitorState->query().inDirection(direction).relativeTo(source).run();
 }
 
 inline PHLMONITOR monitorInDirection(Math::eDirection direction) {
-    auto source = Desktop::focusState()->monitor();
-    if (!source)
-        source = monitorFromCursor();
-    return monitorInDirection(source, direction);
+    return monitorInDirection(monitorForKeyboardAction(), direction);
 }
 
 inline const std::vector<PHLMONITOR>& monitors() {
-    return State::monitorState()->monitors();
+    static const std::vector<PHLMONITOR> empty;
+    const auto& monitorState = State::monitorState();
+    return monitorState ? monitorState->monitors() : empty;
 }
 
 inline const std::vector<PHLWORKSPACEREF>& workspaces() {
-    return State::workspaceState()->workspaceRefs();
+    static const std::vector<PHLWORKSPACEREF> empty;
+    const auto& workspaceState = State::workspaceState();
+    return workspaceState ? workspaceState->workspaceRefs() : empty;
 }
 
 inline const std::vector<PHLWINDOW>& windows() {
-    return Desktop::windowState()->windows();
+    static const std::vector<PHLWINDOW> empty;
+    const auto& windowState = Desktop::windowState();
+    return windowState ? windowState->windows() : empty;
 }
 
 inline bool isWindowActive(PHLWINDOW window) {
-    return Desktop::focusState()->isWindowActive(window);
+    const auto focusState = Desktop::focusState();
+    return window && focusState && focusState->isWindowActive(window);
 }
 
 inline WORKSPACEID windowWorkspaceId(PHLWINDOW window) {
@@ -120,17 +144,20 @@ inline void setWindowGeometry(PHLWINDOW window, const Vector2D& position, const 
 }
 
 inline bool workspaceHasFullscreen(PHLWORKSPACE workspace) {
-    return workspace && Fullscreen::controller()->hasFullscreen(workspace);
+    const auto& controller = Fullscreen::controller();
+    return workspace && controller && controller->hasFullscreen(workspace);
 }
 
 inline bool windowIsFullscreen(PHLWINDOW window) {
-    return window && Fullscreen::controller()->isFullscreen(window);
+    const auto& controller = Fullscreen::controller();
+    return window && controller && controller->isFullscreen(window);
 }
 
 inline Fullscreen::eFullscreenMode workspaceFullscreenMode(PHLWORKSPACE workspace) {
-    if (!workspace)
+    const auto& controller = Fullscreen::controller();
+    if (!workspace || !controller)
         return Fullscreen::FSMODE_NONE;
-    return Fullscreen::controller()->getFullscreenModes(workspace).internal;
+    return controller->getFullscreenModes(workspace).internal;
 }
 
 } // namespace KartaCore::HyprlandRuntime

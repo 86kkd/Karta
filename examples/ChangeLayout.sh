@@ -37,13 +37,6 @@ is_lua_provider() {
   [ "${CONFIG_PROVIDER:-}" = "lua" ]
 }
 
-trim() {
-  local value="$*"
-  value="${value#"${value%%[![:space:]]*}"}"
-  value="${value%"${value##*[![:space:]]}"}"
-  printf '%s' "$value"
-}
-
 lua_quote() {
   local value="$1"
   value="${value//\\/\\\\}"
@@ -52,94 +45,14 @@ lua_quote() {
   printf '"%s"' "$value"
 }
 
-old_keyseq_to_lua() {
-  local mods
-  local key
-  local part
-  local result=""
-  mods="$(trim "${1:-}")"
-  key="$(trim "${2:-}")"
-  mods="${mods//+/ }"
-
-  for part in $mods; do
-    if [ -n "$result" ]; then
-      result+=" + "
-    fi
-    result+="$part"
-  done
-
-  if [ -n "$result" ]; then
-    result+=" + "
-  fi
-  result+="$key"
-
-  printf '%s' "$result"
-}
-
 unbind_compat() {
   local spec="$1"
-
-  if is_lua_provider; then
-    local mods
-    local key
-    local keyseq
-    IFS=, read -r mods key <<< "$spec"
-    keyseq="$(old_keyseq_to_lua "$mods" "$key")"
-    hyprctl eval "hl.unbind($(lua_quote "$keyseq"))" >/dev/null || true
-  else
-    hyprctl keyword unbind "$spec" || true
-  fi
+  hyprctl keyword unbind "$spec" || true
 }
 
 bindd_compat() {
   local spec="$1"
-
-  if is_lua_provider; then
-    local mods
-    local key
-    local desc
-    local dispatcher
-    local arg
-    local keyseq
-    local dispatch_expr
-
-    IFS=, read -r mods key desc dispatcher arg <<< "$spec"
-    mods="$(trim "$mods")"
-    key="$(trim "$key")"
-    desc="$(trim "$desc")"
-    dispatcher="$(trim "$dispatcher")"
-    arg="$(trim "${arg:-}")"
-    keyseq="$(old_keyseq_to_lua "$mods" "$key")"
-
-    if [ "$dispatcher" = "exec" ]; then
-      dispatch_expr="hl.dsp.exec_cmd($(lua_quote "$arg"))"
-    elif [ "$dispatcher" = "movefocus" ]; then
-      dispatch_expr="hl.dsp.focus({ direction = $(lua_quote "$arg") })"
-    elif [ "$dispatcher" = "karta:movefocus" ]; then
-      dispatch_expr="function() hl.plugin.karta.move_focus($(lua_quote "$arg")) end"
-    elif [ "$dispatcher" = "movewindow" ]; then
-      dispatch_expr="hl.dsp.window.move({ direction = $(lua_quote "$arg") })"
-    elif [ "$dispatcher" = "karta:movewindow" ]; then
-      dispatch_expr="function() hl.plugin.karta.move_window($(lua_quote "$arg")) end"
-    elif [ "$dispatcher" = "karta:focusmonitor" ]; then
-      dispatch_expr="function() hl.plugin.karta.focus_monitor($(lua_quote "$arg")) end"
-    elif [ "$dispatcher" = "karta:togglefullscreen" ]; then
-      dispatch_expr='function() hl.plugin.karta.toggle_fullscreen() end'
-    elif [ "$dispatcher" = "karta:toggleoverview" ]; then
-      dispatch_expr='function() hl.plugin.karta.toggle_overview() end'
-    elif [ "$dispatcher" = "fullscreenstate" ]; then
-      dispatch_expr='hl.dsp.window.fullscreen_state({ internal = 2, client = 0, action = "toggle" })'
-    elif [ "$dispatcher" = "layoutmsg" ]; then
-      dispatch_expr="hl.dsp.layout($(lua_quote "$arg"))"
-    else
-      printf 'Unsupported Lua dispatcher: %s %s\n' "$dispatcher" "$arg" >&2
-      return 1
-    fi
-
-    hyprctl eval "hl.bind($(lua_quote "$keyseq"), $dispatch_expr, { description = $(lua_quote "$desc") })" >/dev/null
-  else
-    hyprctl keyword bindd "$spec"
-  fi
+  hyprctl keyword bindd "$spec"
 }
 
 set_layout_compat() {
@@ -267,11 +180,6 @@ esac
 # Reinstall after every layout change, including init. The module removes
 # conflicting defaults in karta and restores native actions in other layouts.
 if is_lua_provider; then
-  bindings_path="$HOME/.config/hypr/lua/karta-layout.lua"
-  if [ ! -f "$bindings_path" ]; then
-    printf 'Missing karta layout bindings: %s\n' "$bindings_path" >&2
-    exit 1
-  fi
   bindings_result=$(hyprctl eval "dofile($(lua_quote "$bindings_path"))")
   if [ "$bindings_result" != "ok" ]; then
     printf '%s\n' "$bindings_result" >&2

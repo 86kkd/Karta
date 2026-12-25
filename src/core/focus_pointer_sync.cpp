@@ -21,15 +21,41 @@ void cancel() {
     ++generation;
     pending.reset();
 }
+
+bool warpToWindowCenter(PHLWINDOW window) {
+    const auto& pointerMgr = Pointer::mgr();
+    if (!window || !pointerMgr)
+        return false;
+
+    const auto size = HyprlandRuntime::windowSize(window);
+    const auto center = HyprlandRuntime::windowPosition(window) + size * 0.5;
+    if (size.x <= 0 || size.y <= 0 || !std::isfinite(center.x) || !std::isfinite(center.y))
+        return false;
+
+    // Position-only warp bypasses no_warps without generating input activity
+    // that would wake a hidden cursor or reset its inactivity timer.
+    pointerMgr->warpTo(center);
+    return true;
+}
 }
 
 void initialize() {
-    mouseMove = Event::bus()->m_events.input.mouse.move.listen([](Vector2D position, Event::SCallbackInfo&) {
+    const auto& eventBus = Event::bus();
+    if (!eventBus)
+        return;
+
+    mouseMove = eventBus->m_events.input.mouse.move.listen([](Vector2D position, Event::SCallbackInfo&) {
+        if (!pending)
+            return;
         // Refocus may emit a move notification at unchanged coordinates.
         if (position != requestedPointer)
             cancel();
     });
-    mouseButton = Event::bus()->m_events.input.mouse.button.listen([](IPointer::SButtonEvent, Event::SCallbackInfo&) { cancel(); });
+    mouseButton = eventBus->m_events.input.mouse.button.listen([](IPointer::SButtonEvent, Event::SCallbackInfo&) {
+        if (!pending)
+            return;
+        cancel();
+    });
 }
 
 void shutdown() {
@@ -43,23 +69,27 @@ void request(PHLWINDOW window, Policy policy) {
     if (!window || policy == Policy::Preserve)
         return;
 
+    const auto& pointerMgr = Pointer::mgr();
+    if (!pointerMgr || !g_pEventLoopManager)
+        return;
+
     // Both navigation and mapping must wait for committed target geometry.
     // Never force focus here: compositor no-focus rules remain authoritative.
     const auto ticket = generation;
-    const auto pointer = Pointer::mgr()->position();
+    const auto pointer = pointerMgr->position();
     requestedPointer = pointer;
     pending = g_pEventLoopManager->doLaterLock([weak = PHLWINDOWREF(window), ticket, pointer] {
+        if (ticket != generation)
+            return;
         const auto target = weak.lock();
-        if (ticket != generation || !target || !HyprlandRuntime::isWindowActive(target) ||
-            Pointer::mgr()->position() != pointer)
+        const auto expectedPointer = pointer;
+        pending.reset();
+
+        const auto& mgr = Pointer::mgr();
+        if (!target || !mgr || !HyprlandRuntime::isWindowActive(target) ||
+            mgr->position() != expectedPointer)
             return;
-        const auto size = HyprlandRuntime::windowSize(target);
-        const auto center = HyprlandRuntime::windowPosition(target) + size * 0.5;
-        if (size.x <= 0 || size.y <= 0 || !std::isfinite(center.x) || !std::isfinite(center.y))
-            return;
-        // Position-only warp bypasses no_warps without generating input activity
-        // that would wake a hidden cursor or reset its inactivity timer.
-        Pointer::mgr()->warpTo(center);
+        (void)warpToWindowCenter(target);
     });
 }
 
@@ -68,30 +98,35 @@ void requestMonitor(PHLMONITOR monitor, Policy policy) {
     if (!monitor || policy == Policy::Preserve)
         return;
 
+    const auto& pointerMgr = Pointer::mgr();
+    if (!pointerMgr || !g_pEventLoopManager)
+        return;
+
     const auto ticket = generation;
-    const auto pointer = Pointer::mgr()->position();
+    const auto pointer = pointerMgr->position();
     requestedPointer = pointer;
     pending = g_pEventLoopManager->doLaterLock([weak = PHLMONITORREF(monitor), ticket, pointer] {
+        if (ticket != generation)
+            return;
         const auto target = weak.lock();
-        if (ticket != generation || !target || Desktop::focusState()->monitor() != target ||
-            Pointer::mgr()->position() != pointer)
+        const auto expectedPointer = pointer;
+        pending.reset();
+
+        const auto focusState = Desktop::focusState();
+        const auto& mgr = Pointer::mgr();
+        if (!target || !focusState || !mgr || focusState->monitor() != target ||
+            mgr->position() != expectedPointer)
             return;
 
-        if (const auto active = Desktop::focusState()->window();
-            active && active->monitorID() == target->m_id) {
-            const auto size = HyprlandRuntime::windowSize(active);
-            const auto center = HyprlandRuntime::windowPosition(active) + size * 0.5;
-            if (size.x > 0 && size.y > 0 && std::isfinite(center.x) && std::isfinite(center.y)) {
-                Pointer::mgr()->warpTo(center);
-                return;
-            }
-        }
+        if (const auto active = focusState->window();
+            active && active->monitorID() == target->m_id && warpToWindowCenter(active))
+            return;
 
         const auto box = KartaCore::logical_monitor_box(target);
         const Vector2D center{box.x + box.w * 0.5, box.y + box.h * 0.5};
         if (box.w <= 0 || box.h <= 0 || !std::isfinite(center.x) || !std::isfinite(center.y))
             return;
-        Pointer::mgr()->warpTo(center);
+        mgr->warpTo(center);
     });
 }
 }

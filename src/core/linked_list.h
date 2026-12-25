@@ -57,14 +57,14 @@ public:
         clear();
     }
     void clear() {
-        auto node = m_last;
+        auto node = std::exchange(m_last, nullptr);
+        m_first = nullptr;
+        m_size = 0;
         while (node) {
             auto prev = node->prev();
             delete node;
             node = prev;
         }
-        m_size = 0;
-        m_first = m_last = nullptr;
     }
 
     ListNode<T> *first() const { return m_first; }
@@ -154,8 +154,11 @@ public:
         } else {
             m_last = it->m_prev;
         }
+        it->m_prev = nullptr;
+        it->m_next = nullptr;
+        if (m_size > 0)
+            --m_size;
         delete it;
-        --m_size;
     }
 
     T extract(ListNode<T> *it) {

@@ -4,8 +4,6 @@
  */
 #include "plugin/dispatch/shared.h"
 
-#include <lua.hpp>
-
 #include "core/core.h"
 #include "layout/karta/internal.h"
 
@@ -14,28 +12,28 @@ namespace {
 
 // toggleoverview: enter or accept the global logical overview session.
 void dispatch_toggleoverview(std::string arg) {
-    auto& overview = overviewSessionForDispatch();
+    const auto action = firstDispatchArg(arg);
 
-    if (isOverviewCancelArg(arg)) {
-        if (overview.active())
-            overview.close(false);
+    if (isOverviewCancelArg(action)) {
+        closeOverviewIfActive(false);
         return;
     }
 
-    if (isOverviewAcceptArg(arg)) {
-        if (overview.active())
-            overview.close(true);
-        else
-            overview.open();
+    if (isOverviewAcceptArg(action)) {
+        closeOverviewIfActive(true);
         return;
     }
 
+    auto& overview = Overview::session();
     if (overview.active()) {
+        overview.markInputHandled();
         overview.close(true);
         return;
     }
 
     overview.open();
+    if (overview.active())
+        overview.markInputHandled();
 }
 
 // canceloverview: leave the global overview session without accepting.
@@ -46,6 +44,11 @@ void dispatch_canceloverview(std::string arg) {
 
 // marksadd <name>: save focused window under a named mark.
 void dispatch_marksadd(std::string arg) {
+    if (arg.empty()) {
+        spdlog::warn("dispatch_marksadd: empty mark name");
+        return;
+    }
+
     withWorkspaceLayout([&](KartaLayout& layout, int workspace) {
         (void)workspace;
         const auto candidate = layout.getNextCandidate(nullptr);
@@ -61,8 +64,18 @@ void dispatch_marksdelete(std::string arg) {
 
 // marksvisit <name>: focus and activate the marked window if present.
 void dispatch_marksvisit(std::string arg) {
-    if (const auto window = KartaCore::marksRegistry().visit(arg))
-        (void)KartaLayoutInternal::switch_to_window(window, false);
+    if (arg.empty())
+        return;
+
+    const auto window = KartaCore::marksRegistry().visit(arg);
+    if (!window)
+        return;
+
+    if (Overview::sessionSlot().hasInstance() && Overview::session().active()) {
+        Overview::session().markInputHandled();
+        Overview::session().dismiss();
+    }
+    (void)KartaLayoutInternal::switch_to_window(window, false);
 }
 
 // marksreset: clear all marks.
@@ -71,52 +84,28 @@ void dispatch_marksreset(std::string arg) {
     KartaCore::marksRegistry().reset();
 }
 
-} // namespace
-
-namespace {
-
-std::string luaStringArg(lua_State* state) {
-    if (lua_gettop(state) < 1 || !lua_isstring(state, 1))
-        return {};
-
-    size_t length = 0;
-    const char* value = lua_tolstring(state, 1, &length);
-    return value ? std::string(value, length) : std::string();
-}
-
 int lua_toggle_overview(lua_State* state) {
-    dispatch_toggleoverview(luaStringArg(state));
-    return 0;
+    return runLuaCallback("toggle_overview", state, dispatch_toggleoverview);
 }
 
 int lua_cancel_overview(lua_State* state) {
-    dispatch_canceloverview(luaStringArg(state));
-    return 0;
+    return runLuaCallback("cancel_overview", state, dispatch_canceloverview);
 }
 
 int lua_marks_add(lua_State* state) {
-    dispatch_marksadd(luaStringArg(state));
-    return 0;
+    return runLuaCallback("marks_add", state, dispatch_marksadd);
 }
 
 int lua_marks_delete(lua_State* state) {
-    dispatch_marksdelete(luaStringArg(state));
-    return 0;
+    return runLuaCallback("marks_delete", state, dispatch_marksdelete);
 }
 
 int lua_marks_visit(lua_State* state) {
-    dispatch_marksvisit(luaStringArg(state));
-    return 0;
+    return runLuaCallback("marks_visit", state, dispatch_marksvisit);
 }
 
 int lua_marks_reset(lua_State* state) {
-    dispatch_marksreset(luaStringArg(state));
-    return 0;
-}
-
-void registerLuaFunction(const char* name, PLUGIN_LUA_FN function) {
-    if (!HyprlandAPI::addLuaFunction(PHANDLE, "karta", name, function))
-        spdlog::warn("failed to register Lua function hl.plugin.karta.{}", name);
+    return runLuaCallback("marks_reset", state, dispatch_marksreset);
 }
 
 } // namespace

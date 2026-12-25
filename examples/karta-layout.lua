@@ -9,10 +9,10 @@ local function bind(key, action, description)
   hl.bind(key, action, { description = description })
 end
 
-local function switch(key, karta, native)
+local function switch(key, target, native)
   bind(key, function()
     if karta() then
-      hl.plugin.karta.switch_workspace(karta)
+      hl.plugin.karta.switch_workspace(target)
     else
       hl.dispatch(hl.dsp.focus({ workspace = native }))
     end

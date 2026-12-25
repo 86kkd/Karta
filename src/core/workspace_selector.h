@@ -5,6 +5,7 @@
 #pragma once
 
 #include <string>
+#include <variant>
 
 #include "hyprland_runtime.h"
 
@@ -14,10 +15,14 @@ inline std::string workspace_selector(PHLWORKSPACE workspace) {
     if (!workspace)
         return {};
 
-    if (!workspace->displayName().empty())
-        return workspace->displayName();
+    if (!workspace->addressableName().empty())
+        return workspace->addressableName();
 
-    return std::to_string(KartaCore::HyprlandRuntime::workspaceId(workspace));
+    const auto id = workspace->id();
+    if (const auto* numbered = std::get_if<Workspace::SWorkspaceNumberedID>(&id))
+        return std::to_string(numbered->value);
+
+    return {};
 }
 
 } // namespace KartaCore

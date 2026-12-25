@@ -74,10 +74,35 @@ for _, mode in ipairs({'karta', 'karta', 'master', 'dwindle', 'karta'}) do
     end
   end
   if mode == 'karta' then
+    press('SUPER + tab', 'switch_workspace', 'r')
+    press('SUPER + SHIFT + tab', 'switch_workspace', 'l')
+    press('SUPER + mouse_down', 'switch_workspace', 'r')
+    press('SUPER + mouse_up', 'switch_workspace', 'l')
+    for number = 1, 10 do
+      local code = 'code:' .. tostring(number + 9)
+      press('SUPER + ' .. code, 'switch_workspace', tostring(number))
+      for _, mods in ipairs({'SHIFT', 'CTRL'}) do
+        calls = {}
+        bindings[normalize('SUPER + ' .. mods .. ' + ' .. code)][1].action()
+        assert(#calls == 0, 'SUPER + ' .. mods .. ' + ' .. code .. ': expected no-op in karta')
+      end
+    end
     press('SUPER + I', 'toggle_overview')
     press('SUPER + F', 'toggle_fullscreen')
-    calls = {}; bindings[normalize('SUPER + SHIFT + code:10')][1].action(); assert(#calls == 0)
   else
+    assert(press('SUPER + tab', 'focus').workspace == 'm+1')
+    assert(press('SUPER + SHIFT + tab', 'focus').workspace == 'm-1')
+    assert(press('SUPER + mouse_down', 'focus').workspace == 'e+1')
+    assert(press('SUPER + mouse_up', 'focus').workspace == 'e-1')
+    for number = 1, 10 do
+      local code = 'code:' .. tostring(number + 9)
+      local expected = tostring(number)
+      assert(press('SUPER + ' .. code, 'focus').workspace == expected)
+      local shiftMove = press('SUPER + SHIFT + ' .. code, 'move')
+      assert(shiftMove.workspace == expected and shiftMove.follow == true)
+      local ctrlMove = press('SUPER + CTRL + ' .. code, 'move')
+      assert(ctrlMove.workspace == expected and ctrlMove.follow == false)
+    end
     press('SUPER + I', 'layout', 'addmaster')
     press('SUPER + F', 'fullscreen')
     assert(press('CTRL + SHIFT + H', 'move').workspace == '-1')

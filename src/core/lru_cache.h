@@ -40,13 +40,30 @@ class LruCache {
             return;
         }
 
-        if (entries_.size() >= capacity_) {
-            index_.erase(entries_.back().first);
-            entries_.pop_back();
+        // Stage the new node so construction or index insertion failures leave
+        // entries_ and index_ completely unchanged and synchronized.
+        EntryList staged;
+        staged.emplace_front(std::move(key), std::move(value));
+
+        const auto [indexIt, inserted] = index_.emplace(staged.front().first, staged.begin());
+        if (!inserted) {
+            indexIt->second->second = std::move(staged.front().second);
+            entries_.splice(entries_.begin(), entries_, indexIt->second);
+            return;
         }
 
-        entries_.emplace_front(std::move(key), std::move(value));
-        index_.emplace(entries_.front().first, entries_.begin());
+        entries_.splice(entries_.begin(), staged, staged.begin());
+
+        if (entries_.size() > capacity_) {
+            try {
+                index_.erase(entries_.back().first);
+            } catch (...) {
+                index_.erase(indexIt);
+                entries_.pop_front();
+                throw;
+            }
+            entries_.pop_back();
+        }
     }
 
     void clear() {

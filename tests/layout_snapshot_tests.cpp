@@ -1,3 +1,4 @@
+#include <limits>
 #include <string>
 
 #include "core/karta_workspace_snapshot.h"
@@ -590,6 +591,219 @@ void test_karta_workspace_snapshot_rejects_missing_active_line() {
     expect_true(!parsed.has_value(), "karta workspace snapshot rejects missing ACTIVE line");
 }
 
+void test_layout_snapshot_hardening() {
+    using namespace KartaLayoutSnapshot;
+
+    // Full double precision round-trip.
+    {
+        RepositorySnapshot repo;
+        KartaSnapshot karta;
+        karta.workspaceId = 1;
+        LaneSnapshot lane;
+        StackSnapshot stack;
+        stack.width = 0;
+        stack.geom = {12.345678901234567, -98.76543210987654, 1920.1234567890123, 1080.9876543210987};
+        stack.memGeom = stack.geom;
+        stack.activeWindowKey = 1;
+        stack.windows.push_back({.key = 1, .heightMode = 4, .geomY = 1.1234567890123456, .geomH = 500.55555555555554, .memY = 2.2222222222222223, .memH = 333.3333333333333});
+        lane.stacks.push_back(stack);
+        karta.lanes.push_back(lane);
+        repo.emplace(1, karta);
+
+        const auto parsed = deserialize_repository(serialize_repository(repo));
+        expect_true(parsed.has_value(), "high-precision layout snapshot round trip parses");
+        if (parsed) {
+            const auto& restoredStack = parsed->at(1).lanes[0].stacks[0];
+            expect_near(restoredStack.geom.x, 12.345678901234567, 1e-13, "double x preserves max_digits10 precision");
+            expect_near(restoredStack.geom.w, 1920.1234567890123, 1e-12, "double w preserves max_digits10 precision");
+            expect_near(restoredStack.windows[0].geomY, 1.1234567890123456, 1e-14, "window geomY preserves max_digits10 precision");
+        }
+    }
+
+    // Reject NaN/Inf floats.
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "WORKSPACE 1 0 1 6\n"
+                    "LANE 0 0 0 0 1\n"
+                    "STACK 2 0 0 0 nan 0 100 100 0 0 100 100 0 0\n")
+                    .has_value(),
+                "layout snapshot rejects NaN coordinates");
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "WORKSPACE 1 0 1 6\n"
+                    "LANE 0 0 0 0 1\n"
+                    "STACK 2 0 0 0 0 0 inf 100 0 0 100 100 0 0\n")
+                    .has_value(),
+                "layout snapshot rejects Inf coordinates");
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "WORKSPACE 1 0 1 6\n"
+                    "LANE 0 0 0 0 1\n"
+                    "STACK 2 0 0 0 0 0 100 100 0 0 100 100 1 1\n"
+                    "WINDOW 1 0 0 -inf 0 100\n")
+                    .has_value(),
+                "layout snapshot rejects -Inf window geometry");
+
+    // Reject absurd declared counts (must not OOM) and count mismatches.
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "WORKSPACE 1 0 999999999999 6\n")
+                    .has_value(),
+                "layout snapshot rejects untrusted huge lane count");
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "WORKSPACE 1 0 2 6\n"
+                    "LANE 0 0 0 0 0\n")
+                    .has_value(),
+                "layout snapshot rejects fewer lanes than declared");
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "WORKSPACE 1 0 1 6\n"
+                    "LANE 0 0 0 0 0\n"
+                    "LANE 0 0 0 0 0\n")
+                    .has_value(),
+                "layout snapshot rejects more lanes than declared");
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "WORKSPACE 1 0 1 6\n"
+                    "LANE 0 0 0 0 1\n"
+                    "STACK 2 0 0 0 0 0 100 100 0 0 100 100 1 2\n"
+                    "WINDOW 1 0 0 100 0 100\n")
+                    .has_value(),
+                "layout snapshot rejects fewer windows than declared");
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "VERSION 6\n")
+                    .has_value(),
+                "layout snapshot rejects duplicate VERSION");
+    expect_true(!deserialize_repository(
+                    "VERSION 6\n"
+                    "WORKSPACE 1 0 0 6\n"
+                    "WORKSPACE 1 0 0 6\n")
+                    .has_value(),
+                "layout snapshot rejects duplicate WORKSPACE id");
+}
+
+void test_karta_workspace_snapshot_hardening() {
+    using namespace KartaRepoSnapshot;
+
+    // Duplicate headers/IDs and count mismatches / huge counts.
+    expect_true(!deserialize_repository(
+                    "VERSION 1\n"
+                    "VERSION 1\n"
+                    "ACTIVE 0\n")
+                    .has_value(),
+                "karta workspace snapshot rejects duplicate VERSION");
+    expect_true(!deserialize_repository(
+                    "VERSION 1\n"
+                    "ACTIVE 0\n"
+                    "ACTIVE 1\n")
+                    .has_value(),
+                "karta workspace snapshot rejects duplicate ACTIVE");
+    expect_true(!deserialize_repository(
+                    "VERSION 1\n"
+                    "ACTIVE 0\n"
+                    "KARTA 0 0 0 0\n"
+                    "KARTA 0 1 0 0\n")
+                    .has_value(),
+                "karta workspace snapshot rejects duplicate KARTA id");
+    expect_true(!deserialize_repository(
+                    "VERSION 1\n"
+                    "ACTIVE 0\n"
+                    "KARTA 0 0 0 999999999\n")
+                    .has_value(),
+                "karta workspace snapshot rejects untrusted huge member count");
+    expect_true(!deserialize_repository(
+                    "VERSION 1\n"
+                    "ACTIVE 0\n"
+                    "KARTA 0 0 0 2\n"
+                    "MEMBER 0 1 0\n")
+                    .has_value(),
+                "karta workspace snapshot rejects fewer MEMBER lines than declared");
+    expect_true(!deserialize_repository(
+                    "VERSION 1\n"
+                    "ACTIVE 0\n"
+                    "KARTA 0 0 0 1\n"
+                    "MEMBER 0 1 0\n"
+                    "MEMBER 1 2 0\n")
+                    .has_value(),
+                "karta workspace snapshot rejects more MEMBER lines than declared");
+
+    // sync_visible_karta matches a karta that retains disconnected monitor members.
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 1;
+        repo.kartas = {
+            {0, 0, 0, {{0, 1, false}, {1, 2, false}}, false},
+            {1, 1, 0, {{0, 3, false}, {1, 4, false}}, true},
+        };
+        expect_true(sync_visible_karta(repo, {{0, 1, false}}, 1, {1}),
+                    "sync_visible_karta matches karta with retained disconnected monitor member");
+        expect_eq(repo.activeKartaId, 0, "matched karta becomes active despite retained disconnected monitor");
+        expect_eq(repo.kartas.size(), size_t{1}, "unused ephemeral karta is recycled after disconnected-monitor match");
+    }
+
+    // fill_monitor_members clamps nextWorkspaceId >= 1, handles INT_MAX, and cleans disconnected duplicates/specials.
+    {
+        KartaWorkspaceSnapshot karta{
+            .kartaId = 1,
+            .members = {
+                {.monitorId = 5, .workspaceId = 9, .special = false},
+                {.monitorId = 5, .workspaceId = 10, .special = false},
+                {.monitorId = 6, .workspaceId = -99, .special = true},
+            },
+        };
+        expect_true(fill_monitor_members(karta, {0}, -5),
+                    "fill_monitor_members strips disconnected duplicates/specials and fills connected monitor");
+        expect_eq(karta.members.size(), size_t{2}, "disconnected duplicate and special entries are removed");
+        expect_eq(karta.members[0].monitorId, 0, "connected monitor is filled");
+        expect_true(karta.members[0].workspaceId >= 1, "allocated workspace id is always >= 1");
+        expect_eq(karta.members[1].monitorId, 5, "first ordinary disconnected member is retained");
+        expect_eq(karta.members[1].workspaceId, 9, "first ordinary disconnected member workspace is retained");
+
+        KartaWorkspaceSnapshot emptyKarta{.kartaId = 2, .members = {}};
+        expect_true(fill_monitor_members(emptyKarta, {0}, 0), "nextWorkspaceId=0 clamps to >= 1");
+        expect_eq(emptyKarta.members[0].workspaceId, 1, "clamped fresh workspace id starts at 1");
+
+        KartaWorkspaceSnapshot maxKarta{
+            .kartaId = 3,
+            .members = {{.monitorId = 0, .workspaceId = std::numeric_limits<int>::max(), .special = false}},
+        };
+        expect_true(fill_monitor_members(maxKarta, {0, 1}, std::numeric_limits<int>::max()),
+                    "INT_MAX workspaceId allocates without signed overflow");
+        expect_eq(maxKarta.members.size(), size_t{2}, "second monitor gets valid fallback id");
+        expect_true(maxKarta.members[1].workspaceId >= 1 && maxKarta.members[1].workspaceId < std::numeric_limits<int>::max(),
+                    "INT_MAX fallback workspace id is valid positive non-colliding int");
+    }
+
+    // make_members_exclusive handles INT_MAX and non-positive nextWorkspaceId safely.
+    {
+        RepositorySnapshot repo;
+        repo.kartas = {
+            {0, 0, 0, {{0, std::numeric_limits<int>::max(), false}}},
+            {1, 1, 0, {{0, std::numeric_limits<int>::max(), false}}},
+        };
+        expect_true(make_members_exclusive(repo, 0, 0), "make_members_exclusive handles INT_MAX without overflow");
+        expect_eq(repo.kartas[0].members[0].workspaceId, std::numeric_limits<int>::max(), "preferred karta keeps INT_MAX workspace");
+        expect_true(repo.kartas[1].members[0].workspaceId >= 1 && repo.kartas[1].members[0].workspaceId != std::numeric_limits<int>::max(),
+                    "duplicate INT_MAX member gets valid positive replacement");
+    }
+
+    // compact_karta_tiles handles extreme INT_MIN/INT_MAX coordinates without overflow UB.
+    {
+        RepositorySnapshot repo;
+        repo.activeKartaId = 0;
+        repo.kartas = {
+            {0, std::numeric_limits<int>::max(), 0, {{0, 1, false}}},
+            {1, std::numeric_limits<int>::min(), 0, {{0, 2, false}}},
+        };
+        expect_true(compact_karta_tiles(repo), "extreme coordinate tiles compact safely without overflow");
+        expect_eq(static_cast<int64_t>(std::llabs(static_cast<int64_t>(repo.kartas[0].tileX) - static_cast<int64_t>(repo.kartas[1].tileX))),
+                  int64_t{1},
+                  "extreme coordinate tiles become adjacent after compaction");
+    }
+}
+
 } // namespace
 
 void run_layout_snapshot_tests() {
@@ -609,4 +823,6 @@ void run_layout_snapshot_tests() {
     test_karta_members_follow_monitors();
     test_special_members_are_not_exclusive_pages();
     test_karta_workspace_snapshot_rejects_missing_active_line();
+    test_layout_snapshot_hardening();
+    test_karta_workspace_snapshot_hardening();
 }

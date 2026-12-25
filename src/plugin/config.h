@@ -1,27 +1,23 @@
 #pragma once
 
 #include <string>
+#include <utility>
 
 #include <hyprland/src/config/shared/complex/ComplexDataTypes.hpp>
 #include <hyprland/src/config/values/ConfigValues.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
+#include <spdlog/spdlog.h>
 
 namespace karta::plugin_config {
 
 inline constexpr const char*     kDefaultColumnWidth = "2";
 inline constexpr Config::INTEGER kDefaultFocusWrap = 0;
 inline constexpr Config::INTEGER kDefaultKartaMap = 1;
-#ifdef COLORS_IPC
-inline constexpr Config::INTEGER kDefaultFreeColumnBorder = 0xff9e1515;
-#endif
 
 // Plugin options live under `plugin:karta:*`.
 inline SP<Config::Values::CStringValue> columnDefaultWidthValue;
 inline SP<Config::Values::CIntValue>    focusWrapValue;
 inline SP<Config::Values::CIntValue>    kartaMapValue;
-#ifdef COLORS_IPC
-inline SP<Config::Values::CColorValue>  freeColumnBorderValue;
-#endif
 
 namespace detail {
 
@@ -33,6 +29,15 @@ ValueType resolveOption(const ConfigValuePtr& option,
     return defaultValue;
 }
 
+template <typename ConfigValuePtr>
+void registerOption(HANDLE handle, const char* name, ConfigValuePtr& slot, ConfigValuePtr value) {
+    slot = std::move(value);
+    if (!HyprlandAPI::addConfigValueV2(handle, slot)) {
+        slot.reset();
+        spdlog::warn("plugin_config: failed to register config value '{}'; using default", name);
+    }
+}
+
 } // namespace detail
 
 inline void registerConfigValues(HANDLE handle) {
@@ -40,38 +45,42 @@ inline void registerConfigValues(HANDLE handle) {
     const auto focusWrapDescription = "Whether karta focus wraps at lane and stack edges.";
     const auto kartaMapDescription = "Show the karta map after switches and during overview.";
 
-    columnDefaultWidthValue = Config::Values::makeConfigValue<Config::Values::CStringValue>(
-        "plugin:karta:column_default_width",
-        widthDescription,
-        Config::STRING{kDefaultColumnWidth},
-        {});
-    focusWrapValue = Config::Values::makeConfigValue<Config::Values::CIntValue>(
-        "plugin:karta:focus_wrap",
-        focusWrapDescription,
-        kDefaultFocusWrap,
-        Config::Values::SIntValueOptions{
-            .min = Config::INTEGER{0},
-            .max = Config::INTEGER{1},
-        });
-    kartaMapValue = Config::Values::makeConfigValue<Config::Values::CIntValue>(
+    detail::registerOption(
+        handle,
         "plugin:karta:karta_map",
-        kartaMapDescription,
-        kDefaultKartaMap,
-        Config::Values::SIntValueOptions{.min = Config::INTEGER{0}, .max = Config::INTEGER{1}});
+        kartaMapValue,
+        Config::Values::makeConfigValue<Config::Values::CIntValue>(
+            "plugin:karta:karta_map",
+            kartaMapDescription,
+            kDefaultKartaMap,
+            Config::Values::SIntValueOptions{.min = Config::INTEGER{0}, .max = Config::INTEGER{1}}));
+    detail::registerOption(
+        handle,
+        "plugin:karta:column_default_width",
+        columnDefaultWidthValue,
+        Config::Values::makeConfigValue<Config::Values::CStringValue>(
+            "plugin:karta:column_default_width",
+            widthDescription,
+            Config::STRING{kDefaultColumnWidth},
+            {}));
+    detail::registerOption(
+        handle,
+        "plugin:karta:focus_wrap",
+        focusWrapValue,
+        Config::Values::makeConfigValue<Config::Values::CIntValue>(
+            "plugin:karta:focus_wrap",
+            focusWrapDescription,
+            kDefaultFocusWrap,
+            Config::Values::SIntValueOptions{
+                .min = Config::INTEGER{0},
+                .max = Config::INTEGER{1},
+            }));
+}
 
-    HyprlandAPI::addConfigValueV2(handle, kartaMapValue);
-    HyprlandAPI::addConfigValueV2(handle, columnDefaultWidthValue);
-    HyprlandAPI::addConfigValueV2(handle, focusWrapValue);
-
-#ifdef COLORS_IPC
-    const auto freeBorderDescription = "Border color for free-sized karta columns.";
-    freeColumnBorderValue = Config::Values::makeConfigValue<Config::Values::CColorValue>(
-        "plugin:karta:col.freecolumn_border",
-        freeBorderDescription,
-        kDefaultFreeColumnBorder,
-        {});
-    HyprlandAPI::addConfigValueV2(handle, freeColumnBorderValue);
-#endif
+inline void resetConfigValues() {
+    columnDefaultWidthValue.reset();
+    focusWrapValue.reset();
+    kartaMapValue.reset();
 }
 
 inline std::string columnDefaultWidth() {
@@ -85,12 +94,5 @@ inline bool kartaMap() {
 inline bool focusWrap() {
     return detail::resolveOption(focusWrapValue, kDefaultFocusWrap) != 0;
 }
-
-#ifdef COLORS_IPC
-inline Config::CGradientValueData freeColumnBorder() {
-    return Config::CGradientValueData(
-        CHyprColor(detail::resolveOption(freeColumnBorderValue, kDefaultFreeColumnBorder)));
-}
-#endif
 
 } // namespace karta::plugin_config

@@ -4,8 +4,6 @@
  */
 #include "plugin/dispatch/shared.h"
 
-#include <lua.hpp>
-
 #include "core/core.h"
 #include "layout/karta/workspace_controller.h"
 #include "model/stack/width.h"
@@ -68,9 +66,15 @@ void dispatch_focusmonitor(std::string arg) {
         return;
     }
 
+    if (!g_pCompositor) {
+        spdlog::warn("dispatch_focusmonitor: compositor unavailable direction={}",
+                     KartaCore::direction_name(*direction));
+        return;
+    }
+
     const auto sourceMonitor = KartaCore::monitorForKeyboardAction();
     const auto monitorDirection = KartaLayoutInternal::direction_to_math(*direction);
-    if (!g_pCompositor || !sourceMonitor || !monitorDirection) {
+    if (!sourceMonitor || !monitorDirection) {
         spdlog::warn("dispatch_focusmonitor: no route direction={} source_monitor={}",
                      KartaCore::direction_name(*direction),
                      sourceMonitor ? sourceMonitor->m_id : MONITOR_INVALID);
@@ -137,115 +141,105 @@ void dispatch_togglefullscreen(std::string arg) {
     }
 }
 
-} // namespace
-
-namespace {
-
-std::string luaStringArg(lua_State* state) {
-    if (lua_gettop(state) < 1 || !lua_isstring(state, 1))
-        return {};
-
-    size_t length = 0;
-    const char* value = lua_tolstring(state, 1, &length);
-    return value ? std::string(value, length) : std::string();
-}
-
-int lua_move_focus(lua_State* state) {
-    dispatch_movefocus(luaStringArg(state));
-    return 0;
-}
-
-int lua_set_window_size(lua_State* state) {
-    dispatch_setwindowsize(luaStringArg(state));
-    return 0;
-}
-
-int lua_focus_monitor(lua_State* state) {
-    dispatch_focusmonitor(luaStringArg(state));
-    return 0;
-}
-
 // Switch kartas directly via `KartaWorkspaceController` in desktop mode, or
 // update the preview selection when Overview is already open.
-int lua_switch_workspace(lua_State* state) {
-    const auto argument = luaStringArg(state);
-    const auto direction = parsedDirectionArg(argument);
-    const int number = argument == "10" ? 10 :
-        (argument.size() == 1 && argument[0] >= '1' && argument[0] <= '9' ? argument[0] - '0' : 0);
+void dispatch_switch_workspace(std::string arg) {
+    const auto token = firstDispatchArg(arg);
+    const auto direction = KartaCore::parse_direction_arg(token);
+    const int number = token == "10" ? 10 :
+        (token.size() == 1 && token[0] >= '1' && token[0] <= '9' ? token[0] - '0' : 0);
     if (direction && *direction != Direction::Left && *direction != Direction::Right &&
-        *direction != Direction::Up && *direction != Direction::Down)
-        return 0;
-    if (!direction && number == 0)
-        return 0;
+        *direction != Direction::Up && *direction != Direction::Down) {
+        spdlog::warn("dispatch_switch_workspace: unsupported arg='{}'", arg);
+        return;
+    }
+    if (!direction && number == 0) {
+        spdlog::warn("dispatch_switch_workspace: unsupported arg='{}'", arg);
+        return;
+    }
 
     auto& overview = Overview::session();
-    spdlog::info("dispatch_switch_workspace: arg='{}' overview={}", argument, overview.active());
+    spdlog::info("dispatch_switch_workspace: arg='{}' overview={}", token, overview.active());
     if (overview.active()) {
         overview.markInputHandled();
         (void)(direction ? overview.moveKartaSelection(*direction) : overview.selectKartaNumber(number));
-        return 0;
+        return;
     }
 
     auto& controller = KartaLayoutState::workspaceController();
     (void)(direction ? controller.switchByDirection(*direction) : controller.switchByNumber(number));
-    return 0;
+}
+
+void dispatch_move_window_to_monitor(std::string arg) {
+    if (Overview::session().active())
+        return;
+    const auto direction = parsedDirectionArg(arg);
+    if (!direction || !KartaLayoutInternal::direction_to_math(*direction))
+        return;
+    if (const auto action = workspaceLayoutForAction())
+        action.layout->moveWindowToMonitor(action.workspace, *direction);
+}
+
+void dispatch_move_window_to_workspace(std::string arg) {
+    if (Overview::session().active())
+        return;
+    const auto direction = parsedDirectionArg(arg);
+    if (direction) {
+        spdlog::info("dispatch_move_window_to_workspace: arg='{}'", arg);
+        (void)KartaLayoutState::workspaceController().moveFocusedWindowToKarta(*direction);
+    }
+}
+
+void dispatch_swap_window(std::string arg) {
+    if (Overview::session().active())
+        return;
+    const auto direction = parsedDirectionArg(arg);
+    if (!direction)
+        return;
+    if (const auto action = workspaceLayoutForAction()) {
+        spdlog::info("dispatch_swapwindow: arg='{}' workspace={}", arg, action.workspace);
+        action.layout->swapWindow(action.workspace, *direction);
+    }
+}
+
+int lua_move_focus(lua_State* state) {
+    return runLuaCallback("move_focus", state, dispatch_movefocus);
+}
+
+int lua_set_window_size(lua_State* state) {
+    return runLuaCallback("set_window_size", state, dispatch_setwindowsize);
+}
+
+int lua_focus_monitor(lua_State* state) {
+    return runLuaCallback("focus_monitor", state, dispatch_focusmonitor);
+}
+
+int lua_switch_workspace(lua_State* state) {
+    return runLuaCallback("switch_workspace", state, dispatch_switch_workspace);
 }
 
 int lua_move_window(lua_State* state) {
-    dispatch_movewindow(luaStringArg(state));
-    return 0;
+    return runLuaCallback("move_window", state, dispatch_movewindow);
 }
 
 int lua_move_window_to_monitor(lua_State* state) {
-    if (Overview::session().active())
-        return 0;
-    const auto direction = parsedDirectionArg(luaStringArg(state));
-    if (!direction || !KartaLayoutInternal::direction_to_math(*direction))
-        return 0;
-    if (const auto action = workspaceLayoutForAction())
-        action.layout->moveWindowToMonitor(action.workspace, *direction);
-    return 0;
+    return runLuaCallback("move_window_to_monitor", state, dispatch_move_window_to_monitor);
 }
 
 int lua_move_window_to_workspace(lua_State* state) {
-    if (Overview::session().active())
-        return 0;
-    const auto argument = luaStringArg(state);
-    const auto direction = parsedDirectionArg(argument);
-    if (direction) {
-        spdlog::info("dispatch_move_window_to_workspace: arg='{}'", argument);
-        (void)KartaLayoutState::workspaceController().moveFocusedWindowToKarta(*direction);
-    }
-    return 0;
+    return runLuaCallback("move_window_to_workspace", state, dispatch_move_window_to_workspace);
 }
 
 int lua_swap_window(lua_State* state) {
-    if (Overview::session().active())
-        return 0;
-    const auto argument = luaStringArg(state);
-    const auto direction = parsedDirectionArg(argument);
-    if (!direction)
-        return 0;
-    if (const auto action = workspaceLayoutForAction()) {
-        spdlog::info("dispatch_swapwindow: arg='{}' workspace={}", argument, action.workspace);
-        action.layout->swapWindow(action.workspace, *direction);
-    }
-    return 0;
+    return runLuaCallback("swap_window", state, dispatch_swap_window);
 }
 
 int lua_set_mode(lua_State* state) {
-    dispatch_setmode(luaStringArg(state));
-    return 0;
+    return runLuaCallback("set_mode", state, dispatch_setmode);
 }
 
 int lua_toggle_fullscreen(lua_State* state) {
-    dispatch_togglefullscreen(luaStringArg(state));
-    return 0;
-}
-
-void registerLuaFunction(const char* name, PLUGIN_LUA_FN function) {
-    if (!HyprlandAPI::addLuaFunction(PHANDLE, "karta", name, function))
-        spdlog::warn("failed to register Lua function hl.plugin.karta.{}", name);
+    return runLuaCallback("toggle_fullscreen", state, dispatch_togglefullscreen);
 }
 
 } // namespace

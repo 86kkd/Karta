@@ -1,6 +1,7 @@
 #include "layout_math.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace KartaCore {
 
@@ -27,17 +28,15 @@ double choose_anchor_x(bool has_next, bool has_prev, double active_width, double
 
 double choose_anchor_y(bool has_next, bool has_prev, double active_height, double next_height,
                        double prev_height, const Box &visible_box) {
-    const auto base_y = visible_box.y;
-    const auto stack_to_bottom = visible_box.y + visible_box.h - active_height;
     if (has_next && active_height + next_height <= visible_box.h)
         return visible_box.y + visible_box.h - active_height - next_height;
-    if (has_next && has_prev && prev_height + active_height <= visible_box.h)
-        return visible_box.y + prev_height;
-    if (!has_next && has_prev && prev_height + active_height <= visible_box.h)
-        return visible_box.y + prev_height;
-    if (!has_next && has_prev)
-        return stack_to_bottom;
-    return base_y;
+    if (has_prev) {
+        if (prev_height + active_height <= visible_box.h)
+            return visible_box.y + prev_height;
+        if (!has_next)
+            return visible_box.y + visible_box.h - active_height;
+    }
+    return visible_box.y;
 }
 
 double center_span(double origin, double outer_span, double inner_span) {
@@ -53,7 +52,9 @@ LocalRenderInterval rendered_local_interval(double local_pos, double local_size,
 
 OverviewProjection compute_overview_projection(std::span<const OverviewRect> items,
                                                const Box &visible_box) {
-    if (items.empty())
+    if (items.empty() ||
+        !std::isfinite(visible_box.w) || !std::isfinite(visible_box.h) ||
+        visible_box.w <= 0.0 || visible_box.h <= 0.0)
         return {};
 
     Hyprutils::Math::Vector2D bmin(items.front().x0, items.front().y0);
