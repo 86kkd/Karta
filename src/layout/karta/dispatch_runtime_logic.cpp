@@ -21,6 +21,23 @@ bool is_focused_monitor(const KartaLayoutInternal::DispatcherRuntime& runtime, P
     return runtime.getFocusedMonitor() == monitor;
 }
 
+void focus_window_monitor(const KartaLayoutInternal::DispatcherRuntime& runtime, PHLWINDOW window) {
+    if (!window)
+        return;
+
+    const auto targetMonitor = runtime.getMonitorFromID(runtime.windowMonitorID(window));
+    const auto currentMonitor = runtime.getFocusedMonitor();
+    const auto targetMonitorName = runtime.monitorName(targetMonitor);
+    if (!targetMonitor || !currentMonitor || targetMonitor == currentMonitor || targetMonitorName.empty())
+        return;
+
+    spdlog::debug("switch_to_window: focusing monitor={} before window={} workspace={}",
+                  targetMonitorName,
+                  static_cast<const void*>(window.get()),
+                  runtime.windowWorkspaceID(window));
+    (void)KartaLayoutInternal::invoke_dispatcher(runtime, "focusmonitor", targetMonitorName, "focus_window_monitor");
+}
+
 } // namespace
 
 namespace KartaLayoutInternal {
@@ -78,21 +95,53 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
         return focused;
     }
 
+    if (runtime.isWorkspaceBoundToOtherMonitor(monitor, workspace, fallback_workspace_id)) {
+        spdlog::warn("{}: workspace={} is bound to another monitor, skipping focus fallback monitor={}",
+                     ctx,
+                     targetWorkspaceId,
+                     targetMonitorName);
+        return false;
+    }
+
+    const std::string workspaceArg = (workspace && !specialWorkspace && !selector.empty())
+        ? selector
+        : (!workspace && !fallbackSelector.empty() ? fallbackSelector : std::string());
+
     if (!is_focused_monitor(runtime, monitor))
         (void)invoke_dispatcher(runtime, "focusmonitor", targetMonitorName, ctx);
 
-    if (workspace && !specialWorkspace && !selector.empty())
-        (void)invoke_dispatcher(runtime, "workspace", selector, ctx);
-    else if (!workspace && !fallbackSelector.empty())
-        (void)invoke_dispatcher(runtime, "workspace", fallbackSelector, ctx);
+    const bool monitorFocusedBeforeWorkspace = is_focused_monitor(runtime, monitor);
+    if (!workspaceArg.empty())
+        (void)invoke_dispatcher(runtime, "workspace", workspaceArg, ctx);
+
+    // If the monitor was already focused before dispatching `workspace` and
+    // the workspace dispatch itself moved focus away (or bound the workspace to
+    // another monitor), abort immediately instead of ping-ponging focus 3x.
+    if ((monitorFocusedBeforeWorkspace && !is_focused_monitor(runtime, monitor)) ||
+        runtime.isWorkspaceBoundToOtherMonitor(monitor, workspace, fallback_workspace_id)) {
+        spdlog::warn("{}: workspace={} moved focus away from monitor={} (now on {}), aborting retries",
+                     ctx,
+                     targetWorkspaceId,
+                     targetMonitorName,
+                     monitor_name(runtime, runtime.getFocusedMonitor()));
+        return false;
+    }
 
     if (!is_focused_monitor(runtime, monitor)) {
         const auto retryContext = std::string(ctx).append("_retry");
         (void)invoke_dispatcher(runtime, "focusmonitor", targetMonitorName, retryContext.c_str());
-        if (workspace && !specialWorkspace && !selector.empty())
-            (void)invoke_dispatcher(runtime, "workspace", selector, retryContext.c_str());
-        else if (!workspace && !fallbackSelector.empty())
-            (void)invoke_dispatcher(runtime, "workspace", fallbackSelector, retryContext.c_str());
+        const bool monitorFocusedBeforeRetryWorkspace = is_focused_monitor(runtime, monitor);
+        if (!workspaceArg.empty())
+            (void)invoke_dispatcher(runtime, "workspace", workspaceArg, retryContext.c_str());
+        if ((monitorFocusedBeforeRetryWorkspace && !is_focused_monitor(runtime, monitor)) ||
+            runtime.isWorkspaceBoundToOtherMonitor(monitor, workspace, fallback_workspace_id)) {
+            spdlog::warn("{}: workspace={} moved focus away from monitor={} on retry (now on {}), aborting",
+                         ctx,
+                         targetWorkspaceId,
+                         targetMonitorName,
+                         monitor_name(runtime, runtime.getFocusedMonitor()));
+            return false;
+        }
     }
 
     const auto focusedMonitor = runtime.getFocusedMonitor();
@@ -112,22 +161,14 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
         return true;
     }
 
-    if (workspace && !specialWorkspace && !selector.empty()) {
+    if (!workspaceArg.empty()) {
         spdlog::warn("{}: monitor {} still not focused after attempts workspace={} target={}",
                      ctx,
                      targetMonitorName,
                      targetWorkspaceId,
                      monitor_name(runtime, focusedMonitor));
         (void)invoke_dispatcher(runtime, "focusmonitor", targetMonitorName, "focus_monitor_workspace_verify");
-        (void)invoke_dispatcher(runtime, "workspace", selector, "focus_monitor_workspace_verify");
-    } else if (!workspace && !fallbackSelector.empty()) {
-        spdlog::warn("{}: monitor {} still not focused after attempts fallback_workspace={} target={}",
-                     ctx,
-                     targetMonitorName,
-                     targetWorkspaceId,
-                     monitor_name(runtime, focusedMonitor));
-        (void)invoke_dispatcher(runtime, "focusmonitor", targetMonitorName, "focus_monitor_workspace_verify");
-        (void)invoke_dispatcher(runtime, "workspace", fallbackSelector, "focus_monitor_workspace_verify");
+        (void)invoke_dispatcher(runtime, "workspace", workspaceArg, "focus_monitor_workspace_verify");
     }
 
     const auto finalFocusedMonitor = runtime.getFocusedMonitor();
@@ -136,23 +177,6 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
     if (focused && require_monitor_focus && warp_cursor)
         runtime.warpCursorToMonitor(monitor);
     return focused;
-}
-
-void focus_window_monitor(const DispatcherRuntime& runtime, PHLWINDOW window) {
-    if (!window)
-        return;
-
-    const auto targetMonitor = runtime.getMonitorFromID(runtime.windowMonitorID(window));
-    const auto currentMonitor = runtime.getFocusedMonitor();
-    const auto targetMonitorName = runtime.monitorName(targetMonitor);
-    if (!targetMonitor || !currentMonitor || targetMonitor == currentMonitor || targetMonitorName.empty())
-        return;
-
-    spdlog::debug("switch_to_window: focusing monitor={} before window={} workspace={}",
-                  targetMonitorName,
-                  static_cast<const void*>(window.get()),
-                  runtime.windowWorkspaceID(window));
-    (void)invoke_dispatcher(runtime, "focusmonitor", targetMonitorName, "focus_window_monitor");
 }
 
 bool switch_to_window(const DispatcherRuntime& runtime, PHLWINDOW window, bool warp_cursor)

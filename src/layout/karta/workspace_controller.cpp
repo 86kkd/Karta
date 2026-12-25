@@ -156,6 +156,37 @@ bool KartaWorkspaceController::activateKarta(int kartaId,
         return lhs.monitorId < rhs.monitorId;
     });
 
+    struct SwitchedMonitor {
+        PHLMONITOR   monitor;
+        PHLWORKSPACE previousWorkspace;
+        WORKSPACEID  previousWorkspaceId = WORKSPACE_INVALID;
+    };
+    std::vector<SwitchedMonitor> switchedMonitors;
+    switchedMonitors.reserve(members.size());
+    const auto priorFocusedMonitor = KartaCore::HyprlandRuntime::monitorForKeyboardAction();
+    const auto rollback = [&]() {
+        for (auto it = switchedMonitors.rbegin(); it != switchedMonitors.rend(); ++it) {
+            if (!it->monitor || it->monitor->m_activeWorkspace == it->previousWorkspace)
+                continue;
+            (void)KartaLayoutInternal::focus_monitor_workspace(
+                it->monitor,
+                it->previousWorkspace,
+                it->previousWorkspaceId,
+                false,
+                "activate_karta_rollback");
+        }
+        if (priorFocusedMonitor &&
+            KartaCore::HyprlandRuntime::monitorForKeyboardAction() != priorFocusedMonitor) {
+            const auto ws = priorFocusedMonitor->m_activeWorkspace;
+            (void)KartaLayoutInternal::focus_monitor_workspace(
+                priorFocusedMonitor,
+                ws,
+                KartaCore::HyprlandRuntime::workspaceId(ws),
+                true,
+                "activate_karta_rollback");
+        }
+    };
+
     auto visitedSelectedMonitor = false;
     for (const auto& member : members) {
         const auto monitor = KartaCore::HyprlandRuntime::monitorById(member.monitorId);
@@ -164,17 +195,25 @@ bool KartaWorkspaceController::activateKarta(int kartaId,
 
         const auto workspace = KartaCore::HyprlandRuntime::workspaceById(member.workspaceId);
         const auto outgoingWorkspace = monitor->m_activeWorkspace;
+        const auto outgoingWorkspaceId = KartaCore::HyprlandRuntime::workspaceId(outgoingWorkspace);
         const auto outgoingOffset = outgoingWorkspace && outgoingWorkspace->m_renderOffset
             ? outgoingWorkspace->m_renderOffset->value() : Vector2D{};
         const auto selectedMember = member.monitorId == selectedMonitorId;
         const auto requireMonitorFocus = selectedMember && requireSelectedMonitorFocus;
         visitedSelectedMonitor = visitedSelectedMonitor || selectedMember;
+        switchedMonitors.push_back({
+            .monitor = monitor,
+            .previousWorkspace = outgoingWorkspace,
+            .previousWorkspaceId = outgoingWorkspaceId,
+        });
         if (!KartaLayoutInternal::focus_monitor_workspace(monitor,
                                                            workspace,
                                                            member.workspaceId,
                                                            requireMonitorFocus,
-                                                           context))
+                                                           context)) {
+            rollback();
             return false;
+        }
 
         const auto incomingWorkspace = monitor->m_activeWorkspace;
         if (sourceKarta && sourceKarta->kartaId != kartaId && incomingWorkspace &&
@@ -212,16 +251,22 @@ bool KartaWorkspaceController::activateKarta(int kartaId,
 
     const auto fallbackMember = members.front();
     const auto fallbackMonitor = KartaCore::HyprlandRuntime::monitorById(fallbackMember.monitorId);
-    if (!fallbackMonitor)
+    if (!fallbackMonitor) {
+        rollback();
         return false;
+    }
 
     const auto fallbackWorkspace = KartaCore::HyprlandRuntime::workspaceById(fallbackMember.workspaceId);
-    return KartaLayoutInternal::focus_monitor_workspace(fallbackMonitor,
-                                                         fallbackWorkspace,
-                                                         fallbackMember.workspaceId,
-                                                         true,
-                                                         context,
-                                                         true);
+    if (!KartaLayoutInternal::focus_monitor_workspace(fallbackMonitor,
+                                                       fallbackWorkspace,
+                                                       fallbackMember.workspaceId,
+                                                       requireSelectedMonitorFocus,
+                                                       context,
+                                                       requireSelectedMonitorFocus)) {
+        rollback();
+        return false;
+    }
+    return true;
 }
 
 bool KartaWorkspaceController::finalizeKartaTarget(WORKSPACEID workspaceId, const PHLWINDOW& window, bool warpCursor) const {
@@ -244,6 +289,7 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
                                                    const std::vector<SyntheticKartaWorkspace>& pending,
                                                    const char* context) {
     auto& kartaRepo = repo();
+    const auto transitionGuard = kartaRepo.beginTransition();
     if (kartaRepo.find(targetKartaId))
         kartaRepo.ensureKartaHasVisibleMembers(targetKartaId);
 
@@ -285,14 +331,15 @@ bool KartaWorkspaceController::applyDesktopSwitch(int previousKartaId,
     return finalized;
 }
 
-bool KartaWorkspaceController::switchByDirection(Direction direction) {
+template <typename PlanFn>
+bool KartaWorkspaceController::executeSwitchPlan(PlanFn&& buildPlan, const char* context) {
     auto& kartaRepo = repo();
     const int currentKartaId = kartaRepo.ensureCurrentVisibleKarta();
     if (currentKartaId < 0)
         return false;
 
     kartaRepo.refreshTemporaryKartas();
-    const auto plan = planDirectionalKartaMove(to_tile_nodes(kartaRepo.kartas()), currentKartaId, direction);
+    const auto plan = buildPlan(to_tile_nodes(kartaRepo.kartas()), currentKartaId);
     if (plan.action == KartaNavigationAction::None)
         return false;
 
@@ -306,31 +353,23 @@ bool KartaWorkspaceController::switchByDirection(Direction direction) {
         targetKartaId = pending.back().karta.kartaId;
     }
 
-    return applyDesktopSwitch(currentKartaId, preferredMonitorId, targetKartaId, pending, "switch_karta_direction");
+    return applyDesktopSwitch(currentKartaId, preferredMonitorId, targetKartaId, pending, context);
+}
+
+bool KartaWorkspaceController::switchByDirection(Direction direction) {
+    return executeSwitchPlan(
+        [direction](const auto& nodes, int currentKartaId) {
+            return planDirectionalKartaMove(nodes, currentKartaId, direction);
+        },
+        "switch_karta_direction");
 }
 
 bool KartaWorkspaceController::switchByNumber(int number) {
-    auto& kartaRepo = repo();
-    const int currentKartaId = kartaRepo.ensureCurrentVisibleKarta();
-    if (currentKartaId < 0)
-        return false;
-
-    kartaRepo.refreshTemporaryKartas();
-    const auto plan = planNumberedKartaMove(to_tile_nodes(kartaRepo.kartas()), currentKartaId, number);
-    if (plan.action == KartaNavigationAction::None)
-        return false;
-
-    const auto monitor = KartaCore::monitorForKeyboardAction();
-    const int preferredMonitorId = monitor ? static_cast<int>(monitor->m_id) : -1;
-
-    std::vector<SyntheticKartaWorkspace> pending;
-    int targetKartaId = plan.targetKartaId;
-    if (plan.action == KartaNavigationAction::CreateSynthetic) {
-        pending.push_back(kartaRepo.buildSyntheticKarta(plan.createDirection, plan.anchorKartaId));
-        targetKartaId = pending.back().karta.kartaId;
-    }
-
-    return applyDesktopSwitch(currentKartaId, preferredMonitorId, targetKartaId, pending, "switch_karta_number");
+    return executeSwitchPlan(
+        [number](const auto& nodes, int currentKartaId) {
+            return planNumberedKartaMove(nodes, currentKartaId, number);
+        },
+        "switch_karta_number");
 }
 
 bool KartaWorkspaceController::moveFocusedWindowToKarta(Direction direction) {
@@ -362,6 +401,8 @@ bool KartaWorkspaceController::moveFocusedWindowToKarta(Direction direction) {
     if (plan.action == KartaNavigationAction::None)
         return false;
 
+    const auto transitionGuard = kartaRepo.beginTransition();
+
     std::vector<SyntheticKartaWorkspace> pending;
     int targetKartaId = plan.targetKartaId;
     if (plan.action == KartaNavigationAction::CreateSynthetic) {
@@ -379,6 +420,8 @@ bool KartaWorkspaceController::moveFocusedWindowToKarta(Direction direction) {
 
     auto target = KartaCore::HyprlandRuntime::workspaceById(destMember->workspaceId);
     if (!target) {
+        if (destMember->workspaceId < 0)
+            return false;
         target = State::workspaceState()->createNumbered(
             Workspace::SWorkspaceNumberedID(static_cast<Workspace::WorkspaceIDContainer>(destMember->workspaceId)),
             monitor);

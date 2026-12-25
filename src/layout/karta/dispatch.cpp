@@ -23,8 +23,7 @@
 
 namespace {
 
-// Default production runtime backed by Hyprland globals. Tests can replace it
-// with a fake implementation through set_dispatcher_runtime_for_tests().
+// Default production runtime backed by Hyprland globals.
 class HyprlandDispatcherRuntime final : public KartaLayoutInternal::DispatcherRuntime {
 public:
     bool hasDispatcherRegistry() const override {
@@ -125,7 +124,7 @@ public:
             monitor->changeWorkspace(target, false, true, noFocus);
         }
 
-        return isWorkspaceActiveOnMonitor(monitor, workspace, fallbackWorkspaceId);
+        return isWorkspaceActiveOnMonitor(monitor, target, fallbackWorkspaceId);
     }
 
     bool isWorkspaceActiveOnMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
@@ -142,6 +141,20 @@ public:
             return KartaCore::HyprlandRuntime::activeWorkspaceId(monitor) == fallbackWorkspaceId;
 
         return true;
+    }
+
+    bool isWorkspaceBoundToOtherMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
+        if (!monitor)
+            return false;
+
+        auto target = workspace;
+        if (!target && fallbackWorkspaceId != WORKSPACE_INVALID)
+            target = KartaCore::HyprlandRuntime::workspaceById(fallbackWorkspaceId);
+        if (!target || KartaCore::HyprlandRuntime::isSpecialWorkspace(target))
+            return false;
+
+        const auto boundMonitorId = target->monitorID();
+        return boundMonitorId != MONITOR_INVALID && boundMonitorId != monitor->m_id;
     }
 
     MONITORID windowMonitorID(PHLWINDOW window) const override {
@@ -161,11 +174,9 @@ public:
     }
 };
 
-KartaLayoutInternal::DispatcherRuntime *g_dispatcherRuntimeOverride = nullptr;
-
 KartaLayoutInternal::DispatcherRuntime &dispatcher_runtime() {
     static HyprlandDispatcherRuntime runtime;
-    return g_dispatcherRuntimeOverride ? *g_dispatcherRuntimeOverride : runtime;
+    return runtime;
 }
 
 } // namespace
@@ -174,10 +185,6 @@ namespace KartaLayoutInternal {
 
 void sync_new_window_pointer(PHLWINDOW window) {
     KartaCore::FocusPointerSync::request(window, KartaCore::FocusPointerSync::Policy::NewWindow);
-}
-
-void set_dispatcher_runtime_for_tests(DispatcherRuntime *runtime) {
-    g_dispatcherRuntimeOverride = runtime;
 }
 
 bool can_invoke_dispatcher(const char* dispatcher, std::string_view arg, const char* context) {
@@ -213,11 +220,6 @@ bool focus_monitor_workspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPA
         KartaCore::FocusPointerSync::request(nullptr, KartaCore::FocusPointerSync::Policy::Preserve);
     return focus_monitor_workspace(dispatcher_runtime(), monitor, workspace, fallback_workspace_id,
                                    require_monitor_focus, context, warp_cursor);
-}
-
-// Focus the monitor hosting a target window before focusing the window itself.
-void focus_window_monitor(PHLWINDOW window) {
-    focus_window_monitor(dispatcher_runtime(), window);
 }
 
 // Focus a target window and optionally warp the cursor to it.

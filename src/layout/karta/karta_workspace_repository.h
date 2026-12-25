@@ -69,6 +69,8 @@ class KartaWorkspaceRepository {
         KartaWorkspaceRepository* owner_ = nullptr;
     };
 
+    ~KartaWorkspaceRepository();
+
     void initialize();
     void flush() const;
     void shutdown();
@@ -96,14 +98,17 @@ class KartaWorkspaceRepository {
     std::string repositoryPath() const;
     std::vector<int> occupiedWorkspaceIds(PHLWINDOW excludingWindow = nullptr,
                                           std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt) const;
-    void reconcileEmptyKartas(bool dropInactive,
+    bool reconcileEmptyKartas(bool dropInactive,
                               PHLWINDOW excludingWindow = nullptr,
-                              std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt);
+                              std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt,
+                              bool persist = true);
     void handleVisibleWorkspaceChange(PHLWORKSPACE workspace);
     void recordActiveKarta(int kartaId);
     void pruneActiveOrderHistory();
     uint64_t activeOrderFor(int kartaId) const;
     void loadFromDisk();
+    void scheduleFlush();
+    void cancelPendingFlush() const;
     void flushToDisk() const;
 
     CHyprSignalListener windowOpen_;
@@ -113,6 +118,8 @@ class KartaWorkspaceRepository {
     CHyprSignalListener windowActive_;
     int transitionDepth_ = 0;
     bool initialized_ = false;
+    mutable bool dirty_ = false;
+    mutable std::optional<uint64_t> pendingFlushSeq_;
     uint64_t activeOrderSeq_ = 0;
     std::unordered_map<int, uint64_t> lastActiveOrderByKarta_;
     KartaRepoSnapshot::RepositorySnapshot snapshot_;

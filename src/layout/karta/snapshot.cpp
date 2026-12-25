@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <hyprland/src/Compositor.hpp>
@@ -177,7 +178,9 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
 
     lanes.clear();
     activeLane = nullptr;
-    laneByWindow.clear();
+
+    std::unordered_set<uintptr_t> restoredWindowKeys;
+    restoredWindowKeys.reserve(liveWindows.size());
 
     Lane *restoredActiveLane = nullptr;
     for (size_t laneIndex = 0; laneIndex < snapshot.lanes.size(); ++laneIndex) {
@@ -196,13 +199,15 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
                 if (it == windowsByKey.end())
                     continue;
 
-                auto window = std::make_unique<KartaModel::Window>(it->second, windowSnapshot.geomH, lane->get_mode());
+                const auto matchedWindow = it->second;
+                auto window = std::make_unique<KartaModel::Window>(matchedWindow, windowSnapshot.geomH, lane->get_mode());
                 window->restore_state(restored_height_or_default(windowSnapshot.heightMode),
                                       windowSnapshot.geomY,
                                       windowSnapshot.geomH,
                                       windowSnapshot.memY,
                                       windowSnapshot.memH);
                 stack->append_restored_window(std::move(window));
+                restoredWindowKeys.insert(KartaCore::window_key(matchedWindow));
                 windowsByKey.erase(it);
             }
 
@@ -230,10 +235,10 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
         if (lane->empty())
             continue;
 
+        lane->set_ephemeral(false);
         auto *lanePtr = lane.get();
         lanePtr->set_active_stack_by_index(laneSnapshot.activeStackIndex);
         auto *laneNode = insertLaneNode(std::move(lane), Direction::End);
-        rememberLaneWindows(lanePtr);
         if (laneIndex == snapshot.activeLaneIndex)
             restoredActiveLane = lanePtr;
         if (!activeLane)
@@ -245,22 +250,28 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
     else
         (void)getActiveLane();
 
-    for (const auto &[_, extraWindow] : windowsByKey) {
+    bool addedUnmatchedWindows = false;
+    for (const auto &extraWindow : liveWindows) {
+        if (restoredWindowKeys.contains(KartaCore::window_key(extraWindow)))
+            continue;
         auto *lane = getActiveLane();
         if (!lane) {
             auto created = std::make_unique<Lane>(extraWindow);
             lane = created.get();
             activeLane = insertLaneNode(std::move(created), Direction::End);
         }
+        lane->set_ephemeral(false);
         lane->add_active_window(extraWindow);
-        rememberWindowLane(extraWindow, lane);
+        addedUnmatchedWindows = true;
     }
 
     const auto restoredActiveWindow = activeLane && activeLane->data() ? activeLane->data()->get_active_window() : nullptr;
-    relayoutKarta(fallbackMonitor, !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace), true);
+    const bool preserveRestoredGeometry = !addedUnmatchedWindows;
+    if (!preserveRestoredGeometry)
+        clearRestoredGeometryState();
+    relayoutKarta(fallbackMonitor, !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace), preserveRestoredGeometry);
     if (restoredActiveWindow)
-        focusManagedWindow(restoredActiveWindow, false, "restoreSnapshot");
-    debugVerifyLaneCache();
+        focusManagedWindow(restoredActiveWindow, false, "restoreSnapshot", true);
 
     restoringSnapshot = false;
     persistSnapshot();

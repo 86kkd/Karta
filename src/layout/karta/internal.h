@@ -46,8 +46,6 @@ void                            dispatch_builtin_movefocus(Direction direction);
 bool                            focus_monitor_workspace(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallback_workspace_id,
                                                         bool require_monitor_focus = true, const char* context = nullptr,
                                                         bool warp_cursor = false);
-// Focus the monitor hosting a target window before focusing the window itself.
-void                            focus_window_monitor(PHLWINDOW window);
 // Focus a target window and optionally warp the cursor to it.
 bool                            switch_to_window(PHLWINDOW window, bool warp_cursor = false);
 void                            sync_new_window_pointer(PHLWINDOW window);

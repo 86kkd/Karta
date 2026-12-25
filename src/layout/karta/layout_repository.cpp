@@ -1,29 +1,14 @@
 #include "layout_repository.h"
 
-#include <cerrno>
-#include <cstdlib>
-#include <filesystem>
 #include <fstream>
-#include <spdlog/spdlog.h>
 #include <string>
-#include <system_error>
+
+#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#include <spdlog/spdlog.h>
+
+#include "repository_io.h"
 
 namespace KartaLayoutState {
-namespace {
-
-std::string runtime_base_dir() {
-    if (const auto *xdgRuntime = std::getenv("XDG_RUNTIME_DIR"); xdgRuntime && xdgRuntime[0] != '\0')
-        return xdgRuntime;
-    return "/tmp";
-}
-
-std::string hyprland_instance_signature() {
-    if (const auto *signature = std::getenv("HYPRLAND_INSTANCE_SIGNATURE"); signature && signature[0] != '\0')
-        return signature;
-    return "default";
-}
-
-} // namespace
 
 KartaCore::ServiceSlot<WorkspaceLayoutRepository> &repositorySlot() {
     static KartaCore::ServiceSlot<WorkspaceLayoutRepository> slot;
@@ -32,6 +17,10 @@ KartaCore::ServiceSlot<WorkspaceLayoutRepository> &repositorySlot() {
 
 WorkspaceLayoutRepository &repository() {
     return repositorySlot().get();
+}
+
+WorkspaceLayoutRepository::~WorkspaceLayoutRepository() {
+    cancelPendingFlush();
 }
 
 void WorkspaceLayoutRepository::initialize() {
@@ -52,31 +41,32 @@ std::optional<KartaLayoutSnapshot::KartaSnapshot> WorkspaceLayoutRepository::fin
 void WorkspaceLayoutRepository::upsert(KartaLayoutSnapshot::KartaSnapshot snapshot) {
     initialize();
     snapshots_[snapshot.workspaceId] = std::move(snapshot);
-    flushToDisk();
+    scheduleFlush();
 }
 
 void WorkspaceLayoutRepository::erase(int workspaceId) {
     initialize();
     if (snapshots_.erase(workspaceId) == 0)
         return;
-    flushToDisk();
+    scheduleFlush();
 }
 
 void WorkspaceLayoutRepository::prune(const std::unordered_set<int> &validWorkspaceIds) {
     initialize();
     if (!KartaLayoutSnapshot::prune_repository(snapshots_, validWorkspaceIds))
         return;
-    flushToDisk();
+    scheduleFlush();
 }
 
 void WorkspaceLayoutRepository::flush() const {
+    cancelPendingFlush();
     if (!initialized_)
         return;
     flushToDisk();
 }
 
 std::string WorkspaceLayoutRepository::repositoryPath() const {
-    return runtime_base_dir() + "/karta-layout-" + hyprland_instance_signature() + ".state";
+    return RepositoryIO::runtime_base_dir() + "/karta-layout-" + RepositoryIO::hyprland_instance_signature() + ".state";
 }
 
 void WorkspaceLayoutRepository::loadFromDisk() {
@@ -97,38 +87,35 @@ void WorkspaceLayoutRepository::loadFromDisk() {
     spdlog::info("layout_repository: loaded workspace_count={} path={}", snapshots_.size(), repositoryPath());
 }
 
-void WorkspaceLayoutRepository::flushToDisk() const {
-    namespace fs = std::filesystem;
+void WorkspaceLayoutRepository::scheduleFlush() {
+    dirty_ = true;
+    if (!g_pEventLoopManager) {
+        flushToDisk();
+        return;
+    }
+    if (pendingFlushSeq_.has_value())
+        return;
 
-    const auto path = repositoryPath();
-    const fs::path filePath(path);
-    const auto directory = filePath.parent_path();
-    if (!directory.empty()) {
-        std::error_code ec;
-        fs::create_directories(directory, ec);
-        if (ec) {
-            spdlog::warn("layout_repository: failed to create directory path={} error={}", directory.string(), ec.message());
+    pendingFlushSeq_ = g_pEventLoopManager->doLater([this] {
+        pendingFlushSeq_.reset();
+        if (!initialized_ || !dirty_)
             return;
-        }
-    }
+        flushToDisk();
+    });
+}
 
-    const auto tempPath = path + ".tmp";
-    std::ofstream output(tempPath, std::ios::trunc);
-    if (!output.is_open()) {
-        spdlog::warn("layout_repository: failed to open temp file path={} errno={}", tempPath, errno);
+void WorkspaceLayoutRepository::cancelPendingFlush() const {
+    if (!pendingFlushSeq_.has_value())
         return;
-    }
+    if (g_pEventLoopManager)
+        g_pEventLoopManager->removeDoLater(*pendingFlushSeq_);
+    pendingFlushSeq_.reset();
+}
 
-    output << KartaLayoutSnapshot::serialize_repository(snapshots_);
-    output.close();
-
-    std::error_code ec;
-    fs::rename(tempPath, path, ec);
-    if (ec) {
-        spdlog::warn("layout_repository: failed to replace path={} error={}", path, ec.message());
-        fs::remove(tempPath, ec);
-        return;
-    }
+void WorkspaceLayoutRepository::flushToDisk() const {
+    const auto serialized = KartaLayoutSnapshot::serialize_repository(snapshots_);
+    if (RepositoryIO::atomic_write_file(repositoryPath(), serialized, "layout_repository"))
+        dirty_ = false;
 }
 
 } // namespace KartaLayoutState

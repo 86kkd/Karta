@@ -20,7 +20,6 @@
 #include <hyprland/src/layout/target/Target.hpp>
 #include <hyprland/src/helpers/signal/Signal.hpp>
 
-#include "core/owner_index.h"
 #include "core/layout_snapshot.h"
 #include "core/overview_snapshot.h"
 #include "core/types.h"
@@ -121,17 +120,9 @@ private:
     // Point the karta at a new active lane.
     void setActiveLane(Lane *lane);
     // Find the lane that currently owns a window.
-    Lane *getLaneForWindow(PHLWINDOW window);
-    // Remember or update the cached lane owner for one window.
-    void rememberWindowLane(PHLWINDOW window, Lane *lane);
-    // Remove one window from the cached lane-owner index.
-    void forgetWindowLane(PHLWINDOW window);
-    // Refresh cached ownership for every window currently in the given lane.
-    void rememberLaneWindows(Lane *lane);
-    // Drop every cached entry that still points at the given lane pointer.
-    void forgetLaneWindows(Lane *lane);
-    // Validate the debug window -> lane cache against the actual lane contents.
-    void debugVerifyLaneCache() const;
+    Lane *getLaneForWindow(PHLWINDOW window) const;
+    // Clear restored-geometry tracking once normal layout takes over.
+    void clearRestoredGeometryState();
     // Return the list node for a lane inside this karta.
     LaneNode *getLaneNode(Lane *lane) const;
     // Return the zero-based index of a lane for logs and paging math.
@@ -162,14 +153,16 @@ private:
     void activateCrossMonitorFocusTarget(KartaLayout *targetLayout, Lane *targetLane, PHLWINDOW targetWindow, PHLMONITOR fallbackMonitor);
     // Execute the full cross-monitor focus handoff for directional navigation.
     void handoffFocusAcrossMonitor(int workspace, Direction direction, PHLWINDOW sourceWindow, PHLMONITOR sourceMonitor, WORKSPACEID sourceActiveWorkspaceId, WORKSPACEID sourceSpecialWorkspaceId, LaneNode *sourceLaneNode, PHLMONITOR targetMonitor);
+    // Execute a window move for a concrete lane/window without re-syncing workspace focus.
+    void moveWindowImpl(int workspace, Lane *lane, PHLWINDOW currentWindow, Direction direction, bool silent);
     // Execute the full cross-monitor movewindow handoff and relayout/focus updates.
-    bool handoffMoveWindowAcrossMonitor(int workspace, Direction direction, Lane *sourceLane, PHLWINDOW currentWindow, PHLMONITOR sourceMonitor, PHLMONITOR targetMonitor);
+    bool handoffMoveWindowAcrossMonitor(int workspace, Direction direction, Lane *sourceLane, PHLWINDOW currentWindow, PHLMONITOR sourceMonitor, PHLMONITOR targetMonitor, bool silent = false);
     // Move the active window payload into an adjacent lane and finish source cleanup.
-    void transferMoveWindowToAdjacentLane(Lane *sourceLane, PHLWINDOW currentWindow, LaneNode *targetLaneNode, Direction direction, PHLMONITOR sourceMonitor);
+    void transferMoveWindowToAdjacentLane(Lane *sourceLane, PHLWINDOW currentWindow, LaneNode *targetLaneNode, Direction direction, PHLMONITOR sourceMonitor, bool silent = false);
     // Move the active window payload into a newly created lane and finish source cleanup.
-    void transferMoveWindowToNewLane(Lane *sourceLane, PHLWINDOW currentWindow, PHLMONITOR sourceMonitor, Mode mode, Direction direction, LaneNode *anchor);
+    void transferMoveWindowToNewLane(Lane *sourceLane, PHLWINDOW currentWindow, PHLMONITOR sourceMonitor, Mode mode, Direction direction, LaneNode *anchor, bool silent = false);
     // Apply a move_window route that stays inside the lane.
-    void applyLocalWindowMove(Lane *lane, KartaLayoutInternal::LocalMove move, Direction direction);
+    void applyLocalWindowMove(Lane *lane, KartaLayoutInternal::LocalMove move, Direction direction, bool silent = false);
     // Focus the adjacent lane chosen by directional routing and clean up the source lane if needed.
     void focusAdjacentLane(int workspace, Direction direction, LaneNode *sourceLaneNode, PHLMONITOR sourceMonitor, LaneNode *targetLaneNode);
     // Create a temporary empty lane used when focus moves into blank space.
@@ -186,8 +179,8 @@ private:
     LaneNode *insertLaneNode(std::unique_ptr<Lane> lane, Direction direction, LaneNode *anchor = nullptr);
     // Return the active lane, creating one if this karta is still empty.
     Lane *ensureActiveLane(PHLMONITOR monitor, Mode mode);
-    // Finish a lane transfer by pruning the source lane, relayouting, and focusing the active lane.
-    void finishLaneTransfer(LaneNode *sourceLaneNode, PHLMONITOR sourceMonitor = nullptr, bool ephemeralOnly = false, bool warpCursor = true);
+    // Finish a lane transfer by pruning the source lane, relayouting, and optionally focusing the active lane.
+    void finishLaneTransfer(LaneNode *sourceLaneNode, PHLMONITOR sourceMonitor = nullptr, bool ephemeralOnly = false, bool warpCursor = true, bool focusActive = true);
 
     template <typename Fn>
     // Execute a command against the current active lane with optional focus sync.
@@ -209,8 +202,6 @@ private:
     LaneNode *activeLane = nullptr;
     // Ordered lanes that make up the current karta.
     List<std::unique_ptr<Lane>> lanes;
-    // Cached window -> lane index used to avoid repeated whole-karta scans.
-    KartaCore::OwnerIndex<uintptr_t, Lane> laneByWindow;
     std::unordered_set<uintptr_t> restoredTargetsAwaitingCallback;
     bool restoredGeometryActive = false;
     // Concentrated one-shot focus and cross-monitor handoff state.

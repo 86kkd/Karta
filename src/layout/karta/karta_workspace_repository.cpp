@@ -1,41 +1,30 @@
 #include "karta_workspace_repository.h"
 
 #include <algorithm>
-#include <cerrno>
-#include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <spdlog/spdlog.h>
 #include <string>
-#include <system_error>
+#include <tuple>
 #include <unordered_set>
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 
+#include "core/core.h"
 #include "core/hyprland_runtime.h"
 #include "internal.h"
 #include "layout_repository.h"
+#include "repository_io.h"
+#include "workspace_controller_logic.h"
 
 namespace KartaLayoutState {
 namespace {
 
 using SnapshotKarta = KartaRepoSnapshot::KartaWorkspaceSnapshot;
 using SnapshotMember = KartaRepoSnapshot::MonitorMemberSnapshot;
-
-std::string runtime_base_dir() {
-    if (const auto* xdgRuntime = std::getenv("XDG_RUNTIME_DIR"); xdgRuntime && xdgRuntime[0] != '\0')
-        return xdgRuntime;
-    return "/tmp";
-}
-
-std::string hyprland_instance_signature() {
-    if (const auto* signature = std::getenv("HYPRLAND_INSTANCE_SIGNATURE"); signature && signature[0] != '\0')
-        return signature;
-    return "default";
-}
 
 KartaWorkspaceRecord from_snapshot(const SnapshotKarta& karta) {
     KartaWorkspaceRecord record;
@@ -83,27 +72,28 @@ KartaWorkspaceRecord* find_karta(std::vector<KartaWorkspaceRecord>& kartas, int 
     return it == kartas.end() ? nullptr : &*it;
 }
 
-bool members_match(std::vector<KartaWorkspaceMember> lhs, std::vector<KartaWorkspaceMember> rhs) {
-    const auto sortMembers = [](auto& members) {
-        std::sort(members.begin(), members.end(), [](const auto& a, const auto& b) {
-            if (a.monitorId != b.monitorId)
-                return a.monitorId < b.monitorId;
-            if (a.workspaceId != b.workspaceId)
-                return a.workspaceId < b.workspaceId;
-            return a.special < b.special;
-        });
-    };
-    sortMembers(lhs);
-    sortMembers(rhs);
+bool snapshot_members_match(const std::vector<SnapshotMember>& lhs,
+                            const std::vector<KartaWorkspaceMember>& rhs) {
     if (lhs.size() != rhs.size())
         return false;
-    for (size_t index = 0; index < lhs.size(); ++index) {
-        if (lhs[index].monitorId != rhs[index].monitorId ||
-            lhs[index].workspaceId != rhs[index].workspaceId ||
-            lhs[index].special != rhs[index].special)
-            return false;
-    }
-    return true;
+
+    const auto sameElement = [](const SnapshotMember& a, const KartaWorkspaceMember& b) {
+        return a.monitorId == b.monitorId &&
+               static_cast<WORKSPACEID>(a.workspaceId) == b.workspaceId &&
+               a.special == b.special;
+    };
+    if (std::equal(lhs.begin(), lhs.end(), rhs.begin(), sameElement))
+        return true;
+
+    auto sortedLhs = lhs;
+    auto sortedRhs = rhs;
+    const auto byKey = [](const auto& a, const auto& b) {
+        return std::tie(a.monitorId, a.workspaceId, a.special) <
+               std::tie(b.monitorId, b.workspaceId, b.special);
+    };
+    std::sort(sortedLhs.begin(), sortedLhs.end(), byKey);
+    std::sort(sortedRhs.begin(), sortedRhs.end(), byKey);
+    return std::equal(sortedLhs.begin(), sortedLhs.end(), sortedRhs.begin(), sameElement);
 }
 
 WORKSPACEID next_workspace_id(const KartaRepoSnapshot::RepositorySnapshot& snapshot,
@@ -161,49 +151,36 @@ std::vector<KartaWorkspaceMember> blank_members_for_visible_monitors(const Karta
 }
 
 void apply_preview_insertion(std::vector<KartaWorkspaceRecord>& kartas, const SyntheticKartaWorkspace& synthetic) {
-    const auto* anchor = find_karta(kartas, synthetic.anchorKartaId);
-    if (!anchor) {
-        kartas.push_back(synthetic.karta);
-        return;
+    std::vector<KartaTileNode> tiles;
+    tiles.reserve(kartas.size() + 1);
+    for (const auto& karta : kartas) {
+        tiles.push_back({
+            .kartaId = karta.kartaId,
+            .tileX = karta.tileX,
+            .tileY = karta.tileY,
+            .ephemeral = karta.ephemeral,
+            .synthetic = false,
+            .lastActiveOrder = karta.lastActiveOrder,
+        });
     }
 
-    const auto shiftMatching = [&](auto&& predicate, int dx, int dy) {
-        for (auto& karta : kartas) {
-            if (predicate(karta)) {
-                karta.tileX += dx;
-                karta.tileY += dy;
-            }
-        }
-    };
+    const auto [targetX, targetY] = applySyntheticTileInsertion(tiles, {
+        .kartaId = synthetic.karta.kartaId,
+        .anchorKartaId = synthetic.anchorKartaId,
+        .direction = synthetic.direction,
+        .fallbackTileX = synthetic.karta.tileX,
+        .fallbackTileY = synthetic.karta.tileY,
+    });
 
-    const auto targetX = synthetic.karta.tileX;
-    const auto targetY = synthetic.karta.tileY;
-    switch (synthetic.direction) {
-        case Direction::Left:
-            shiftMatching([&](const auto& karta) {
-                return karta.tileY == anchor->tileY && karta.tileX <= targetX;
-            }, -1, 0);
-            break;
-        case Direction::Right:
-            shiftMatching([&](const auto& karta) {
-                return karta.tileY == anchor->tileY && karta.tileX >= targetX;
-            }, 1, 0);
-            break;
-        case Direction::Up:
-            shiftMatching([&](const auto& karta) {
-                return karta.tileX == anchor->tileX && karta.tileY <= targetY;
-            }, 0, -1);
-            break;
-        case Direction::Down:
-            shiftMatching([&](const auto& karta) {
-                return karta.tileX == anchor->tileX && karta.tileY >= targetY;
-            }, 0, 1);
-            break;
-        default:
-            break;
+    for (size_t i = 0; i < kartas.size(); ++i) {
+        kartas[i].tileX = tiles[i].tileX;
+        kartas[i].tileY = tiles[i].tileY;
     }
 
-    kartas.push_back(synthetic.karta);
+    auto inserted = synthetic.karta;
+    inserted.tileX = targetX;
+    inserted.tileY = targetY;
+    kartas.push_back(std::move(inserted));
 }
 
 void apply_preview_insertions(std::vector<KartaWorkspaceRecord>& kartas, const std::vector<SyntheticKartaWorkspace>& synthetics) {
@@ -238,6 +215,10 @@ KartaWorkspaceRepository& kartaRepository() {
     return kartaRepositorySlot().get();
 }
 
+KartaWorkspaceRepository::~KartaWorkspaceRepository() {
+    cancelPendingFlush();
+}
+
 void KartaWorkspaceRepository::initialize() {
     if (initialized_)
         return;
@@ -250,6 +231,8 @@ void KartaWorkspaceRepository::initialize() {
             promoteWorkspace(KartaCore::HyprlandRuntime::windowWorkspaceId(window));
     });
     windowClose_ = Event::bus()->m_events.window.close.listen([this](PHLWINDOW window) {
+        if (window && KartaCore::marksSlot().hasInstance())
+            KartaCore::marksRegistry().remove(window);
         reconcileEmptyKartas(transitionDepth_ == 0, window);
     });
     windowMove_ = Event::bus()->m_events.window.moveToWorkspace.listen([this](PHLWINDOW window, PHLWORKSPACE workspace) {
@@ -266,9 +249,7 @@ void KartaWorkspaceRepository::initialize() {
     windowActive_ = Event::bus()->m_events.window.active.listen([this](PHLWINDOW window, Desktop::eFocusReason) {
         if (!window || !window->mapped())
             return;
-        const auto workspace = KartaCore::HyprlandRuntime::workspaceById(
-            KartaCore::HyprlandRuntime::windowWorkspaceId(window));
-        handleVisibleWorkspaceChange(workspace);
+        handleVisibleWorkspaceChange(window->m_workspace);
     });
 }
 
@@ -279,6 +260,7 @@ void KartaWorkspaceRepository::shutdown() {
     workspaceActive_.reset();
     windowActive_.reset();
     flush();
+    initialized_ = false;
 }
 
 KartaWorkspaceRepository::ScopedTransition KartaWorkspaceRepository::beginTransition() {
@@ -292,11 +274,11 @@ std::vector<int> KartaWorkspaceRepository::occupiedWorkspaceIds(PHLWINDOW exclud
         for (const auto& window : KartaCore::HyprlandRuntime::windows()) {
             if (!window || window == excludingWindow || !window->mapped())
                 continue;
-            const auto workspaceId = KartaCore::HyprlandRuntime::windowWorkspaceId(window);
-            if (workspaceId == WORKSPACE_INVALID)
-                continue;
-            const auto workspace = KartaCore::HyprlandRuntime::workspaceById(workspaceId);
+            const auto workspace = window->m_workspace;
             if (!workspace || KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace))
+                continue;
+            const auto workspaceId = KartaCore::HyprlandRuntime::workspaceId(workspace);
+            if (workspaceId == WORKSPACE_INVALID)
                 continue;
             occupied.push_back(static_cast<int>(workspaceId));
         }
@@ -309,17 +291,21 @@ std::vector<int> KartaWorkspaceRepository::occupiedWorkspaceIds(PHLWINDOW exclud
     return occupied;
 }
 
-void KartaWorkspaceRepository::reconcileEmptyKartas(bool dropInactive,
+bool KartaWorkspaceRepository::reconcileEmptyKartas(bool dropInactive,
                                                     PHLWINDOW excludingWindow,
-                                                    std::optional<WORKSPACEID> includingWorkspaceId) {
+                                                    std::optional<WORKSPACEID> includingWorkspaceId,
+                                                    bool persist) {
     const auto occupied = occupiedWorkspaceIds(excludingWindow, includingWorkspaceId);
-    if (KartaRepoSnapshot::reconcile_temporary_kartas(snapshot_, occupied, dropInactive)) {
-        if (dropInactive)
-            pruneActiveOrderHistory();
-        flushToDisk();
-        if (dropInactive)
-            prune_stale_layout_snapshots(snapshot_);
-    }
+    if (!KartaRepoSnapshot::reconcile_temporary_kartas(snapshot_, occupied, dropInactive))
+        return false;
+
+    if (dropInactive)
+        pruneActiveOrderHistory();
+    if (persist)
+        scheduleFlush();
+    if (dropInactive)
+        prune_stale_layout_snapshots(snapshot_);
+    return true;
 }
 
 void KartaWorkspaceRepository::handleVisibleWorkspaceChange(PHLWORKSPACE workspace) {
@@ -342,7 +328,7 @@ void KartaWorkspaceRepository::handleVisibleWorkspaceChange(PHLWORKSPACE workspa
     if (KartaRepoSnapshot::sync_visible_karta(snapshot_, visibleSnapshot, activatedId, occupied)) {
         recordActiveKarta(snapshot_.activeKartaId);
         pruneActiveOrderHistory();
-        flushToDisk();
+        scheduleFlush();
         prune_stale_layout_snapshots(snapshot_);
     }
 }
@@ -377,6 +363,7 @@ void KartaWorkspaceRepository::refreshTemporaryKartas(bool dropInactive) {
 }
 
 void KartaWorkspaceRepository::flush() const {
+    cancelPendingFlush();
     if (!initialized_)
         return;
     flushToDisk();
@@ -439,17 +426,19 @@ int KartaWorkspaceRepository::ensureCurrentVisibleKarta() {
         return -1;
 
     for (const auto& karta : snapshot_.kartas) {
-        if (members_match(from_snapshot(karta).members, visible)) {
-            snapshot_.activeKartaId = karta.kartaId;
-            recordActiveKarta(karta.kartaId);
+        if (snapshot_members_match(karta.members, visible)) {
+            const auto id = karta.kartaId;
+            const bool activeChanged = snapshot_.activeKartaId != id;
+            snapshot_.activeKartaId = id;
+            recordActiveKarta(id);
             // Imported native workspace combinations may share an entire
             // monitor. Preserve what is visible and give older groups their
             // own empty backing workspaces before exposing the karta graph.
-            KartaRepoSnapshot::make_members_exclusive(snapshot_, karta.kartaId,
-                                                           static_cast<int>(next_workspace_id(snapshot_)));
-            const auto id = karta.kartaId;
-            refreshTemporaryKartas(true);
-            flushToDisk();
+            const bool exclusiveChanged = KartaRepoSnapshot::make_members_exclusive(
+                snapshot_, id, static_cast<int>(next_workspace_id(snapshot_)));
+            const bool reconciled = reconcileEmptyKartas(true, nullptr, std::nullopt, false);
+            if (activeChanged || exclusiveChanged || reconciled)
+                scheduleFlush();
             return id;
         }
     }
@@ -496,8 +485,8 @@ int KartaWorkspaceRepository::ensureCurrentVisibleKarta() {
     recordActiveKarta(nextId);
     KartaRepoSnapshot::make_members_exclusive(snapshot_, nextId,
                                                    static_cast<int>(next_workspace_id(snapshot_)));
-    refreshTemporaryKartas(true);
-    flushToDisk();
+    (void)reconcileEmptyKartas(true, nullptr, std::nullopt, false);
+    scheduleFlush();
     return nextId;
 }
 
@@ -553,16 +542,18 @@ void KartaWorkspaceRepository::commitSyntheticKartas(const std::vector<Synthetic
         snapshot_.kartas.push_back(to_snapshot(karta));
     snapshot_.activeKartaId = activeKartaId;
     recordActiveKarta(activeKartaId);
-    refreshTemporaryKartas(true);
-    flushToDisk();
+    (void)reconcileEmptyKartas(true, nullptr, std::nullopt, false);
+    scheduleFlush();
 }
 
 void KartaWorkspaceRepository::markActive(int kartaId) {
     initialize();
+    const bool activeChanged = snapshot_.activeKartaId != kartaId;
     snapshot_.activeKartaId = kartaId;
     recordActiveKarta(kartaId);
-    refreshTemporaryKartas(true);
-    flushToDisk();
+    const bool reconciled = reconcileEmptyKartas(true, nullptr, std::nullopt, false);
+    if (activeChanged || reconciled)
+        scheduleFlush();
 }
 
 void KartaWorkspaceRepository::ensureKartaHasVisibleMembers(int kartaId) {
@@ -578,11 +569,11 @@ void KartaWorkspaceRepository::ensureKartaHasVisibleMembers(int kartaId) {
         monitorIds.push_back(member.monitorId);
     if (!KartaRepoSnapshot::fill_monitor_members(*karta, monitorIds, static_cast<int>(next_workspace_id(snapshot_))))
         return;
-    flushToDisk();
+    scheduleFlush();
 }
 
 std::string KartaWorkspaceRepository::repositoryPath() const {
-    return runtime_base_dir() + "/karta-" + hyprland_instance_signature() + ".state";
+    return RepositoryIO::runtime_base_dir() + "/karta-" + RepositoryIO::hyprland_instance_signature() + ".state";
 }
 
 void KartaWorkspaceRepository::loadFromDisk() {
@@ -604,41 +595,39 @@ void KartaWorkspaceRepository::loadFromDisk() {
     lastActiveOrderByKarta_.clear();
     recordActiveKarta(snapshot_.activeKartaId);
     if (KartaRepoSnapshot::compact_karta_tiles(snapshot_))
-        flushToDisk();
+        scheduleFlush();
     spdlog::info("karta_repository: loaded karta_count={} path={}", snapshot_.kartas.size(), repositoryPath());
 }
 
-void KartaWorkspaceRepository::flushToDisk() const {
-    namespace fs = std::filesystem;
-
-    const auto path = repositoryPath();
-    const fs::path filePath(path);
-    const auto directory = filePath.parent_path();
-    if (!directory.empty()) {
-        std::error_code ec;
-        fs::create_directories(directory, ec);
-        if (ec) {
-            spdlog::warn("karta_repository: failed to create directory path={} error={}", directory.string(), ec.message());
-            return;
-        }
-    }
-
-    const auto tempPath = path + ".tmp";
-    std::ofstream output(tempPath, std::ios::trunc);
-    if (!output.is_open()) {
-        spdlog::warn("karta_repository: failed to open temp file path={} errno={}", tempPath, errno);
+void KartaWorkspaceRepository::scheduleFlush() {
+    dirty_ = true;
+    if (!g_pEventLoopManager) {
+        flushToDisk();
         return;
     }
+    if (pendingFlushSeq_.has_value())
+        return;
 
-    output << KartaRepoSnapshot::serialize_repository(snapshot_);
-    output.close();
+    pendingFlushSeq_ = g_pEventLoopManager->doLater([this] {
+        pendingFlushSeq_.reset();
+        if (!initialized_ || !dirty_)
+            return;
+        flushToDisk();
+    });
+}
 
-    std::error_code ec;
-    fs::rename(tempPath, path, ec);
-    if (ec) {
-        spdlog::warn("karta_repository: failed to replace path={} error={}", path, ec.message());
-        fs::remove(tempPath, ec);
-    }
+void KartaWorkspaceRepository::cancelPendingFlush() const {
+    if (!pendingFlushSeq_.has_value())
+        return;
+    if (g_pEventLoopManager)
+        g_pEventLoopManager->removeDoLater(*pendingFlushSeq_);
+    pendingFlushSeq_.reset();
+}
+
+void KartaWorkspaceRepository::flushToDisk() const {
+    const auto serialized = KartaRepoSnapshot::serialize_repository(snapshot_);
+    if (RepositoryIO::atomic_write_file(repositoryPath(), serialized, "karta_repository"))
+        dirty_ = false;
 }
 
 } // namespace KartaLayoutState

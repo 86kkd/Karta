@@ -247,6 +247,35 @@ void test_swap_window_routes() {
     }
 }
 
+void test_mode_symmetry_across_lanes() {
+    // Switching mode uniformly across every lane in a multi-lane karta must
+    // keep lane paging and stack movement symmetric between Row and Column.
+    for (const size_t laneIndex : {size_t{0}, size_t{1}, size_t{2}}) {
+        const auto row = row_index(laneIndex, 3, 1, 3, 0, 1);
+        auto col = row;
+        col.mode = Mode::Column;
+
+        expect_true(is_local(focus(row, Direction::Left), LocalMove::Focus, 0),
+                    "row mode focuses stacks horizontally across every lane");
+        expect_true(is_local(focus(col, Direction::Up), LocalMove::Focus, 0),
+                    "column mode focuses stacks vertically across every lane");
+
+        const auto rowPrevLane = focus(row, Direction::Up);
+        const auto colPrevLane = focus(col, Direction::Left);
+        expect_eq(rowPrevLane.kind, colPrevLane.kind,
+                  "row up and column left produce symmetric backward lane transitions");
+        expect_eq(rowPrevLane.laneIndex, colPrevLane.laneIndex,
+                  "row up and column left target the same lane index");
+
+        const auto rowNextMove = move(row, Direction::Down);
+        const auto colNextMove = move(col, Direction::Right);
+        expect_eq(rowNextMove.kind, colNextMove.kind,
+                  "row down and column right produce symmetric forward move transitions");
+        expect_eq(rowNextMove.laneIndex, colNextMove.laneIndex,
+                  "row down and column right target the same lane index");
+    }
+}
+
 } // namespace
 
 void run_topology_route_tests() {
@@ -259,4 +288,5 @@ void run_topology_route_tests() {
     test_focus_and_move_share_lane_exits();
     test_invalid_index();
     test_swap_window_routes();
+    test_mode_symmetry_across_lanes();
 }

@@ -1,7 +1,11 @@
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -9,6 +13,7 @@
 #include "layout/karta/dispatch_runtime.h"
 #include "layout/karta/dispatch_logic.h"
 #include "layout/karta/handoff_state.h"
+#include "layout/karta/repository_io.h"
 #include "layout/karta/route_logic.h"
 #include "layout/karta/workspace_controller_logic.h"
 
@@ -36,6 +41,7 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
     bool focusWindowDispatchActivatesWindow = true;
     int  focusMonitorSuccessOnAttempt = 1;
     mutable int focusMonitorAttempts = 0;
+    PHLMONITOR workspaceDispatchRedirectsMonitor = nullptr;
 
     struct MonitorState {
         std::string name;
@@ -48,6 +54,7 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         WORKSPACEID id = INVALID_WORKSPACE_ID;
         std::string selector;
         bool special = false;
+        PHLMONITOR boundMonitor = nullptr;
     };
 
     struct WindowState {
@@ -95,6 +102,10 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
                 focusMonitorAttempts >= focusMonitorSuccessOnAttempt)
                 focusedMonitor = it->second;
         } else if (std::string_view(dispatcher) == "workspace") {
+            if (workspaceDispatchRedirectsMonitor) {
+                focusedMonitor = workspaceDispatchRedirectsMonitor;
+                return true;
+            }
             if (focusedMonitor && workspaceDispatchActivatesWorkspace) {
                 const auto workspaceIt = workspacesBySelector.find(std::string(arg));
                 if (workspaceIt != workspacesBySelector.end()) {
@@ -199,6 +210,24 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         return true;
     }
 
+    bool isWorkspaceBoundToOtherMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const override {
+        if (!monitor)
+            return false;
+        if (workspace) {
+            const auto it = workspaces.find(workspace.get());
+            return it != workspaces.end() && !it->second.special &&
+                   it->second.boundMonitor && it->second.boundMonitor != monitor;
+        }
+        if (fallbackWorkspaceId != INVALID_WORKSPACE_ID) {
+            for (const auto &[_, wsState] : workspaces) {
+                if (wsState.id == fallbackWorkspaceId && !wsState.special &&
+                    wsState.boundMonitor && wsState.boundMonitor != monitor)
+                    return true;
+            }
+        }
+        return false;
+    }
+
     MONITORID windowMonitorID(PHLWINDOW window) const override {
         const auto it = windows.find(window.get());
         return it == windows.end() ? INVALID_MONITOR_ID : it->second.monitorId;
@@ -227,9 +256,9 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
         return monitor;
     }
 
-    PHLWORKSPACE addWorkspace(WORKSPACEID id, std::string selector, bool special = false) {
+    PHLWORKSPACE addWorkspace(WORKSPACEID id, std::string selector, bool special = false, PHLMONITOR boundMonitor = nullptr) {
         auto workspace = make_opaque_handle<Workspace::CHLWorkspace>();
-        workspaces.emplace(workspace.get(), WorkspaceState{id, std::move(selector), special});
+        workspaces.emplace(workspace.get(), WorkspaceState{id, std::move(selector), special, boundMonitor});
         workspacesBySelector.emplace(workspaces[workspace.get()].selector, workspace);
         return workspace;
     }
@@ -249,14 +278,60 @@ struct FakeDispatcherRuntime final : KartaLayoutInternal::DispatcherRuntime {
 void test_handoff_state() {
     HandoffState state;
 
-    expect_eq(state.consumeActiveLaneSyncPolicy(), ActiveLaneSyncPolicy::WorkspaceFocus,
+    expect_true(!state.isWorkspaceFocusSyncSuppressed(),
+                "handoff state starts with workspace focus sync enabled");
+    expect_eq(state.activeLaneSyncPolicy(), ActiveLaneSyncPolicy::WorkspaceFocus,
               "handoff state defaults to workspace focus sync");
+    expect_true(!state.shouldIgnoreFocusChange(0x10),
+                "handoff state does not ignore focus changes outside suppression scope");
 
-    state.requestWorkspaceFocusSyncSuppression();
-    expect_eq(state.consumeActiveLaneSyncPolicy(), ActiveLaneSyncPolicy::None,
-              "handoff state consumes focus suppression once");
-    expect_eq(state.consumeActiveLaneSyncPolicy(), ActiveLaneSyncPolicy::WorkspaceFocus,
-              "handoff state resets focus suppression after consume");
+    {
+        const auto scope = state.suppressWorkspaceFocusSync(0x10);
+        expect_true(state.isWorkspaceFocusSyncSuppressed(),
+                    "scoped suppression disables workspace focus sync while active");
+        expect_eq(state.activeLaneSyncPolicy(), ActiveLaneSyncPolicy::None,
+                  "active lane sync policy is None inside suppression scope");
+        expect_true(!state.shouldIgnoreFocusChange(0x10),
+                    "suppression scope allows focus change matching expected window");
+        expect_true(state.shouldIgnoreFocusChange(0x20),
+                    "suppression scope ignores intermediate focus change for other windows");
+
+        {
+            const auto innerScope = state.suppressWorkspaceFocusSync(0x20);
+            expect_true(!state.shouldIgnoreFocusChange(0x20),
+                        "nested suppression scope updates expected target window");
+            expect_true(state.shouldIgnoreFocusChange(0x10),
+                        "nested suppression scope ignores outer expected window while inner is active");
+        }
+
+        expect_true(state.isWorkspaceFocusSyncSuppressed(),
+                    "exiting nested suppression scope preserves outer suppression");
+        expect_true(!state.shouldIgnoreFocusChange(0x10),
+                    "exiting nested suppression scope restores outer expected target window");
+        expect_true(state.shouldIgnoreFocusChange(0x20),
+                    "exiting nested suppression scope resumes ignoring unrelated windows");
+    }
+
+    expect_true(!state.isWorkspaceFocusSyncSuppressed(),
+                "suppression clears automatically when scope exits and never leaks");
+    expect_eq(state.activeLaneSyncPolicy(), ActiveLaneSyncPolicy::WorkspaceFocus,
+              "active lane sync policy returns to WorkspaceFocus after scope exit");
+    expect_true(!state.shouldIgnoreFocusChange(0x20),
+                "focus changes are no longer ignored after scope exit");
+
+    {
+        auto moved = state.suppressWorkspaceFocusSync();
+        auto target = std::move(moved);
+        expect_true(state.isWorkspaceFocusSyncSuppressed(),
+                    "moving suppression guard keeps suppression active");
+        expect_true(state.shouldIgnoreFocusChange(0x10),
+                    "zero expected key suppresses all intermediate focus changes");
+        target.release();
+        expect_true(!state.isWorkspaceFocusSyncSuppressed(),
+                    "explicit release clears suppression immediately");
+    }
+    expect_true(!state.isWorkspaceFocusSyncSuppressed(),
+                "destroying moved/released suppression guard does not underflow");
 
     state.rememberManualCrossMonitorInsertion(0x42);
     expect_true(state.hasPendingManualCrossMonitorInsertion(0x42),
@@ -265,13 +340,82 @@ void test_handoff_state() {
     expect_true(!state.hasPendingManualCrossMonitorInsertion(0x42),
                 "handoff state clears manual cross-monitor insertion keys");
 
-    state.requestWorkspaceFocusSyncSuppression();
-    state.rememberManualCrossMonitorInsertion(0x99);
-    state.reset();
-    expect_eq(state.consumeActiveLaneSyncPolicy(), ActiveLaneSyncPolicy::WorkspaceFocus,
-              "handoff state reset restores default sync policy");
-    expect_true(!state.hasPendingManualCrossMonitorInsertion(0x99),
-                "handoff state reset clears pending insertion keys");
+    {
+        const auto scope = state.suppressWorkspaceFocusSync(0x55);
+        state.rememberManualCrossMonitorInsertion(0x99);
+        state.reset();
+        expect_true(!state.isWorkspaceFocusSyncSuppressed(),
+                    "handoff state reset clears active suppression");
+        expect_eq(state.activeLaneSyncPolicy(), ActiveLaneSyncPolicy::WorkspaceFocus,
+                  "handoff state reset restores default sync policy");
+        expect_true(!state.hasPendingManualCrossMonitorInsertion(0x99),
+                    "handoff state reset clears pending insertion keys");
+    }
+    expect_true(!state.isWorkspaceFocusSyncSuppressed(),
+                "scope exit after reset does not corrupt suppression depth");
+}
+
+void test_repository_io() {
+    namespace fs = std::filesystem;
+    using namespace KartaLayoutState::RepositoryIO;
+
+    std::ostringstream okStream;
+    expect_true(write_all_checked(okStream, "hello\nworld\n"),
+                "write_all_checked succeeds on healthy stream");
+    expect_eq(okStream.str(), std::string("hello\nworld\n"),
+              "write_all_checked writes exact content");
+
+    std::ostringstream failedStream;
+    failedStream.setstate(std::ios::badbit);
+    expect_true(!write_all_checked(failedStream, "payload"),
+                "write_all_checked rejects failed output streams");
+
+    const fs::path tempRoot = fs::temp_directory_path() /
+                              ("karta_repo_io_test_" + std::to_string(static_cast<long long>(::getpid())));
+    struct Cleanup {
+        fs::path root;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{tempRoot};
+
+    std::error_code ec;
+    fs::remove_all(tempRoot, ec);
+
+    const fs::path stateFile = tempRoot / "nested" / "karta.state";
+    const auto readAll = [](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+
+    expect_true(atomic_write_file(stateFile.string(), "v1-data\n", "repo_io_test"),
+                "atomic_write_file creates parent directories and writes file");
+    expect_eq(readAll(stateFile), std::string("v1-data\n"),
+              "atomic_write_file persists expected initial content");
+    expect_true(!fs::exists(stateFile.string() + ".tmp"),
+                "atomic_write_file leaves no temporary file behind");
+
+    expect_true(atomic_write_file(stateFile.string(), "v2-updated\n", "repo_io_test"),
+                "atomic_write_file atomically replaces existing file");
+    expect_eq(readAll(stateFile), std::string("v2-updated\n"),
+              "atomic_write_file updates file content");
+
+    // Simulate temp file open failure by placing a directory at path + ".tmp".
+    fs::create_directory(stateFile.string() + ".tmp", ec);
+    expect_true(!atomic_write_file(stateFile.string(), "v3-should-not-write\n", "repo_io_test"),
+                "atomic_write_file returns false when temp file cannot be opened");
+    expect_eq(readAll(stateFile), std::string("v2-updated\n"),
+              "existing state file remains intact after temp file open failure");
+    fs::remove_all(stateFile.string() + ".tmp", ec);
+
+    // Simulate rename failure by targeting an existing directory.
+    const fs::path dirTarget = tempRoot / "dir_target";
+    fs::create_directories(dirTarget, ec);
+    expect_true(!atomic_write_file(dirTarget.string(), "cannot-replace-dir\n", "repo_io_test"),
+                "atomic_write_file returns false when rename fails");
+    expect_true(!fs::exists(dirTarget.string() + ".tmp"),
+                "atomic_write_file unlinks temporary file on rename failure");
 }
 
 void test_route_logic() {
@@ -416,6 +560,49 @@ void test_focus_monitor_workspace_logic() {
 
     expect_true(!focus_monitor_workspace(missingWorkspaceRuntime, workspaceMonitor, workspace, INVALID_WORKSPACE_ID, true, "layout_test"),
                 "focus_monitor_workspace fails when workspace activation never settles");
+
+    // Pre-bound workspace on another monitor must fail fast with zero ping-pong dispatches.
+    FakeDispatcherRuntime boundOtherMonitorRuntime;
+    boundOtherMonitorRuntime.knownDispatchers = {"focusmonitor", "workspace"};
+    boundOtherMonitorRuntime.directWorkspaceActivationSucceeds = false;
+    const auto boundMonitorA = boundOtherMonitorRuntime.addMonitor(1, "HDMI-A-1", 1);
+    const auto boundMonitorB = boundOtherMonitorRuntime.addMonitor(2, "DP-1", 2);
+    const auto wsBoundToA = boundOtherMonitorRuntime.addWorkspace(10, "10", false, boundMonitorA);
+    boundOtherMonitorRuntime.focusedMonitor = boundMonitorA;
+
+    expect_true(!focus_monitor_workspace(boundOtherMonitorRuntime, boundMonitorB, wsBoundToA, INVALID_WORKSPACE_ID, true, "layout_test"),
+                "focus_monitor_workspace fails when target workspace is bound to another monitor");
+    expect_eq(boundOtherMonitorRuntime.invocations.size(), std::size_t{0},
+              "focus_monitor_workspace emits zero dispatches when workspace is already bound to another monitor");
+
+    // Dynamic redirect during workspace dispatch (e.g. workspace rule) must abort
+    // after the first attempt instead of ping-ponging focus 3x.
+    FakeDispatcherRuntime hijackRuntime;
+    hijackRuntime.knownDispatchers = {"focusmonitor", "workspace"};
+    hijackRuntime.directWorkspaceActivationSucceeds = false;
+    const auto hijackMonitorA = hijackRuntime.addMonitor(1, "HDMI-A-1", 1);
+    const auto hijackMonitorB = hijackRuntime.addMonitor(2, "DP-1", 2);
+    const auto hijackWorkspace = hijackRuntime.addWorkspace(12, "12");
+    hijackRuntime.focusedMonitor = hijackMonitorA;
+    hijackRuntime.workspaceDispatchRedirectsMonitor = hijackMonitorA;
+
+    expect_true(!focus_monitor_workspace(hijackRuntime, hijackMonitorB, hijackWorkspace, INVALID_WORKSPACE_ID, true, "layout_test"),
+                "focus_monitor_workspace fails when workspace dispatch hijacks monitor focus");
+    expect_eq(hijackRuntime.invocations.size(), std::size_t{2},
+              "focus_monitor_workspace aborts after a single focusmonitor+workspace attempt instead of retrying 3x");
+
+    // Transient focusmonitor failure on attempt 1 should still succeed on retry.
+    FakeDispatcherRuntime retrySuccessRuntime;
+    retrySuccessRuntime.knownDispatchers = {"focusmonitor", "workspace"};
+    retrySuccessRuntime.directWorkspaceActivationSucceeds = false;
+    retrySuccessRuntime.focusMonitorSuccessOnAttempt = 2;
+    const auto retryMonitorA = retrySuccessRuntime.addMonitor(1, "HDMI-A-1", 1);
+    const auto retryMonitorB = retrySuccessRuntime.addMonitor(2, "DP-1", 2);
+    const auto retryWorkspace = retrySuccessRuntime.addWorkspace(14, "14");
+    retrySuccessRuntime.focusedMonitor = retryMonitorA;
+
+    expect_true(focus_monitor_workspace(retrySuccessRuntime, retryMonitorB, retryWorkspace, INVALID_WORKSPACE_ID, true, "layout_test"),
+                "focus_monitor_workspace still recovers from transient first-attempt focusmonitor failure");
 }
 
 void test_switch_to_window_logic() {
@@ -579,13 +766,96 @@ void test_workspace_controller_navigation_logic() {
               "numbered move rejects skipping more than one page past the end");
 }
 
+void test_synthetic_preview_insertion_logic() {
+    using namespace KartaLayoutState;
+
+    const auto findTile = [](const std::vector<KartaTileNode>& tiles, int kartaId) -> KartaTileNode {
+        for (const auto& tile : tiles) {
+            if (tile.kartaId == kartaId)
+                return tile;
+        }
+        return {.kartaId = -1, .tileX = -999, .tileY = -999};
+    };
+
+    // Simulate background compaction having shifted anchor karta 1 from (2, 0)
+    // down to (1, 0), while the synthetic placement still carries stale frozen
+    // fallback coords (3, 0). Live anchor + Direction::Right must place it at
+    // (2, 0) and push the existing tile at (2, 0) to (3, 0).
+    std::vector<KartaTileNode> compactedTiles = {
+        {.kartaId = 0, .tileX = 0, .tileY = 0},
+        {.kartaId = 1, .tileX = 1, .tileY = 0},
+        {.kartaId = 2, .tileX = 2, .tileY = 0},
+    };
+    const auto [rightX, rightY] = applySyntheticTileInsertion(compactedTiles, {
+        .kartaId = 9,
+        .anchorKartaId = 1,
+        .direction = Direction::Right,
+        .fallbackTileX = 3,
+        .fallbackTileY = 0,
+    });
+    expect_eq(rightX, 2, "synthetic right insertion derives X from live compacted anchor");
+    expect_eq(rightY, 0, "synthetic right insertion keeps live anchor Y");
+    expect_eq(findTile(compactedTiles, 9).tileX, 2, "inserted tile sits immediately right of live anchor");
+    expect_eq(findTile(compactedTiles, 2).tileX, 3, "existing tile to the right shifts out of the way");
+    expect_eq(findTile(compactedTiles, 0).tileX, 0, "tiles left of anchor stay fixed");
+
+    // Direction::Left shifts tiles on the same row at or left of anchorX - 1.
+    std::vector<KartaTileNode> leftTiles = {
+        {.kartaId = 0, .tileX = 0, .tileY = 0},
+        {.kartaId = 1, .tileX = 1, .tileY = 0},
+    };
+    const auto [leftX, leftY] = applySyntheticTileInsertion(leftTiles, {
+        .kartaId = 8,
+        .anchorKartaId = 1,
+        .direction = Direction::Left,
+        .fallbackTileX = 5,
+        .fallbackTileY = 5,
+    });
+    expect_eq(leftX, 0, "synthetic left insertion derives anchorX - 1");
+    expect_eq(leftY, 0, "synthetic left insertion preserves anchorY");
+    expect_eq(findTile(leftTiles, 0).tileX, -1, "tile at target left slot shifts further left");
+
+    // Direction::Up and Direction::Down shift column tiles along Y.
+    std::vector<KartaTileNode> verticalTiles = {
+        {.kartaId = 1, .tileX = 0, .tileY = 0},
+        {.kartaId = 2, .tileX = 0, .tileY = 1},
+    };
+    const auto [downX, downY] = applySyntheticTileInsertion(verticalTiles, {
+        .kartaId = 7,
+        .anchorKartaId = 1,
+        .direction = Direction::Down,
+        .fallbackTileX = 9,
+        .fallbackTileY = 9,
+    });
+    expect_eq(downX, 0, "synthetic down insertion derives live anchor X");
+    expect_eq(downY, 1, "synthetic down insertion derives live anchor Y + 1");
+    expect_eq(findTile(verticalTiles, 2).tileY, 2, "tile below anchor shifts down");
+
+    // Missing anchor falls back to provided coordinates without shifting.
+    std::vector<KartaTileNode> missingAnchorTiles = {
+        {.kartaId = 1, .tileX = 0, .tileY = 0},
+    };
+    const auto [fbX, fbY] = applySyntheticTileInsertion(missingAnchorTiles, {
+        .kartaId = 6,
+        .anchorKartaId = 999,
+        .direction = Direction::Up,
+        .fallbackTileX = 4,
+        .fallbackTileY = -2,
+    });
+    expect_eq(fbX, 4, "missing anchor falls back to stored X");
+    expect_eq(fbY, -2, "missing anchor falls back to stored Y");
+    expect_eq(findTile(missingAnchorTiles, 1).tileX, 0, "missing anchor does not shift unrelated tiles");
+}
+
 } // namespace
 
 void run_layout_logic_tests() {
     test_handoff_state();
+    test_repository_io();
     test_route_logic();
     test_dispatch_logic();
     test_focus_monitor_workspace_logic();
     test_switch_to_window_logic();
     test_workspace_controller_navigation_logic();
+    test_synthetic_preview_insertion_logic();
 }

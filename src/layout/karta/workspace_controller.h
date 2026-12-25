@@ -45,6 +45,8 @@ class KartaWorkspaceController {
 
   private:
     KartaWorkspaceRepository& repo() const;
+    template <typename PlanFn>
+    bool executeSwitchPlan(PlanFn&& buildPlan, const char* context);
     bool applyDesktopSwitch(int previousKartaId,
                             int preferredMonitorId,
                             int targetKartaId,

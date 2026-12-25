@@ -18,6 +18,7 @@
 #include <spdlog/spdlog.h>
 
 #include "core/direction.h"
+#include "core/window_key.h"
 #include "plugin/config.h"
 #include "internal.h"
 #include "route.h"
@@ -25,14 +26,16 @@
 // Synchronize the karta active lane/window with a concrete focused window.
 void KartaLayout::onWindowFocusChange(PHLWINDOW window)
 {
-    const auto beforeLane = activeLane ? activeLane->data().get() : nullptr;
-    const auto beforeWindow = beforeLane ? beforeLane->get_active_window() : nullptr;
-    const auto beforeLaneIndex = laneIndexOf(beforeLane);
-    const auto totalLanes = static_cast<int>(laneCount());
+    const auto myWorkspace = getLayoutWorkspace();
+    const auto myWorkspaceId = myWorkspace ? KartaCore::HyprlandRuntime::workspaceId(myWorkspace) : WORKSPACE_INVALID;
 
     if (window == nullptr) {
+        const auto beforeLane = activeLane ? activeLane->data().get() : nullptr;
+        const auto beforeWindow = beforeLane ? beforeLane->get_active_window() : nullptr;
+        const auto beforeLaneIndex = laneIndexOf(beforeLane);
+        const auto totalLanes = static_cast<int>(laneCount());
         spdlog::debug("onWindowFocusChange: ignored null window karta_ws={} lanes={} before_lane={} before_lane_index={} before_window={}",
-                      KartaLayoutInternal::get_workspace_id(),
+                      myWorkspaceId,
                       totalLanes,
                       static_cast<const void*>(beforeLane),
                       beforeLaneIndex,
@@ -40,13 +43,28 @@ void KartaLayout::onWindowFocusChange(PHLWINDOW window)
         return;
     }
 
-    const auto myWorkspace = getLayoutWorkspace();
-    const auto myWorkspaceId = myWorkspace ? KartaCore::HyprlandRuntime::workspaceId(myWorkspace) : WORKSPACE_INVALID;
     const auto windowWorkspaceId = KartaCore::HyprlandRuntime::windowWorkspaceId(window);
-    auto lane = getLaneForWindow(window);
+    if (myWorkspaceId != WORKSPACE_INVALID && windowWorkspaceId != myWorkspaceId)
+        return;
+
+    if (restoringSnapshot)
+        return;
+
+    if (handoffState.shouldIgnoreFocusChange(KartaCore::window_key(window))) {
+        spdlog::debug("onWindowFocusChange: suppressed intermediate focus window={} karta_ws={}",
+                      static_cast<const void*>(window.get()),
+                      myWorkspaceId);
+        return;
+    }
+
+    auto *beforeLaneNode = activeLane;
+    const auto beforeLane = beforeLaneNode ? beforeLaneNode->data().get() : nullptr;
+    const auto beforeWindow = beforeLane ? beforeLane->get_active_window() : nullptr;
+    const auto beforeLaneIndex = laneIndexOf(beforeLane);
+    const auto totalLanes = static_cast<int>(laneCount());
+
+    auto *lane = getLaneForWindow(window);
     if (lane == nullptr) {
-        if (myWorkspaceId != WORKSPACE_INVALID && windowWorkspaceId != myWorkspaceId)
-            return;
         if (!window->isFloating()) {
             spdlog::warn("onWindowFocusChange: window={} not managed by current karta karta_ws={} window_ws={} lanes={}",
                          static_cast<const void*>(window.get()),
@@ -59,6 +77,7 @@ void KartaLayout::onWindowFocusChange(PHLWINDOW window)
 
     const auto targetWindow = lane->get_active_window();
     const auto targetLaneIndex = laneIndexOf(lane);
+    const bool laneChanged = beforeLane != lane;
     spdlog::info(
         "onWindowFocusChange: window={} workspace={} monitor={} karta_ws={} lane_found=true lanes={} before_lane={} before_lane_index={} before_window={} target_lane={} target_lane_index={} target_window={} same_lane={}",
         static_cast<const void*>(window.get()),
@@ -72,16 +91,24 @@ void KartaLayout::onWindowFocusChange(PHLWINDOW window)
         static_cast<const void*>(lane),
         targetLaneIndex,
         static_cast<const void*>(targetWindow ? targetWindow.get() : nullptr),
-        beforeLane == lane);
+        !laneChanged);
 
     setActiveLane(lane);
-    lane->focus_window(window);
+    if (!(restoredGeometryActive && !laneChanged && lane->is_active(window)))
+        lane->focus_window(window);
+
+    if (laneChanged) {
+        // Drop an empty ephemeral lane left behind and page the newly focused
+        // lane onto the monitor.
+        if (!dropEmptyLane(beforeLaneNode, lane, nullptr, true))
+            relayoutVisibleKarta();
+    }
 
     const auto afterLane = activeLane ? activeLane->data().get() : nullptr;
     const auto afterWindow = afterLane ? afterLane->get_active_window() : nullptr;
     spdlog::info("onWindowFocusChange: synced window={} karta_ws={} after_lane={} after_lane_index={} after_window={}",
                  static_cast<const void*>(window.get()),
-                 KartaLayoutInternal::get_workspace_id(),
+                 myWorkspaceId,
                  static_cast<const void*>(afterLane),
                  laneIndexOf(afterLane),
                  static_cast<const void*>(afterWindow ? afterWindow.get() : nullptr));
@@ -171,6 +198,9 @@ bool KartaLayout::adoptFocusedLane(PHLWINDOW focusedWindow, PHLMONITOR fallbackM
 // plugin's active lane/window state.
 void KartaLayout::syncActiveStateFromWorkspaceFocus()
 {
+    if (handoffState.isWorkspaceFocusSyncSuppressed())
+        return;
+
     const auto workspace = getLayoutWorkspace();
     if (!workspace)
         return;
@@ -201,7 +231,6 @@ void KartaLayout::syncActiveStateFromWorkspaceFocus()
 // handoff, preferring the destination karta's active lane before geometry fallback.
 PHLWINDOW KartaLayout::resolveCrossMonitorFocusTarget(KartaLayout *targetLayout, PHLMONITOR monitor, WORKSPACEID workspaceId, Direction direction, PHLWINDOW sourceWindow, Lane **targetLane, const char **selection)
 {
-    auto *resolvedLane = targetLayout ? targetLayout->getActiveLane() : nullptr;
     const char *resolvedSelection = "geometry";
 
     // First try to let the destination karta re-adopt its remembered focused
@@ -210,7 +239,7 @@ PHLWINDOW KartaLayout::resolveCrossMonitorFocusTarget(KartaLayout *targetLayout,
     if (targetLayout)
         targetLayout->syncActiveStateFromWorkspaceFocus();
 
-    resolvedLane = targetLayout ? targetLayout->getActiveLane() : nullptr;
+    auto *resolvedLane = targetLayout ? targetLayout->getActiveLane() : nullptr;
     auto targetWindow = resolvedLane ? resolvedLane->get_active_window() : nullptr;
     if (targetWindow) {
         resolvedSelection = "active";
@@ -327,7 +356,10 @@ void KartaLayout::handoffFocusAcrossMonitor(int workspace, Direction direction, 
                  KartaCore::direction_name(direction),
                  static_cast<const void*>(crossMonitorTarget.get()),
                  "cross_monitor");
-    focusManagedWindow(crossMonitorTarget, true, "move_focus_cross_monitor", true);
+    if (targetLayout)
+        targetLayout->focusManagedWindow(crossMonitorTarget, true, "move_focus_cross_monitor", true);
+    else
+        focusManagedWindow(crossMonitorTarget, true, "move_focus_cross_monitor", true);
 }
 
 void KartaLayout::focusAdjacentLane(int workspace, Direction direction, LaneNode *sourceLaneNode,

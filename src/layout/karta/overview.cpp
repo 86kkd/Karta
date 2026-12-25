@@ -12,7 +12,6 @@
 void KartaLayout::prepareForOverviewSnapshot() {
     // Overview captures whatever geometry the live layout currently exposes, so
     // the workspace runtime and lane geometry must be fresh before snapshotting.
-    ensureWorkspaceRuntime();
     prepareForActionContext();
 
     const auto workspace = getLayoutWorkspace();

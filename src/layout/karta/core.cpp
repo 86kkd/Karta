@@ -18,7 +18,6 @@
  * - it translates monitor/workspace changes into lane relayout calls
  */
 #include <algorithm>
-#include <cassert>
 #include <memory>
 
 #include <hyprland/src/Compositor.hpp>
@@ -84,9 +83,7 @@ void KartaLayout::resetRuntimeState() {
     workspaceRuntimeId = WORKSPACE_INVALID;
     lanes.clear();
     activeLane = nullptr;
-    laneByWindow.clear();
-    restoredTargetsAwaitingCallback.clear();
-    restoredGeometryActive = false;
+    clearRestoredGeometryState();
     handoffState.reset();
     specialEphemeralLaneRestorePending = false;
     restoringSnapshot = false;
@@ -221,58 +218,9 @@ void KartaLayout::setActiveLane(Lane *lane) {
     activeLane = getLaneNode(lane);
 }
 
-void KartaLayout::rememberWindowLane(PHLWINDOW window, Lane *lane) {
-    if (!window) {
-        return;
-    }
-
-    if (!lane) {
-        forgetWindowLane(window);
-        return;
-    }
-
-    // The owner index is an optimization only. Every write path still has to
-    // treat it as a cache and keep it synchronized with the authoritative lane
-    // list.
-    laneByWindow.remember(KartaCore::window_key(window), lane);
-}
-
-void KartaLayout::forgetWindowLane(PHLWINDOW window) {
-    if (!window)
-        return;
-
-    laneByWindow.forget(KartaCore::window_key(window));
-}
-
-void KartaLayout::rememberLaneWindows(Lane *lane) {
-    if (!lane)
-        return;
-
-    laneByWindow.remember_owner(lane, [&](auto &&remember) {
-        lane->for_each_window([&](PHLWINDOW window) {
-            remember(KartaCore::window_key(window));
-        });
-    });
-}
-
-void KartaLayout::forgetLaneWindows(Lane *lane) {
-    if (!lane)
-        return;
-
-    laneByWindow.forget_owner(lane);
-}
-
-void KartaLayout::debugVerifyLaneCache() const {
-#ifndef NDEBUG
-    assert(laneByWindow.matches_expected([&](auto &&addExpected) {
-        for (auto laneNode = lanes.first(); laneNode != nullptr; laneNode = laneNode->next()) {
-            auto *lane = laneNode->data().get();
-            lane->for_each_window([&](PHLWINDOW window) {
-                addExpected(KartaCore::window_key(window), lane);
-            });
-        }
-    }));
-#endif
+void KartaLayout::clearRestoredGeometryState() {
+    restoredGeometryActive = false;
+    restoredTargetsAwaitingCallback.clear();
 }
 
 KartaLayout::LaneNode *KartaLayout::insertLaneNode(std::unique_ptr<Lane> lane, Direction direction, LaneNode *anchor) {
@@ -309,19 +257,23 @@ bool KartaLayout::focusManagedWindow(PHLWINDOW window, bool warpCursor, const ch
     if (!window)
         return false;
 
-    if (suppressWorkspaceSync)
-        handoffState.requestWorkspaceFocusSyncSuppression();
+    bool switched = false;
+    {
+        auto suppression = suppressWorkspaceSync
+            ? handoffState.suppressWorkspaceFocusSync(KartaCore::window_key(window))
+            : HandoffState::ScopedWorkspaceFocusSyncSuppression{};
+        switched = KartaLayoutInternal::switch_to_window(window, warpCursor);
+    }
 
-    if (KartaLayoutInternal::switch_to_window(window, warpCursor))
+    if (switched)
         return true;
 
-    if (suppressWorkspaceSync)
-        (void)handoffState.consumeActiveLaneSyncPolicy();
-
     const auto *ctx = context ? context : "focusManagedWindow";
+    const auto myWorkspace = getLayoutWorkspace();
+    const auto myWorkspaceId = myWorkspace ? KartaCore::HyprlandRuntime::workspaceId(myWorkspace) : WORKSPACE_INVALID;
     spdlog::warn("{}: failed to focus managed window karta_ws={} window={} target_workspace={} target_monitor={}",
                  ctx,
-                 KartaLayoutInternal::get_workspace_id(),
+                 myWorkspaceId,
                  static_cast<const void*>(window.get()),
                  KartaCore::HyprlandRuntime::windowWorkspaceId(window),
                  window->monitorID());
@@ -329,38 +281,30 @@ bool KartaLayout::focusManagedWindow(PHLWINDOW window, bool warpCursor, const ch
     return false;
 }
 
-void KartaLayout::finishLaneTransfer(LaneNode *sourceLaneNode, PHLMONITOR sourceMonitor, bool ephemeralOnly, bool warpCursor) {
+void KartaLayout::finishLaneTransfer(LaneNode *sourceLaneNode, PHLMONITOR sourceMonitor, bool ephemeralOnly, bool warpCursor, bool focusActive) {
     // Payload transfer helpers in focus/move-window paths call this as the last
     // phase: prune an empty source lane if needed, relayout the visible karta,
-    // then let Hyprland focus follow the lane's new active window.
+    // then optionally let Hyprland focus follow the lane's new active window.
     if (!dropEmptyLane(sourceLaneNode, activeLane ? activeLane->data().get() : nullptr, sourceMonitor, ephemeralOnly))
         relayoutVisibleKarta(sourceMonitor);
 
-    if (const auto lane = getActiveLane()) {
-        if (const auto window = lane->get_active_window())
-            focusManagedWindow(window, warpCursor, "finishLaneTransfer");
+    if (focusActive) {
+        if (const auto lane = getActiveLane()) {
+            if (const auto window = lane->get_active_window())
+                focusManagedWindow(window, warpCursor, "finishLaneTransfer");
+        }
     }
 
     persistSnapshot();
 }
 
-Lane *KartaLayout::getLaneForWindow(PHLWINDOW window) {
+Lane *KartaLayout::getLaneForWindow(PHLWINDOW window) const {
     if (!window)
         return nullptr;
 
-    // This is the lane-level sibling of `Lane::getStackForWindow`: consult the
-    // cache first, validate the cached owner, then fall back to a full scan.
-    const auto key = KartaCore::window_key(window);
-    if (auto *cachedLane = laneByWindow.find_valid(key, [&](Lane *owner) {
-            return owner && getLaneNode(owner) && owner->has_window(window);
-        }))
-        return cachedLane;
-
     for (auto lane = lanes.first(); lane != nullptr; lane = lane->next()) {
-        if (lane->data()->has_window(window)) {
-            rememberWindowLane(window, lane->data().get());
+        if (lane->data()->has_window(window))
             return lane->data().get();
-        }
     }
     return nullptr;
 }
@@ -409,20 +353,23 @@ bool KartaLayout::dropEmptyLane(LaneNode *laneNode, Lane *preferredLane, PHLMONI
 
     // Once a lane is removed we must still leave the karta pointing at a valid
     // active lane. Prefer the explicit caller choice, otherwise pick an
-    // adjacent lane when the removed lane used to be active.
+    // adjacent lane when the removed lane used to be active, or preserve the
+    // existing active lane when removing a different lane.
     Lane *fallbackLane = preferredLane == lane ? nullptr : preferredLane;
-    if (!fallbackLane && activeLane == laneNode) {
-        if (laneNode->next())
-            fallbackLane = laneNode->next()->data().get();
-        else if (laneNode->prev())
-            fallbackLane = laneNode->prev()->data().get();
+    if (!fallbackLane) {
+        if (activeLane == laneNode) {
+            if (laneNode->next())
+                fallbackLane = laneNode->next()->data().get();
+            else if (laneNode->prev())
+                fallbackLane = laneNode->prev()->data().get();
+        } else if (activeLane && activeLane->data()) {
+            fallbackLane = activeLane->data().get();
+        }
     }
 
-    forgetLaneWindows(lane);
     lanes.erase(laneNode);
     setActiveLane(fallbackLane);
     relayoutVisibleKarta(fallbackMonitor);
-    debugVerifyLaneCache();
     return true;
 }
 
@@ -453,6 +400,9 @@ void KartaLayout::relayoutKarta(PHLMONITOR monitor, bool honor_fullscreen, bool 
     const auto workspace = getLayoutWorkspace();
     if (!workspace || !monitor || lanes.empty())
         return;
+
+    if (!preserve_restored_geometry)
+        clearRestoredGeometryState();
 
     // Default-handled fullscreen/maximized targets are owned by Hyprland's
     // handler. Normal model relayout would overwrite the handler's target box.
@@ -612,7 +562,7 @@ void KartaLayout::recalculate(Layout::eRecalculateReason reason)
     spdlog::debug("recalculate: reason={} restored_geometry_active={} preserve_restored_geometry={}",
                   static_cast<int>(reason), restoredGeometryActive, preserveRestoredGeometry);
     if (!preserveRestoredGeometry)
-        restoredGeometryActive = false;
+        clearRestoredGeometryState();
     relayoutKarta(monitor, true, preserveRestoredGeometry);
 }
 
@@ -668,33 +618,32 @@ void KartaLayout::swapTargets(SP<Layout::ITarget> a, SP<Layout::ITarget> b)
 }
 
 // Hyprland target-level move entrypoint reused by drag/move style operations.
-void KartaLayout::moveTargetInDirection(SP<Layout::ITarget> t, Math::eDirection direction, bool)
+void KartaLayout::moveTargetInDirection(SP<Layout::ITarget> t, Math::eDirection direction, bool silent)
 {
     auto window = windowFromTarget(t);
-    auto s = getLaneForWindow(window);
-    if (!s || !window)
+    auto *lane = getLaneForWindow(window);
+    if (!lane || !window)
         return;
 
+    Direction dir;
     switch (direction) {
         case Math::DIRECTION_LEFT:
-            onWindowFocusChange(window);
-            moveWindow(KartaCore::HyprlandRuntime::windowWorkspaceId(window), Direction::Left);
+            dir = Direction::Left;
             break;
         case Math::DIRECTION_RIGHT:
-            onWindowFocusChange(window);
-            moveWindow(KartaCore::HyprlandRuntime::windowWorkspaceId(window), Direction::Right);
+            dir = Direction::Right;
             break;
         case Math::DIRECTION_UP:
-            onWindowFocusChange(window);
-            moveWindow(KartaCore::HyprlandRuntime::windowWorkspaceId(window), Direction::Up);
+            dir = Direction::Up;
             break;
         case Math::DIRECTION_DOWN:
-            onWindowFocusChange(window);
-            moveWindow(KartaCore::HyprlandRuntime::windowWorkspaceId(window), Direction::Down);
+            dir = Direction::Down;
             break;
         default:
             return;
     }
+
+    moveWindowImpl(KartaCore::HyprlandRuntime::windowWorkspaceId(window), lane, window, dir, silent);
 }
 
 // Insert a newly mapped tiled window into the active lane, creating one if
@@ -724,7 +673,7 @@ bool KartaLayout::onWindowCreatedTiling(PHLWINDOW window, Math::eDirection)
         return false;
     }
 
-    restoredGeometryActive = false;
+    clearRestoredGeometryState();
 
     auto lane = getActiveLane();
     if (lane == nullptr) {
@@ -732,9 +681,8 @@ bool KartaLayout::onWindowCreatedTiling(PHLWINDOW window, Math::eDirection)
         lane = created.get();
         activeLane = insertLaneNode(std::move(created), Direction::End);
     }
+    lane->set_ephemeral(false);
     lane->add_active_window(window);
-    rememberWindowLane(window, lane);
-    debugVerifyLaneCache();
     persistSnapshot();
     return true;
 }
@@ -744,11 +692,8 @@ void KartaLayout::onWindowRemovedTiling(PHLWINDOW window)
 {
     const auto windowPtr = static_cast<const void*>(window.get());
     const auto workspace = window ? KartaCore::HyprlandRuntime::windowWorkspaceId(window) : WORKSPACE_INVALID;
-    restoredTargetsAwaitingCallback.erase(KartaCore::window_key(window));
-    restoredGeometryActive = false;
+    clearRestoredGeometryState();
     spdlog::info("onWindowRemovedTiling: window={} workspace={}", windowPtr, workspace);
-
-    KartaCore::marksRegistry().remove(window);
 
     auto s = getLaneForWindow(window);
     if (s == nullptr) {
@@ -756,14 +701,12 @@ void KartaLayout::onWindowRemovedTiling(PHLWINDOW window)
         return;
     }
 
-    forgetWindowLane(window);
     if (s->remove_window(window)) {
         // Membership changes can also change lane-wide sizing (for example,
         // the last surviving window must fill its lane). Refresh and damage
         // the visible karta here instead of relying on a later focus event.
         if (const auto monitor = getVisibleKartaMonitor())
             recalculateMonitor(monitor->m_id);
-        debugVerifyLaneCache();
         persistSnapshot();
         return;
     }
@@ -780,12 +723,10 @@ void KartaLayout::onWindowRemovedTiling(PHLWINDOW window)
     auto *doomed = lane->data().get();
     spdlog::info("onWindowRemovedTiling: deleting empty lane={} workspace={}",
                  static_cast<const void*>(doomed), workspace);
-    forgetLaneWindows(doomed);
     lanes.erase(lane);
 
     setActiveLane(nextActiveLane);
     relayoutVisibleKarta();
-    debugVerifyLaneCache();
     persistSnapshot();
 }
 

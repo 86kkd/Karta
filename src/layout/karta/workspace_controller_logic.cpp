@@ -178,4 +178,87 @@ KartaNavigationPlan planNumberedKartaMove(const std::vector<KartaTileNode>& kart
     };
 }
 
+std::pair<int, int> applySyntheticTileInsertion(std::vector<KartaTileNode>& tiles,
+                                                const SyntheticTilePlacement& placement) {
+    const auto* anchor = find_node(tiles, placement.anchorKartaId);
+    if (!anchor) {
+        tiles.push_back({
+            .kartaId = placement.kartaId,
+            .tileX = placement.fallbackTileX,
+            .tileY = placement.fallbackTileY,
+            .ephemeral = true,
+            .synthetic = true,
+        });
+        return {placement.fallbackTileX, placement.fallbackTileY};
+    }
+
+    const int anchorX = anchor->tileX;
+    const int anchorY = anchor->tileY;
+    int targetX = placement.fallbackTileX;
+    int targetY = placement.fallbackTileY;
+    switch (placement.direction) {
+        case Direction::Left:
+            targetX = anchorX - 1;
+            targetY = anchorY;
+            break;
+        case Direction::Right:
+            targetX = anchorX + 1;
+            targetY = anchorY;
+            break;
+        case Direction::Up:
+            targetX = anchorX;
+            targetY = anchorY - 1;
+            break;
+        case Direction::Down:
+            targetX = anchorX;
+            targetY = anchorY + 1;
+            break;
+        default:
+            break;
+    }
+
+    const auto shiftMatching = [&](auto&& predicate, int dx, int dy) {
+        for (auto& tile : tiles) {
+            if (predicate(tile)) {
+                tile.tileX += dx;
+                tile.tileY += dy;
+            }
+        }
+    };
+
+    switch (placement.direction) {
+        case Direction::Left:
+            shiftMatching([&](const auto& tile) {
+                return tile.tileY == anchorY && tile.tileX <= targetX;
+            }, -1, 0);
+            break;
+        case Direction::Right:
+            shiftMatching([&](const auto& tile) {
+                return tile.tileY == anchorY && tile.tileX >= targetX;
+            }, 1, 0);
+            break;
+        case Direction::Up:
+            shiftMatching([&](const auto& tile) {
+                return tile.tileX == anchorX && tile.tileY <= targetY;
+            }, 0, -1);
+            break;
+        case Direction::Down:
+            shiftMatching([&](const auto& tile) {
+                return tile.tileX == anchorX && tile.tileY >= targetY;
+            }, 0, 1);
+            break;
+        default:
+            break;
+    }
+
+    tiles.push_back({
+        .kartaId = placement.kartaId,
+        .tileX = targetX,
+        .tileY = targetY,
+        .ephemeral = true,
+        .synthetic = true,
+    });
+    return {targetX, targetY};
+}
+
 } // namespace KartaLayoutState

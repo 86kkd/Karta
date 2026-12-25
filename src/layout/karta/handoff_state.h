@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <unordered_set>
 #include <utility>
@@ -7,15 +8,75 @@
 enum class ActiveLaneSyncPolicy { None, WorkspaceFocus };
 
 struct HandoffState {
-    bool suppressWorkspaceFocusSync = false;
+    class ScopedWorkspaceFocusSyncSuppression {
+    public:
+        explicit ScopedWorkspaceFocusSyncSuppression(HandoffState *owner = nullptr, uintptr_t expectedWindowKey = 0)
+            : owner_(owner) {
+            if (owner_) {
+                previousExpectedWindowKey_ = owner_->expectedFocusWindowKey;
+                owner_->expectedFocusWindowKey = expectedWindowKey;
+                ++owner_->workspaceFocusSyncSuppressionDepth;
+            }
+        }
+
+        ~ScopedWorkspaceFocusSyncSuppression() {
+            release();
+        }
+
+        ScopedWorkspaceFocusSyncSuppression(const ScopedWorkspaceFocusSyncSuppression &) = delete;
+        ScopedWorkspaceFocusSyncSuppression &operator=(const ScopedWorkspaceFocusSyncSuppression &) = delete;
+
+        ScopedWorkspaceFocusSyncSuppression(ScopedWorkspaceFocusSyncSuppression &&other) noexcept
+            : owner_(std::exchange(other.owner_, nullptr)),
+              previousExpectedWindowKey_(std::exchange(other.previousExpectedWindowKey_, 0)) {}
+
+        ScopedWorkspaceFocusSyncSuppression &operator=(ScopedWorkspaceFocusSyncSuppression &&other) noexcept {
+            if (this != &other) {
+                release();
+                owner_ = std::exchange(other.owner_, nullptr);
+                previousExpectedWindowKey_ = std::exchange(other.previousExpectedWindowKey_, 0);
+            }
+            return *this;
+        }
+
+        void release() {
+            if (owner_) {
+                if (owner_->workspaceFocusSyncSuppressionDepth > 0) {
+                    --owner_->workspaceFocusSyncSuppressionDepth;
+                    owner_->expectedFocusWindowKey =
+                        owner_->workspaceFocusSyncSuppressionDepth > 0 ? previousExpectedWindowKey_ : 0;
+                } else {
+                    owner_->expectedFocusWindowKey = 0;
+                }
+                owner_ = nullptr;
+                previousExpectedWindowKey_ = 0;
+            }
+        }
+
+    private:
+        HandoffState *owner_ = nullptr;
+        uintptr_t previousExpectedWindowKey_ = 0;
+    };
+
+    size_t workspaceFocusSyncSuppressionDepth = 0;
+    uintptr_t expectedFocusWindowKey = 0;
     std::unordered_set<uintptr_t> pendingManualCrossMonitorInsertions;
 
-    void requestWorkspaceFocusSyncSuppression() {
-        suppressWorkspaceFocusSync = true;
+    [[nodiscard]] ScopedWorkspaceFocusSyncSuppression suppressWorkspaceFocusSync(uintptr_t expectedWindowKey = 0) {
+        return ScopedWorkspaceFocusSyncSuppression(this, expectedWindowKey);
     }
 
-    ActiveLaneSyncPolicy consumeActiveLaneSyncPolicy() {
-        return std::exchange(suppressWorkspaceFocusSync, false)
+    bool isWorkspaceFocusSyncSuppressed() const {
+        return workspaceFocusSyncSuppressionDepth > 0;
+    }
+
+    bool shouldIgnoreFocusChange(uintptr_t windowKey) const {
+        return workspaceFocusSyncSuppressionDepth > 0 &&
+               (expectedFocusWindowKey == 0 || windowKey != expectedFocusWindowKey);
+    }
+
+    ActiveLaneSyncPolicy activeLaneSyncPolicy() const {
+        return isWorkspaceFocusSyncSuppressed()
             ? ActiveLaneSyncPolicy::None
             : ActiveLaneSyncPolicy::WorkspaceFocus;
     }
@@ -33,7 +94,8 @@ struct HandoffState {
     }
 
     void reset() {
-        suppressWorkspaceFocusSync = false;
+        workspaceFocusSyncSuppressionDepth = 0;
+        expectedFocusWindowKey = 0;
         pendingManualCrossMonitorInsertions.clear();
     }
 };

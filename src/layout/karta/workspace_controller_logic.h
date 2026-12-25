@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "core/direction.h"
@@ -57,5 +58,21 @@ KartaNavigationPlan planDirectionalKartaMove(const std::vector<KartaTileNode>& k
 KartaNavigationPlan planNumberedKartaMove(const std::vector<KartaTileNode>& kartas,
                                             int currentKartaId,
                                             int number);
+
+struct SyntheticTilePlacement {
+    int       kartaId = -1;
+    int       anchorKartaId = -1;
+    Direction direction = Direction::Right;
+    int       fallbackTileX = 0;
+    int       fallbackTileY = 0;
+};
+
+// Apply one synthetic karta preview insertion onto `tiles`, deriving target
+// coordinates from the live anchor + direction when the anchor exists (so
+// background tile compaction cannot leave stale frozen coordinates) and
+// shifting existing tiles along the insertion axis. Returns the inserted
+// `(tileX, tileY)` coordinates.
+std::pair<int, int> applySyntheticTileInsertion(std::vector<KartaTileNode>& tiles,
+                                                const SyntheticTilePlacement& placement);
 
 } // namespace KartaLayoutState

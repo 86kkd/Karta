@@ -22,15 +22,18 @@ struct DispatcherRuntime : DispatcherRegistryRuntime {
     virtual std::string workspaceSelector(PHLWORKSPACE workspace) const = 0;
     virtual bool activateMonitorWorkspaceDirectly(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const = 0;
     virtual bool isWorkspaceActiveOnMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const = 0;
+    virtual bool isWorkspaceBoundToOtherMonitor(PHLMONITOR monitor, PHLWORKSPACE workspace, WORKSPACEID fallbackWorkspaceId) const {
+        (void)monitor;
+        (void)workspace;
+        (void)fallbackWorkspaceId;
+        return false;
+    }
 
     virtual MONITORID windowMonitorID(PHLWINDOW window) const = 0;
     virtual WORKSPACEID windowWorkspaceID(PHLWINDOW window) const = 0;
     virtual void warpCursorToWindow(PHLWINDOW window) const = 0;
     virtual void warpCursorToMonitor(PHLMONITOR monitor) const = 0;
 };
-
-// Replace the dispatcher runtime for in-process tests.
-void set_dispatcher_runtime_for_tests(DispatcherRuntime* runtime);
 
 // Logic entry points that accept an explicit runtime so tests can drive them.
 bool focus_monitor_workspace(const DispatcherRuntime& runtime,
@@ -40,7 +43,6 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
                              bool require_monitor_focus = true,
                              const char* context = nullptr,
                              bool warp_cursor = false);
-void focus_window_monitor(const DispatcherRuntime& runtime, PHLWINDOW window);
 bool switch_to_window(const DispatcherRuntime& runtime, PHLWINDOW window, bool warp_cursor = false);
 
 } // namespace KartaLayoutInternal

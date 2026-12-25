@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -11,6 +12,8 @@ namespace KartaLayoutState {
 
 class WorkspaceLayoutRepository {
 public:
+    ~WorkspaceLayoutRepository();
+
     void initialize();
     void flush() const;
 
@@ -22,9 +25,13 @@ public:
 private:
     std::string repositoryPath() const;
     void loadFromDisk();
+    void scheduleFlush();
+    void cancelPendingFlush() const;
     void flushToDisk() const;
 
     bool initialized_ = false;
+    mutable bool dirty_ = false;
+    mutable std::optional<uint64_t> pendingFlushSeq_;
     KartaLayoutSnapshot::RepositorySnapshot snapshots_;
 };
 
