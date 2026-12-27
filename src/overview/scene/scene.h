@@ -34,7 +34,6 @@ struct SceneMonitor {
     int                           kartaId = INVALID_KARTA_ID;
     KartaCore::Box                box;
     std::vector<SceneWorkspace>   workspaces;
-    std::optional<SceneTarget>    syntheticTarget;
     std::optional<KartaCore::Box> selectionBox;
 };
 

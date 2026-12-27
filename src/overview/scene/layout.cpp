@@ -75,21 +75,4 @@ std::vector<KartaCore::Box> projectGlobalBoxesToContent(std::span<const KartaCor
     return projectBoxesToContent(sourceBoxes, contentBox);
 }
 
-KartaCore::Box buildEmptyWorkspacePreviewBox(const KartaCore::Box& contentBox) {
-    return insetBox(contentBox, std::max(12.0, contentBox.w * 0.12), std::max(12.0, contentBox.h * 0.14));
-}
-
-std::optional<KartaCore::Box> computeSelectionBox(std::span<const SelectionCandidateBox> targets,
-                                                  const std::optional<SelectionCandidateBox>& syntheticTarget) {
-    std::optional<KartaCore::Box> result;
-    for (const auto& target : targets) {
-        if (!target.selected)
-            continue;
-        result = result ? unionBox(*result, target.box) : target.box;
-    }
-    if (syntheticTarget && syntheticTarget->selected)
-        result = result ? unionBox(*result, syntheticTarget->box) : syntheticTarget->box;
-    return result;
-}
-
 } // namespace Overview

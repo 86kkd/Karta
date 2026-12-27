@@ -496,49 +496,6 @@ void draw_window_preview(Render::CRenderContext& ctx, RenderState& state, const 
               stableTextMaxWidth);
 }
 
-void draw_empty_target_card(Render::CRenderContext& ctx, RenderState& state, const SceneTarget& target, const Box& drawBox, const Box& bounds, double overlayAlpha, const PixelSpace& px) {
-    if (!g_pHyprOpenGL)
-        return;
-
-    const auto cardBox = insetBox(drawBox, Style::kPreviewInset, Style::kPreviewInset);
-    const auto cardBoxPx = px.box(cardBox);
-    const auto boundsPx = px.box(bounds);
-    const int roundPx = px.length(Style::kEmptyTargetRound);
-
-    const float fillAlpha = static_cast<float>((target.selected ? 0.44 : 0.30) * overlayAlpha);
-    draw_rect(ctx, cardBoxPx, boundsPx, Style::previewFallbackFill(target.selected, fillAlpha), roundPx);
-
-    const float borderAlpha = static_cast<float>((target.selected ? 0.90 : 0.72) * overlayAlpha);
-    draw_outline_panel(ctx, px.box(drawBox), boundsPx,
-                       Style::previewBorder(target.selected, borderAlpha),
-                       roundPx + px.length(2.0),
-                       2.0F,
-                       px.borderWidth(Style::kOutlineBorderWidth));
-
-    if (!target.label.empty() && cardBox.w > 48.0 && cardBox.h > 28.0) {
-        const double labelW = std::min(cardBox.w - 32.0, std::max(120.0, cardBox.w * 0.60));
-        const double labelH = std::clamp(cardBox.h * 0.10, 20.0, 32.0);
-        const Box labelBox{
-            cardBox.x + (cardBox.w - labelW) * 0.5,
-            cardBox.y + (cardBox.h - labelH) * 0.5,
-            labelW,
-            labelH,
-        };
-        const Box backdropBox{
-            labelBox.x - 10.0,
-            labelBox.y - 4.0,
-            labelBox.w + 20.0,
-            labelBox.h + 8.0,
-        };
-        draw_rect(ctx, px.box(backdropBox), boundsPx,
-                  Style::titleBackdrop(static_cast<float>(0.68 * overlayAlpha)),
-                  px.length(Style::kTitleBackdropRound));
-        draw_text(ctx, state, target.label, px.box(labelBox), boundsPx,
-                  Style::titleText(static_cast<float>(0.90 * overlayAlpha)),
-                  px.fontPt(16), 500);
-    }
-}
-
 struct MinimapDrawStyle {
     bool  desktopCenter = false;
     float alpha = 1.0F;
@@ -786,30 +743,19 @@ void drawSceneMonitor(Render::CRenderContext& ctx, const SceneMonitor& scene, do
     const PixelSpace px(scale);
     std::optional<Box> selectionBox;
 
-    // Draw window and empty-workspace targets, then one monitor-local selection outline on top.
+    // Draw window targets only, then one monitor-local selection outline on top.
+    // Empty/synthetic Hyprland workspaces stay logical navigation targets and
+    // are intentionally not drawn as workspace cards.
     for (const auto& workspace : scene.workspaces) {
         for (const auto& target : workspace.targets) {
-            if (target.type == TargetType::Window) {
-                const auto previewBox = state.animatedPreviewBox(target.kartaId, scene.monitorId, target.window, target.box);
-                const auto drawBox = scaled_target_box(previewBox, progress);
-                draw_window_preview(ctx, state, target, drawBox, scene.box, progress, px);
-                if (target.selected)
-                    selectionBox = selectionBox ? unionBox(*selectionBox, previewBox) : previewBox;
-            } else if (target.type == TargetType::EmptyWorkspace) {
-                const auto drawBox = scaled_target_box(target.box, progress);
-                draw_empty_target_card(ctx, state, target, drawBox, scene.box, progress, px);
-                if (target.selected)
-                    selectionBox = selectionBox ? unionBox(*selectionBox, target.box) : target.box;
-            }
+            if (target.type != TargetType::Window)
+                continue;
+            const auto previewBox = state.animatedPreviewBox(target.kartaId, scene.monitorId, target.window, target.box);
+            const auto drawBox = scaled_target_box(previewBox, progress);
+            draw_window_preview(ctx, state, target, drawBox, scene.box, progress, px);
+            if (target.selected)
+                selectionBox = selectionBox ? unionBox(*selectionBox, previewBox) : previewBox;
         }
-    }
-
-    if (scene.syntheticTarget) {
-        const auto& target = *scene.syntheticTarget;
-        const auto drawBox = scaled_target_box(target.box, progress);
-        draw_empty_target_card(ctx, state, target, drawBox, scene.box, progress, px);
-        if (target.selected)
-            selectionBox = selectionBox ? unionBox(*selectionBox, target.box) : target.box;
     }
 
     if (!selectionBox && scene.selectionBox)

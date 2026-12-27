@@ -62,39 +62,6 @@ void test_project_global_boxes_to_content_tracks_workspace_card_position() {
                 "negative off-screen workspace card projection preserves relative x offset");
 }
 
-void test_empty_workspace_preview_box_is_inset() {
-    const auto preview = Overview::buildEmptyWorkspacePreviewBox({0.0, 0.0, 240.0, 160.0});
-    expect_true(preview.x > 0.0 && preview.y > 0.0, "empty workspace preview is inset from content box");
-    expect_true(preview.w < 240.0 && preview.h < 160.0, "empty workspace preview shrinks relative to content box");
-}
-
-void test_selection_box_includes_empty_workspace_and_synthetic_targets() {
-    const auto emptyCard = Overview::buildEmptyWorkspacePreviewBox({0.0, 0.0, 1920.0, 1080.0});
-    const std::vector<Overview::SelectionCandidateBox> emptySelected = {
-        {.box = emptyCard, .selected = true},
-    };
-    const auto emptySelection = Overview::computeSelectionBox(emptySelected);
-    expect_true(emptySelection.has_value(), "selected empty workspace target produces a selection box");
-    expect_near(emptySelection->x, emptyCard.x, 1e-9, "empty workspace selection box preserves inset x");
-    expect_near(emptySelection->w, emptyCard.w, 1e-9, "empty workspace selection box preserves inset width");
-
-    const KartaCore::Box syntheticBox{300.0, 180.0, 1320.0, 720.0};
-    const std::vector<Overview::SelectionCandidateBox> unselectedTargets = {
-        {.box = {10.0, 10.0, 200.0, 200.0}, .selected = false},
-    };
-    const auto syntheticSelection = Overview::computeSelectionBox(
-        unselectedTargets,
-        Overview::SelectionCandidateBox{.box = syntheticBox, .selected = true});
-    expect_true(syntheticSelection.has_value(), "selected synthetic target produces a selection box");
-    expect_near(syntheticSelection->x, syntheticBox.x, 1e-9, "synthetic selection box matches synthetic target x");
-    expect_near(syntheticSelection->h, syntheticBox.h, 1e-9, "synthetic selection box matches synthetic target height");
-
-    const auto unselectedSynthetic = Overview::computeSelectionBox(
-        unselectedTargets,
-        Overview::SelectionCandidateBox{.box = syntheticBox, .selected = false});
-    expect_true(!unselectedSynthetic.has_value(), "unselected targets and synthetic card yield no selection box");
-}
-
 void test_clip_texture_quad_crops_uvs_proportionally() {
     const KartaCore::Box bounds{0.0, 0.0, 200.0, 200.0};
     // Fully inside bounds: no custom UV needed when base UV is absent.
@@ -164,7 +131,5 @@ void run_overview_scene_tests() {
     test_localize_global_box_keeps_monitor_local_axes();
     test_project_boxes_to_content_preserves_order_and_fits_bounds();
     test_project_global_boxes_to_content_tracks_workspace_card_position();
-    test_empty_workspace_preview_box_is_inset();
-    test_selection_box_includes_empty_workspace_and_synthetic_targets();
     test_clip_texture_quad_crops_uvs_proportionally();
 }

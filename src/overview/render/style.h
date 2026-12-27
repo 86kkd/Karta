@@ -22,7 +22,6 @@ inline constexpr double kTitleTextInsetY = 3.0;
 inline constexpr double kSelectionOutlineScale = 1.02;
 inline constexpr double kOutlineBorderWidth = 2.0;
 inline constexpr int    kDefaultRound = 12;
-inline constexpr int    kEmptyTargetRound = 20;
 inline constexpr int    kTitleBackdropRound = 9;
 
 inline CHyprColor matteBackground() {
