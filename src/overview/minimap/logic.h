@@ -60,8 +60,10 @@ KartaCore::Box resolveSelectionStartBox(const Map& map,
 bool pointInBox(const KartaCore::Box& box, double x, double y);
 KartaCore::Box unionPanelBox(const KartaCore::Box& a, const KartaCore::Box& b);
 std::optional<Cell> hit(const Map& map, double x, double y);
-// Overview is persistent; the desktop HUD holds for 1.3s then fades for 0.2s.
+// Overview is persistent; the desktop HUD holds for 1.3s then fades for 0.2s,
+// or fades out in 160ms when dismissed early by move_focus.
 double opacity(bool overview, double elapsedMs);
+double desktopHudOpacity(double elapsedMs, double dismissElapsedMs = -1.0, double dismissFromOpacity = 1.0);
 double overviewBackdropDimAlpha(double focusWeight);
 double overviewMonitorProminence(bool focusedMonitor, double focusWeight);
 inline int resolveDisplayMonitorId(bool overviewActive, int selectedMonitorId, int originMonitorId, int hudMonitorId) {

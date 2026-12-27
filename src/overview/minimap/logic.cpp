@@ -452,6 +452,16 @@ double opacity(bool overview, double elapsedMs) {
         return 0.0;
     return std::clamp((1500.0 - elapsedMs) / 200.0, 0.0, 1.0);
 }
+double desktopHudOpacity(double elapsedMs, double dismissElapsedMs, double dismissFromOpacity) {
+    const double base = opacity(false, elapsedMs);
+    if (base <= 0.0 || dismissElapsedMs < 0.0)
+        return base;
+    const double t = std::clamp(dismissElapsedMs / 160.0, 0.0, 1.0);
+    const double inv = 1.0 - t;
+    const double eased = 1.0 - inv * inv * inv;
+    const double dismissed = std::clamp(dismissFromOpacity, 0.0, 1.0) * (1.0 - eased);
+    return std::min(base, dismissed);
+}
 double overviewBackdropDimAlpha(double focusWeight) {
     return 0.44 * std::clamp(focusWeight, 0.0, 1.0);
 }

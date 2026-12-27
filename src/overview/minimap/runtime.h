@@ -26,6 +26,7 @@ struct RenderMap {
     double                        prominence = 1.0;
 };
 void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile = std::nullopt);
+void notifyDesktopWindowFocus();
 void notifyOverviewKartaActivity();
 void notifyOverviewWindowActivity();
 void updateOverviewPointerHover(double globalX, double globalY);

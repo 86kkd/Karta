@@ -296,6 +296,15 @@ void run_minimap_tests() {
     expect_near(opacity(false, 1200), 1, 1e-9, "HUD holds before fading");
     expect_near(opacity(false, 1400), .5, 1e-9, "HUD fades before deadline");
     expect_near(opacity(false, 1500), 0, 1e-9, "HUD expires");
+    expect_near(desktopHudOpacity(400, -1.0, 1.0), 1.0, 1e-9, "desktop HUD holds full opacity without early dismiss");
+    expect_near(desktopHudOpacity(400, 0.0, 1.0), 1.0, 1e-9, "early move_focus dismiss starts seamlessly from current opacity");
+    expect_true(desktopHudOpacity(480, 80.0, 1.0) > 0.0 && desktopHudOpacity(480, 80.0, 1.0) < 0.5,
+                "early move_focus dismiss fades smoothly mid-way through 160ms");
+    expect_near(desktopHudOpacity(560, 160.0, 1.0), 0.0, 1e-9, "early move_focus dismiss finishes at 160ms");
+    expect_near(desktopHudOpacity(1420, 0.0, 0.4), 0.4, 1e-9,
+                "early dismiss during natural fade preserves partial opacity without jumping");
+    expect_near(desktopHudOpacity(1500, 80.0, 0.4), 0.0, 1e-9,
+                "early dismiss never extends desktop HUD beyond its natural 1.5s deadline");
     expect_near(opacity(true, 9000), 1, 1e-9, "overview map stays visible");
     expect_near(overviewBackdropDimAlpha(0.0), 0.0, 1e-9, "docked overview keeps window previews at 100% brightness");
     expect_true(overviewBackdropDimAlpha(0.5) > 0.15 && overviewBackdropDimAlpha(0.5) < 0.30,

@@ -223,7 +223,7 @@ Karta renders two synchronized map surfaces with live window thumbnails (both co
 
 ### 1. Desktop Direct-Switch HUD (`KARTA WORKSPACES`)
 
-- Appears **centered** on the focused monitor for **1.5 seconds** whenever you directly switch kartas or carry a window across kartas on the desktop, then fades out smoothly.
+- Appears **centered** on the focused monitor for **1.5 seconds** whenever you directly switch kartas or carry a window across kartas on the desktop, then fades out smoothly (if `move_focus` is triggered mid-display, it smoothly fades out within **160ms**).
 - Renders **large live-thumbnail cards** showing real window previews across all monitors in each karta, plus creation-order badge numbers and short app summaries.
 - Highlights the destination with a **smoothly sliding gold outline** following your movement direction.
 - Mouse clicks pass straight through so it never gets in your way.

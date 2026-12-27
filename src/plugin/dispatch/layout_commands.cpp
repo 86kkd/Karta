@@ -11,6 +11,7 @@
 #include "layout/karta/internal.h"
 #include "layout/karta/workspace_controller.h"
 #include "model/stack/width.h"
+#include "overview/minimap/runtime.h"
 #include "overview/session/session.h"
 
 namespace dispatchers::detail {
@@ -44,6 +45,8 @@ void dispatch_movefocus(const std::string& arg) {
         (void)Overview::session().moveSelection(*direction);
         return;
     }
+
+    Overview::Minimap::notifyDesktopWindowFocus();
 
     const auto action = workspaceLayoutForAction();
     if (action) {

@@ -177,8 +177,14 @@ with (run / 'hyprland.log').open('w') as log:
         time.sleep(1.7)
         check(gold_count(screenshot('desktop-expired', 'MAP-A'), MAP_A_INNER) == 0, 'desktop HUD disappears without input or stale pixels')
 
-        command('switch_workspace', 'l')
-        time.sleep(1.7)
+        # 1b. Triggering move_focus mid-HUD fades the desktop HUD out within 160ms (well before 1.5s).
+        command('switch_workspace', 'l', delay=.10)
+        check(gold_count(screenshot('desktop-before-movefocus', 'MAP-A'), MAP_A_INNER) > 120,
+              'desktop HUD appears on switch back before move_focus')
+        command('move_focus', 'r', delay=.24)
+        check(gold_count(screenshot('desktop-after-movefocus', 'MAP-A'), MAP_A_INNER) == 0,
+              'desktop move_focus smoothly fades out lingering desktop HUD within 160ms')
+        lua('hl.dispatch(hl.dsp.focus({monitor="MAP-A"}))')
         initial = repository()
 
         # 2. Overview opens in top-right docked state on BOTH monitors simultaneously.

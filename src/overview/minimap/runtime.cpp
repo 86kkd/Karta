@@ -60,6 +60,8 @@ struct OverviewAttentionState {
 
 struct MinimapState {
     std::optional<steady_tp>                     switchedAt;
+    std::optional<steady_tp>                     desktopDismissedAt;
+    double                                       desktopDismissFromOpacity = 1.0;
     int                                          hudMonitor = INVALID_MONITOR_ID;
     int                                          desktopFromKarta = INVALID_KARTA_ID;
     std::optional<std::pair<int, int>>           desktopFromTile;
@@ -690,6 +692,35 @@ void handleMonitorRemoved(int monitorId) {
         reset();
 }
 
+void notifyDesktopWindowFocus() {
+    if (is_overview_active() || !minimapStateSlot().hasInstance())
+        return;
+    auto& state = minimapStateSlot().get();
+    if (!state.switchedAt || state.desktopDismissedAt)
+        return;
+
+    const auto now = std::chrono::steady_clock::now();
+    const double currentAlpha = alpha(now);
+    if (currentAlpha <= 0.0) {
+        state.switchedAt.reset();
+        state.desktopFromKarta = INVALID_KARTA_ID;
+        state.desktopFromTile.reset();
+        if (state.hudTimer)
+            state.hudTimer->updateTimeout(std::nullopt);
+        return;
+    }
+
+    state.desktopDismissedAt = now;
+    state.desktopDismissFromOpacity = currentAlpha;
+    if (state.hudTimer)
+        state.hudTimer->updateTimeout(std::chrono::milliseconds(16));
+    if (const auto output = KartaCore::HyprlandRuntime::monitorById(state.hudMonitor)) {
+        damage_monitor_safe(output);
+        output->scheduleFrame();
+    }
+    spdlog::debug("karta_minimap: desktop HUD dismissed early monitor={}", state.hudMonitor);
+}
+
 void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile) {
     if (fromKarta == toKarta || fromKarta < 0 || toKarta < 0)
         return;
@@ -704,6 +735,8 @@ void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>>
     state.desktopFromKarta = fromKarta;
     state.desktopFromTile = std::move(fromTile);
     state.switchedAt = std::chrono::steady_clock::now();
+    state.desktopDismissedAt.reset();
+    state.desktopDismissFromOpacity = 1.0;
 
     // A quiet Wayland output may stop producing frames. A render.pre callback
     // cannot wake that output to animate or expire its own HUD; own the
@@ -719,20 +752,25 @@ void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>>
                 timer->updateTimeout(std::nullopt);
                 return;
             }
-            const auto elapsed = std::chrono::steady_clock::now() - *current.switchedAt;
+            const auto now = std::chrono::steady_clock::now();
+            const auto elapsed = now - *current.switchedAt;
             const auto slideEnd = kMapSelectionDuration + std::chrono::milliseconds(16);
             const auto fadeStart = std::chrono::milliseconds(1300);
             const auto expireAt = std::chrono::milliseconds(1500);
+            const bool dismissExpired = current.desktopDismissedAt &&
+                                        (now - *current.desktopDismissedAt) >= kMapVisibilityDuration;
             const int monitorId = current.hudMonitor;
-            if (elapsed >= expireAt) {
+            if (elapsed >= expireAt || dismissExpired) {
                 current.switchedAt.reset();
+                current.desktopDismissedAt.reset();
+                current.desktopDismissFromOpacity = 1.0;
                 current.desktopFromKarta = INVALID_KARTA_ID;
                 current.desktopFromTile.reset();
                 timer->updateTimeout(std::nullopt);
                 if (!is_overview_active() && renderStateSlot().hasInstance())
                     renderState().clearTextCache();
                 spdlog::debug("karta_minimap: expired monitor={}", monitorId);
-            } else if (elapsed < slideEnd || elapsed >= fadeStart) {
+            } else if (current.desktopDismissedAt || elapsed < slideEnd || elapsed >= fadeStart) {
                 timer->updateTimeout(std::chrono::milliseconds(16));
             } else {
                 const auto sleepMs = std::chrono::duration_cast<std::chrono::milliseconds>(fadeStart - elapsed);
@@ -777,8 +815,16 @@ void reset() {
 double alpha(steady_tp now) {
     if (is_overview_active())
         return overviewVisibilityWeight(now);
-    const auto switchedAt = minimapStateSlot().hasInstance() ? minimapStateSlot().get().switchedAt : std::nullopt;
-    return opacity(false, switchedAt ? std::chrono::duration<double, std::milli>(now - *switchedAt).count() : -1);
+    if (!minimapStateSlot().hasInstance())
+        return 0.0;
+    const auto& state = minimapStateSlot().get();
+    const double elapsedMs = state.switchedAt
+        ? std::chrono::duration<double, std::milli>(now - *state.switchedAt).count()
+        : -1.0;
+    const double dismissMs = state.desktopDismissedAt
+        ? std::chrono::duration<double, std::milli>(now - *state.desktopDismissedAt).count()
+        : -1.0;
+    return desktopHudOpacity(elapsedMs, dismissMs, state.desktopDismissFromOpacity);
 }
 
 bool visible(const PHLMONITOR& monitor, steady_tp now) {
@@ -809,6 +855,9 @@ bool animating(const PHLMONITOR& monitor, steady_tp now) {
     }
     if (!state.switchedAt)
         return false;
+    if (state.desktopDismissedAt && now >= *state.desktopDismissedAt &&
+        now - *state.desktopDismissedAt < kMapVisibilityDuration)
+        return true;
     const auto elapsed = now - *state.switchedAt;
     return elapsed < kMapSelectionDuration ||
            (elapsed >= std::chrono::milliseconds(1300) && elapsed < std::chrono::milliseconds(1500));
