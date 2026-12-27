@@ -28,21 +28,41 @@ namespace Overview::Minimap {
 namespace {
 
 struct OverviewSelectionAnim {
-    bool                hasState = false;
-    int                 monitorId = INVALID_MONITOR_ID;
-    int                 kartaId = INVALID_KARTA_ID;
-    std::pair<int, int> tile{0, 0};
-    KartaCore::Box      panel;
-    BoxTransition       transition{};
+    bool                               hasState = false;
+    int                                kartaId = INVALID_KARTA_ID;
+    std::pair<int, int>                tile{0, 0};
+    int                                fromKartaId = INVALID_KARTA_ID;
+    std::optional<std::pair<int, int>> fromTile;
+    KartaCore::Box                     panel;
+    BoxTransition                      transition{};
+};
+
+struct CachedMonitorPanels {
+    KartaCore::Box docked;
+    KartaCore::Box focused;
+    bool           valid = false;
+};
+
+struct OverviewAttentionState {
+    double                   fromWeight = 0.0;
+    double                   toWeight = 0.0;
+    steady_tp                transitionStartedAt;
+    bool                     hasTransition = false;
+    bool                     pointerHovering = false;
+    int                      hoverMonitorId = INVALID_MONITOR_ID;
+    std::optional<steady_tp> holdUntil;
+    SP<CEventLoopTimer>      timer;
 };
 
 struct MinimapState {
-    std::optional<steady_tp>           switchedAt;
-    int                                hudMonitor = INVALID_MONITOR_ID;
-    int                                desktopFromKarta = INVALID_KARTA_ID;
-    std::optional<std::pair<int, int>> desktopFromTile;
-    SP<CEventLoopTimer>                hudTimer;
-    OverviewSelectionAnim              overviewSelection;
+    std::optional<steady_tp>                     switchedAt;
+    int                                          hudMonitor = INVALID_MONITOR_ID;
+    int                                          desktopFromKarta = INVALID_KARTA_ID;
+    std::optional<std::pair<int, int>>           desktopFromTile;
+    SP<CEventLoopTimer>                          hudTimer;
+    std::unordered_map<int, OverviewSelectionAnim> overviewSelections;
+    std::unordered_map<int, CachedMonitorPanels> cachedPanels;
+    OverviewAttentionState                       attention;
 };
 
 KartaCore::ServiceSlot<MinimapState>& minimapStateSlot() {
@@ -57,6 +77,121 @@ bool is_overview_active() {
 void damage_monitor_safe(const PHLMONITOR& monitor) {
     if (monitor && g_pHyprRenderer)
         g_pHyprRenderer->damageMonitor(monitor);
+}
+
+void damage_all_enabled_monitors(bool scheduleFrames) {
+    for (const auto& monitor : KartaCore::HyprlandRuntime::monitors()) {
+        if (!monitor || !monitor->m_enabled)
+            continue;
+        damage_monitor_safe(monitor);
+        if (scheduleFrames)
+            monitor->scheduleFrame();
+    }
+}
+
+bool attention_transition_active(const OverviewAttentionState& attention, steady_tp now) {
+    return attention.hasTransition && now >= attention.transitionStartedAt &&
+           now - attention.transitionStartedAt < kMapAttentionDuration;
+}
+
+double evaluate_attention_weight(const OverviewAttentionState& attention, steady_tp now) {
+    if (!attention.hasTransition)
+        return clamp01(attention.toWeight);
+    if (kMapAttentionDuration.count() <= 0)
+        return clamp01(attention.toWeight);
+    const auto elapsed = std::chrono::duration<double>(now - attention.transitionStartedAt).count();
+    const auto total = std::chrono::duration<double>(kMapAttentionDuration).count();
+    const double t = easeOutCubic(elapsed / total);
+    return clamp01(attention.fromWeight + (attention.toWeight - attention.fromWeight) * t);
+}
+
+void ensure_attention_timer(MinimapState& state) {
+    if (state.attention.timer || !g_pEventLoopManager)
+        return;
+
+    state.attention.timer = makeShared<CEventLoopTimer>(std::nullopt, [](const SP<CEventLoopTimer>& timer, void*) {
+        if (!minimapStateSlot().hasInstance() || !is_overview_active()) {
+            timer->updateTimeout(std::nullopt);
+            return;
+        }
+        auto& current = minimapStateSlot().get();
+        auto& attention = current.attention;
+        const auto now = std::chrono::steady_clock::now();
+
+        if (attention.holdUntil && now >= *attention.holdUntil) {
+            attention.holdUntil.reset();
+            if (!attention.pointerHovering && attention.toWeight > 0.0) {
+                attention.fromWeight = evaluate_attention_weight(attention, now);
+                attention.toWeight = 0.0;
+                attention.transitionStartedAt = now;
+                attention.hasTransition = true;
+            }
+        }
+
+        const bool transitionRunning = attention_transition_active(attention, now);
+        if (transitionRunning) {
+            timer->updateTimeout(std::chrono::milliseconds(16));
+            damage_all_enabled_monitors(true);
+            return;
+        }
+
+        if (attention.hasTransition) {
+            attention.hasTransition = false;
+            attention.fromWeight = attention.toWeight;
+            damage_all_enabled_monitors(true);
+        }
+
+        if (attention.holdUntil && !attention.pointerHovering && now < *attention.holdUntil) {
+            const auto sleepMs = std::chrono::duration_cast<std::chrono::milliseconds>(*attention.holdUntil - now);
+            timer->updateTimeout(std::max(std::chrono::milliseconds(16), sleepMs));
+        } else {
+            timer->updateTimeout(std::nullopt);
+        }
+    }, nullptr);
+    g_pEventLoopManager->addTimer(state.attention.timer);
+}
+
+void schedule_attention_timer(MinimapState& state, steady_tp now) {
+    ensure_attention_timer(state);
+    auto& attention = state.attention;
+    if (!attention.timer)
+        return;
+
+    if (attention_transition_active(attention, now)) {
+        attention.timer->updateTimeout(std::chrono::milliseconds(16));
+    } else if (attention.holdUntil && !attention.pointerHovering && now < *attention.holdUntil) {
+        const auto sleepMs = std::chrono::duration_cast<std::chrono::milliseconds>(*attention.holdUntil - now);
+        attention.timer->updateTimeout(std::max(std::chrono::milliseconds(16), sleepMs));
+    } else {
+        attention.timer->updateTimeout(std::nullopt);
+    }
+}
+
+void set_attention_target(MinimapState& state, double target, steady_tp now) {
+    auto& attention = state.attention;
+    const double clampedTarget = clamp01(target);
+    const double currentWeight = evaluate_attention_weight(attention, now);
+    const bool changed = std::abs(attention.toWeight - clampedTarget) > 1e-4 ||
+                         (!attention.hasTransition && std::abs(currentWeight - clampedTarget) > 1e-4);
+    if (changed) {
+        attention.fromWeight = currentWeight;
+        attention.toWeight = clampedTarget;
+        attention.transitionStartedAt = now;
+        attention.hasTransition = std::abs(currentWeight - clampedTarget) > 1e-4;
+        damage_all_enabled_monitors(true);
+    }
+    schedule_attention_timer(state, now);
+}
+
+PHLMONITOR monitor_at_global_point(double globalX, double globalY) {
+    for (const auto& monitor : KartaCore::HyprlandRuntime::monitors()) {
+        if (!monitor || !monitor->m_enabled)
+            continue;
+        if (globalX >= monitor->m_position.x && globalX < monitor->m_position.x + monitor->m_size.x &&
+            globalY >= monitor->m_position.y && globalY < monitor->m_position.y + monitor->m_size.y)
+            return monitor;
+    }
+    return KartaCore::HyprlandRuntime::monitorFromCursor();
 }
 
 struct CollectedWindow {
@@ -204,17 +339,25 @@ std::vector<ThumbnailWindow> project_thumbnails(const std::vector<CollectedWindo
 }
 
 // Pure read-only karta-list and layout builder (never mutates animation state).
-Map build_map_layout_readonly(const PHLMONITOR& monitor,
-                              const std::vector<KartaLayoutState::KartaWorkspaceRecord>& records,
-                              int activeKartaId,
-                              bool inOverview,
-                              const std::unordered_map<int, KartaWindowSet>* windowsByKarta) {
-    if (!monitor)
-        return {};
-
-    const auto mode = inOverview ? MapMode::OverviewCompact : MapMode::DesktopCenter;
+struct PreparedMapInput {
     std::vector<Karta> kartas;
-    kartas.reserve(records.size() + 4);
+    int                activeKartaId = INVALID_KARTA_ID;
+    int                selectedKartaId = INVALID_KARTA_ID;
+    KartaCore::Box     area;
+};
+
+PreparedMapInput prepare_map_input(const PHLMONITOR& monitor,
+                                   const std::vector<KartaLayoutState::KartaWorkspaceRecord>& records,
+                                   int activeKartaId,
+                                   bool inOverview,
+                                   const std::unordered_map<int, KartaWindowSet>* windowsByKarta) {
+    PreparedMapInput input;
+    input.activeKartaId = activeKartaId;
+    input.selectedKartaId = activeKartaId;
+    if (!monitor)
+        return input;
+
+    input.kartas.reserve(records.size() + 4);
     for (const auto& record : records) {
         std::string summary;
         int windowCount = 0;
@@ -224,7 +367,7 @@ Map build_map_layout_readonly(const PHLMONITOR& monitor,
                 windowCount = static_cast<int>(it->second.windows.size());
             }
         }
-        kartas.push_back({
+        input.kartas.push_back({
             .id = record.kartaId,
             .x = record.tileX,
             .y = record.tileY,
@@ -236,15 +379,15 @@ Map build_map_layout_readonly(const PHLMONITOR& monitor,
         });
     }
 
-    int selected = activeKartaId;
     if (inOverview) {
         const auto& overview = session();
-        selected = overview.model().selectionKartaId().value_or(selected);
+        input.selectedKartaId = overview.model().selectionKartaId().value_or(input.selectedKartaId);
         for (const auto& node : overview.model().kartaGraph()) {
             const auto previewOrder = overview.previewActiveOrder(node.kartaId);
-            const auto existing = std::find_if(kartas.begin(), kartas.end(), [&](const auto& c) { return c.id == node.kartaId; });
-            if (existing == kartas.end()) {
-                kartas.push_back({
+            const auto existing = std::find_if(input.kartas.begin(), input.kartas.end(),
+                                               [&](const auto& c) { return c.id == node.kartaId; });
+            if (existing == input.kartas.end()) {
+                input.kartas.push_back({
                     .id = node.kartaId,
                     .x = node.tileX,
                     .y = node.tileY,
@@ -260,10 +403,46 @@ Map build_map_layout_readonly(const PHLMONITOR& monitor,
         }
     }
 
-    auto area = KartaCore::logical_workarea_box(monitor, 0);
-    area.x -= monitor->m_position.x;
-    area.y -= monitor->m_position.y;
-    return layout(std::move(kartas), activeKartaId, selected, area, mode);
+    input.area = KartaCore::logical_workarea_box(monitor, 0);
+    input.area.x -= monitor->m_position.x;
+    input.area.y -= monitor->m_position.y;
+    return input;
+}
+
+Map build_map_layout_readonly(const PHLMONITOR& monitor,
+                              const std::vector<KartaLayoutState::KartaWorkspaceRecord>& records,
+                              int activeKartaId,
+                              bool inOverview,
+                              double focusWeight,
+                              const std::unordered_map<int, KartaWindowSet>* windowsByKarta,
+                              CachedMonitorPanels* outPanelBounds = nullptr) {
+    if (!monitor)
+        return {};
+
+    auto input = prepare_map_input(monitor, records, activeKartaId, inOverview, windowsByKarta);
+    if (!inOverview)
+        return layout(std::move(input.kartas), input.activeKartaId, input.selectedKartaId, input.area, MapMode::DesktopCenter);
+
+    if (outPanelBounds) {
+        const auto docked = layout(input.kartas, input.activeKartaId, input.selectedKartaId, input.area, MapMode::OverviewCompact);
+        const auto focused = layout(input.kartas, input.activeKartaId, input.selectedKartaId, input.area, MapMode::OverviewFocused);
+        outPanelBounds->docked = docked.panel;
+        outPanelBounds->focused = focused.panel;
+        outPanelBounds->valid = !docked.cells.empty();
+    }
+    return layoutOverview(std::move(input.kartas), input.activeKartaId, input.selectedKartaId, input.area, focusWeight);
+}
+
+CachedMonitorPanels resolve_monitor_panel_bounds(MinimapState& state, const PHLMONITOR& monitor) {
+    const int monitorId = static_cast<int>(monitor->m_id);
+    if (const auto it = state.cachedPanels.find(monitorId); it != state.cachedPanels.end() && it->second.valid)
+        return it->second;
+
+    CachedMonitorPanels bounds{};
+    auto& repository = KartaLayoutState::kartaRepository();
+    (void)build_map_layout_readonly(monitor, repository.kartas(), repository.activeKartaId(), true, 0.0, nullptr, &bounds);
+    state.cachedPanels[monitorId] = bounds;
+    return bounds;
 }
 
 std::optional<KartaCore::Box> update_and_evaluate_selection_outline(const Map& map,
@@ -286,37 +465,48 @@ std::optional<KartaCore::Box> update_and_evaluate_selection_outline(const Map& m
         return evaluateBoxTransition({startBox, selectedCell->box, *state.switchedAt}, now, kMapSelectionDuration);
     }
 
-    auto& overviewSelection = minimapStateSlot().get().overviewSelection;
+    auto& overviewSelection = minimapStateSlot().get().overviewSelections[static_cast<int>(monitor->m_id)];
     const std::pair<int, int> currentTile{selectedCell->karta.x, selectedCell->karta.y};
-    if (!overviewSelection.hasState || overviewSelection.monitorId != static_cast<int>(monitor->m_id)) {
+    if (!overviewSelection.hasState) {
         overviewSelection = {
             .hasState = true,
-            .monitorId = static_cast<int>(monitor->m_id),
             .kartaId = selectedCell->karta.id,
             .tile = currentTile,
+            .fromKartaId = selectedCell->karta.id,
+            .fromTile = currentTile,
             .panel = map.panel,
             .transition = {selectedCell->box, selectedCell->box, now - kMapSelectionDuration},
         };
     } else if (overviewSelection.kartaId != selectedCell->karta.id || overviewSelection.tile != currentTile) {
+        const int previousKartaId = overviewSelection.kartaId;
+        const auto previousTile = overviewSelection.tile;
         const auto previousCell = std::find_if(map.cells.begin(), map.cells.end(),
                                                [&](const auto& cell) {
-                                                   return !cell.create && cell.karta.id == overviewSelection.kartaId;
+                                                   return !cell.create && cell.karta.id == previousKartaId;
                                                });
         const bool previousStationary = previousCell != map.cells.end() &&
                                         Overview::boxesMatch(overviewSelection.panel, map.panel) &&
                                         Overview::boxesMatch(previousCell->box, overviewSelection.transition.to);
         const auto startBox = previousStationary
             ? evaluateBoxTransition(overviewSelection.transition, now, kMapSelectionDuration)
-            : resolveSelectionStartBox(map, overviewSelection.kartaId, overviewSelection.tile, *selectedCell);
+            : resolveSelectionStartBox(map, previousKartaId, previousTile, *selectedCell);
         overviewSelection = {
             .hasState = true,
-            .monitorId = static_cast<int>(monitor->m_id),
             .kartaId = selectedCell->karta.id,
             .tile = currentTile,
+            .fromKartaId = previousKartaId,
+            .fromTile = previousTile,
             .panel = map.panel,
             .transition = {startBox, selectedCell->box, now},
         };
-    } else if (!Overview::boxesMatch(overviewSelection.transition.to, selectedCell->box)) {
+    } else if (!Overview::boxesMatch(overviewSelection.panel, map.panel) ||
+               !Overview::boxesMatch(overviewSelection.transition.to, selectedCell->box)) {
+        if (boxTransitionActive(overviewSelection.transition, now, kMapSelectionDuration)) {
+            overviewSelection.transition.from = resolveSelectionStartBox(
+                map, overviewSelection.fromKartaId, overviewSelection.fromTile, *selectedCell);
+        } else {
+            overviewSelection.transition.from = selectedCell->box;
+        }
         overviewSelection.panel = map.panel;
         overviewSelection.transition.to = selectedCell->box;
     }
@@ -333,6 +523,102 @@ int displayMonitorId() {
     const int originMonitorId = active ? session().model().origin().monitorId : INVALID_MONITOR_ID;
     const int hudMonitorId = minimapStateSlot().hasInstance() ? minimapStateSlot().get().hudMonitor : INVALID_MONITOR_ID;
     return resolveDisplayMonitorId(active, selectedMonitorId, originMonitorId, hudMonitorId);
+}
+
+double overviewAttentionWeight(steady_tp now) {
+    if (!is_overview_active() || !minimapStateSlot().hasInstance())
+        return 0.0;
+    return evaluate_attention_weight(minimapStateSlot().get().attention, now);
+}
+
+void notifyOverviewKartaActivity() {
+    if (!is_overview_active())
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    auto& state = minimapStateSlot().get();
+    state.cachedPanels.clear();
+    state.attention.holdUntil = now + kMapAttentionHoldDuration;
+    set_attention_target(state, 1.0, now);
+    damage_all_enabled_monitors(true);
+}
+
+void notifyOverviewWindowActivity() {
+    if (!is_overview_active() || !minimapStateSlot().hasInstance())
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    auto& state = minimapStateSlot().get();
+    state.cachedPanels.clear();
+    state.attention.holdUntil.reset();
+    state.attention.pointerHovering = false;
+    state.attention.hoverMonitorId = INVALID_MONITOR_ID;
+    set_attention_target(state, 0.0, now);
+    damage_all_enabled_monitors(true);
+}
+
+void updateOverviewPointerHover(double globalX, double globalY) {
+    if (!is_overview_active())
+        return;
+    static auto layoutName = CConfigValue<std::string>("general:layout");
+    if (*layoutName != "karta" || !karta::plugin_config::kartaMap())
+        return;
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto monitor = monitor_at_global_point(globalX, globalY);
+    auto& state = minimapStateSlot().get();
+    auto& attention = state.attention;
+
+    bool hovering = false;
+    int hoveredMonitorId = INVALID_MONITOR_ID;
+    if (monitor && monitor->m_enabled) {
+        const auto bounds = resolve_monitor_panel_bounds(state, monitor);
+        if (bounds.valid) {
+            const double x = globalX - monitor->m_position.x;
+            const double y = globalY - monitor->m_position.y;
+            const int monitorId = static_cast<int>(monitor->m_id);
+            const double currentWeight = evaluate_attention_weight(attention, now);
+            const auto currentPanel = lerpBox(bounds.docked, bounds.focused, currentWeight);
+            if (attention.pointerHovering && attention.hoverMonitorId == monitorId) {
+                hovering = pointInBox(unionPanelBox(bounds.docked, bounds.focused), x, y);
+            } else {
+                hovering = pointInBox(currentPanel, x, y);
+            }
+            if (hovering)
+                hoveredMonitorId = monitorId;
+        }
+    }
+
+    if (hovering == attention.pointerHovering && hoveredMonitorId == attention.hoverMonitorId)
+        return;
+
+    attention.pointerHovering = hovering;
+    attention.hoverMonitorId = hoveredMonitorId;
+    if (hovering) {
+        set_attention_target(state, 1.0, now);
+    } else if (!attention.holdUntil || now >= *attention.holdUntil) {
+        attention.holdUntil.reset();
+        set_attention_target(state, 0.0, now);
+    } else {
+        schedule_attention_timer(state, now);
+    }
+}
+
+void handleMonitorRemoved(int monitorId) {
+    if (!minimapStateSlot().hasInstance())
+        return;
+    auto& state = minimapStateSlot().get();
+    state.overviewSelections.erase(monitorId);
+    state.cachedPanels.erase(monitorId);
+    if (state.attention.hoverMonitorId == monitorId) {
+        const auto now = std::chrono::steady_clock::now();
+        state.attention.pointerHovering = false;
+        state.attention.hoverMonitorId = INVALID_MONITOR_ID;
+        if (!state.attention.holdUntil || now >= *state.attention.holdUntil) {
+            state.attention.holdUntil.reset();
+            set_attention_target(state, 0.0, now);
+        }
+    }
+    if (!is_overview_active() && state.hudMonitor == monitorId)
+        reset();
 }
 
 void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile) {
@@ -402,10 +688,16 @@ void reset() {
         auto& state = minimapStateSlot().get();
         if (const auto monitor = KartaCore::HyprlandRuntime::monitorById(state.hudMonitor))
             damage_monitor_safe(monitor);
+        damage_all_enabled_monitors(false);
         if (state.hudTimer) {
             if (g_pEventLoopManager)
                 g_pEventLoopManager->removeTimer(state.hudTimer);
             state.hudTimer.reset();
+        }
+        if (state.attention.timer) {
+            if (g_pEventLoopManager)
+                g_pEventLoopManager->removeTimer(state.attention.timer);
+            state.attention.timer.reset();
         }
         minimapStateSlot().reset();
     }
@@ -420,18 +712,30 @@ double alpha(steady_tp now) {
 
 bool visible(const PHLMONITOR& monitor, steady_tp now) {
     static auto layoutName = CConfigValue<std::string>("general:layout");
+    if (!monitor || !monitor->m_enabled)
+        return false;
+    const bool overviewActive = is_overview_active();
+    const int hudMonitorId = minimapStateSlot().hasInstance() ? minimapStateSlot().get().hudMonitor : INVALID_MONITOR_ID;
     return *layoutName == "karta"
         && (!g_pSessionLockManager || !g_pSessionLockManager->isSessionLocked())
         && karta::plugin_config::kartaMap()
-        && monitor && monitor->m_id == displayMonitorId() && alpha(now) > 0;
+        && shouldDisplayOnMonitor(overviewActive, static_cast<int>(monitor->m_id), hudMonitorId)
+        && alpha(now) > 0;
 }
 
 bool animating(const PHLMONITOR& monitor, steady_tp now) {
     if (!visible(monitor, now) || !minimapStateSlot().hasInstance())
         return false;
     const auto& state = minimapStateSlot().get();
-    if (is_overview_active())
-        return state.overviewSelection.hasState && boxTransitionActive(state.overviewSelection.transition, now, kMapSelectionDuration);
+    if (is_overview_active()) {
+        if (attention_transition_active(state.attention, now))
+            return true;
+        if (const auto it = state.overviewSelections.find(static_cast<int>(monitor->m_id));
+            it != state.overviewSelections.end()) {
+            return it->second.hasState && boxTransitionActive(it->second.transition, now, kMapSelectionDuration);
+        }
+        return false;
+    }
     if (!state.switchedAt)
         return false;
     const auto elapsed = now - *state.switchedAt;
@@ -445,12 +749,28 @@ RenderMap renderMapForMonitor(const PHLMONITOR& monitor, steady_tp now) {
         return renderMap;
 
     const bool inOverview = is_overview_active();
-    const size_t maxSummaryNames = inOverview ? 1 : 2;
+    const double focusWeight = inOverview ? overviewAttentionWeight(now) : 1.0;
+    const size_t maxSummaryNames = (!inOverview || focusWeight >= 0.5) ? 2 : 1;
     auto& repository = KartaLayoutState::kartaRepository();
     const auto records = repository.kartas();
     const auto windowsByKarta = collect_all_karta_windows(records, maxSummaryNames);
 
-    renderMap.map = build_map_layout_readonly(monitor, records, repository.activeKartaId(), inOverview, &windowsByKarta);
+    CachedMonitorPanels panelBounds{};
+    renderMap.map = build_map_layout_readonly(monitor,
+                                              records,
+                                              repository.activeKartaId(),
+                                              inOverview,
+                                              focusWeight,
+                                              &windowsByKarta,
+                                              inOverview ? &panelBounds : nullptr);
+    if (inOverview) {
+        minimapStateSlot().get().cachedPanels[static_cast<int>(monitor->m_id)] = panelBounds;
+    }
+
+    renderMap.monitorBox = {0.0, 0.0, monitor->m_size.x, monitor->m_size.y};
+    renderMap.focusedMonitor = !inOverview || static_cast<int>(monitor->m_id) == displayMonitorId();
+    renderMap.backdropDimAlpha = inOverview ? overviewBackdropDimAlpha(focusWeight) : 0.0;
+    renderMap.prominence = inOverview ? overviewMonitorProminence(renderMap.focusedMonitor, focusWeight) : 1.0;
 
     const Cell* selectedCell = nullptr;
     renderMap.cells.reserve(renderMap.map.cells.size());
@@ -469,25 +789,47 @@ RenderMap renderMapForMonitor(const PHLMONITOR& monitor, steady_tp now) {
     return renderMap;
 }
 
-Map mapForMonitor(const PHLMONITOR& monitor) {
+Map mapForMonitor(const PHLMONITOR& monitor, steady_tp now) {
     if (!monitor)
         return {};
     const bool inOverview = is_overview_active();
+    const double focusWeight = inOverview ? overviewAttentionWeight(now) : 1.0;
     auto& repository = KartaLayoutState::kartaRepository();
-    return build_map_layout_readonly(monitor, repository.kartas(), repository.activeKartaId(), inOverview, nullptr);
+    return build_map_layout_readonly(monitor, repository.kartas(), repository.activeKartaId(), inOverview, focusWeight, nullptr);
+}
+
+bool handleOverviewClick(double globalX, double globalY) {
+    if (!is_overview_active())
+        return false;
+    const auto now = std::chrono::steady_clock::now();
+    const auto monitor = monitor_at_global_point(globalX, globalY);
+    if (!visible(monitor, now))
+        return false;
+
+    const auto map = mapForMonitor(monitor, now);
+    const double x = globalX - monitor->m_position.x;
+    const double y = globalY - monitor->m_position.y;
+    if (!pointInBox(map.panel, x, y))
+        return false;
+
+    click(globalX, globalY, &map);
+    return true;
 }
 
 void click(double globalX, double globalY, const Map* precomputedMap) {
-    const auto monitor = KartaCore::HyprlandRuntime::monitorById(displayMonitorId());
-    if (!is_overview_active() || !visible(monitor, std::chrono::steady_clock::now()))
+    const auto now = std::chrono::steady_clock::now();
+    const auto monitor = monitor_at_global_point(globalX, globalY);
+    if (!is_overview_active() || !visible(monitor, now))
         return;
 
-    const Map computedMap = precomputedMap ? Map{} : mapForMonitor(monitor);
+    const Map computedMap = precomputedMap ? Map{} : mapForMonitor(monitor, now);
     const Map& map = precomputedMap ? *precomputedMap : computedMap;
 
     const auto cell = hit(map, globalX - monitor->m_position.x, globalY - monitor->m_position.y);
-    if (!cell)
+    if (!cell) {
+        notifyOverviewKartaActivity();
         return;
+    }
     if (!cell->create) {
         session().previewKarta(cell->karta.id);
         return;

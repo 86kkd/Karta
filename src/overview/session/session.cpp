@@ -371,6 +371,7 @@ void Session::open() {
         return;
     }
 
+    Minimap::reset();
     active_ = true;
     damageMonitors();
     const auto* selection = model_.selection();
@@ -429,6 +430,8 @@ bool Session::moveSelection(Direction direction) {
     if (!active_ || !model_.selection())
         return false;
 
+    Minimap::notifyOverviewWindowActivity();
+
     if (const auto targetRef = findBestTarget(direction)) {
         model_.setSelection(*targetRef);
         const auto* selection = model_.selection();
@@ -464,6 +467,8 @@ bool Session::moveKartaSelection(Direction direction) {
     const auto* currentSelection = model_.selection();
     if (!active_ || !currentSelection)
         return false;
+
+    Minimap::notifyOverviewKartaActivity();
 
     const auto currentKartaId = model_.selectionKartaId();
     if (!currentKartaId)
@@ -506,6 +511,7 @@ bool Session::moveKartaSelection(Direction direction) {
 bool Session::previewKarta(int kartaId) {
     if (!active_)
         return false;
+    Minimap::notifyOverviewKartaActivity();
     const auto& graph = model_.kartaGraph();
     if (std::none_of(graph.begin(), graph.end(), [&](const auto& node) { return node.kartaId == kartaId; }))
         return false;
@@ -522,6 +528,8 @@ uint64_t Session::previewActiveOrder(int kartaId) const {
 bool Session::selectKartaNumber(int number) {
     if (!active_ || number < 1 || number > 10)
         return false;
+
+    Minimap::notifyOverviewKartaActivity();
 
     auto& repo = kartaRepo();
     repo.refreshTemporaryKartas();

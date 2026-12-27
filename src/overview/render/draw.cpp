@@ -117,7 +117,13 @@ SP<Render::ITexture> get_text_texture(RenderState& state, const std::string& tex
     return texture;
 }
 
-void draw_text(Render::CRenderContext& ctx, RenderState& state, const std::string& text, const Box& box, const Box& bounds, const CHyprColor& color, int pt, int weight = 400, int stableMaxWidth = 0) {
+enum class TextAlign {
+    Left,
+    Center,
+    Right,
+};
+
+void draw_text(Render::CRenderContext& ctx, RenderState& state, const std::string& text, const Box& box, const Box& bounds, const CHyprColor& color, int pt, int weight = 400, int stableMaxWidth = 0, TextAlign align = TextAlign::Left) {
     if (!g_pHyprOpenGL)
         return;
 
@@ -134,8 +140,13 @@ void draw_text(Render::CRenderContext& ctx, RenderState& state, const std::strin
     const auto scale = std::min(clipped->w / texture->m_size.x, clipped->h / texture->m_size.y);
     const auto width = std::max(1.0, texture->m_size.x * scale);
     const auto height = std::max(1.0, texture->m_size.y * scale);
+    double drawX = clipped->x;
+    if (align == TextAlign::Center)
+        drawX = clipped->x + std::max(0.0, (clipped->w - width) * 0.5);
+    else if (align == TextAlign::Right)
+        drawX = clipped->x + std::max(0.0, clipped->w - width);
     const Box drawBox{
-        clipped->x,
+        drawX,
         clipped->y + std::max(0.0, (clipped->h - height) * 0.5),
         width,
         height,
@@ -497,38 +508,119 @@ void draw_window_preview(Render::CRenderContext& ctx, RenderState& state, const 
 }
 
 struct MinimapDrawStyle {
-    bool  desktopCenter = false;
-    float alpha = 1.0F;
-    int   panelRound = 12;
-    int   cardRound = 7;
+    bool   desktopCenter = false;
+    bool   focusedMonitor = true;
+    float  alpha = 1.0F;
+    float  focusWeight = 0.0F;
+    double uiScale = 1.0;
+    double panelRound = 12.0;
+    double cardRound = 7.0;
 };
 
-void draw_scaled_rect(Render::CRenderContext& ctx, const PixelSpace& px, const Box& b, const Box& clip, const CHyprColor& color, int round) {
+void draw_scaled_rect(Render::CRenderContext& ctx, const PixelSpace& px, const Box& b, const Box& clip, const CHyprColor& color, double round) {
     draw_rect(ctx, px.box(b), px.box(clip), color, px.length(round));
 }
 
-void draw_scaled_text(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px, const std::string& label, const Box& b, const Box& clip, const CHyprColor& color, int pt, int weight = 400) {
-    draw_text(ctx, state, label, px.box(b), px.box(clip), color, px.fontPt(pt), weight);
+void draw_scaled_text(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px, const std::string& label, const Box& b, const Box& clip, const CHyprColor& color, int pt, int weight = 400, int stableMaxWidth = 0, TextAlign align = TextAlign::Left) {
+    draw_text(ctx, state, label, px.box(b), px.box(clip), color, px.fontPt(pt), weight, stableMaxWidth, align);
 }
 
-void draw_scaled_outline(Render::CRenderContext& ctx, const PixelSpace& px, const Box& b, const Box& clip, const CHyprColor& color, int round, double borderWidth = 2.0) {
+void draw_scaled_outline(Render::CRenderContext& ctx, const PixelSpace& px, const Box& b, const Box& clip, const CHyprColor& color, double round, double borderWidth = 2.0) {
     draw_outline_panel(ctx, px.box(b), px.box(clip), color, px.length(round), 2.0F, px.borderWidth(borderWidth));
 }
 
-void draw_minimap_panel_chrome(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px, const Box& bounds, const MinimapDrawStyle& style) {
-    const Config::CGradientValueData shadowGradient(Style::previewShadow((style.desktopCenter ? 0.42F : 0.30F) * style.alpha));
+int bucketed_text_max_width(const PixelSpace& px, double logicalWidth) {
+    const int widthPx = std::max(1, px.length(logicalWidth));
+    return std::max(64, ((widthPx + 63) / 64) * 64);
+}
+
+void draw_minimap_panel_chrome(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px,
+                               const Minimap::RenderMap& renderMap, const Box& bounds, const MinimapDrawStyle& style) {
+    const double s = style.uiScale;
+    const float w = style.focusWeight;
+    const double shadowRadius = (18.0 + 10.0 * static_cast<double>(w)) * s;
+    const float shadowAlpha = (0.34F + 0.16F * w) * style.alpha;
+    const Config::CGradientValueData shadowGradient(Style::previewShadow(shadowAlpha));
     g_pHyprOpenGL->renderRoundedShadow(ctx, to_cbox(px.box(bounds)), px.length(style.panelRound), 2.0F,
-                                       px.positiveLength(style.desktopCenter ? 24.0 : 16.0),
+                                       px.positiveLength(shadowRadius),
                                        shadowGradient, 1.0F, Render::SWindowRenderPresentation{});
 
-    draw_scaled_rect(ctx, px, bounds, bounds, Style::titleBackdrop((style.desktopCenter ? 0.94F : 0.92F) * style.alpha), style.panelRound);
-    draw_scaled_outline(ctx, px, bounds, bounds, Style::previewBorder(false, 0.72F * style.alpha), style.panelRound, 1.25);
+    const float panelFillAlpha = (0.93F + 0.04F * w) * style.alpha;
+    draw_scaled_rect(ctx, px, bounds, bounds, Style::minimapPanelFill(w, panelFillAlpha), style.panelRound);
 
-    const std::string header = style.desktopCenter ? "KARTA WORKSPACES" : "KARTA MAP";
+    const float borderAlpha = (style.focusedMonitor ? (0.86F + 0.12F * w) : (0.72F + 0.24F * w)) * style.alpha;
+    const double borderWidth = (style.focusedMonitor ? (1.75 + 0.85 * static_cast<double>(w)) : (1.35 + 1.15 * static_cast<double>(w))) * s;
+    draw_scaled_outline(ctx, px, bounds, bounds, Style::minimapPanelBorder(style.focusedMonitor, w, borderAlpha), style.panelRound, borderWidth);
+
+    // Subtle top accent bar draws eye immediately to the minimap and warms from
+    // cyan (docked) to gold (map-focused).
+    const double barW = std::min(bounds.w * 0.30, (84.0 + 40.0 * static_cast<double>(w)) * s);
+    const double barH = std::max(2.0, 2.5 * s);
+    if (barW >= 16.0) {
+        draw_scaled_rect(ctx, px,
+                         {bounds.x + (bounds.w - barW) * 0.5, bounds.y + 3.0 * s, barW, barH},
+                         bounds, Style::minimapAccentBar(style.focusedMonitor, w, (0.78F + 0.20F * w) * style.alpha), barH * 0.5);
+    }
+
+    const double padX = (14.0 + 6.0 * static_cast<double>(w)) * s;
+    const double headerTop = (7.5 + 2.5 * static_cast<double>(w)) * s;
+    const double headerTextH = (15.0 + 4.0 * static_cast<double>(w)) * s;
+    const std::string header = (style.desktopCenter || w >= 0.5F) ? "KARTA WORKSPACES" : "KARTA MAP";
+
+    int selectedNumber = 0;
+    for (const auto& rc : renderMap.cells) {
+        if (rc.cell.selected && rc.cell.number > 0) {
+            selectedNumber = rc.cell.number;
+            break;
+        }
+    }
+    const std::string counter = (selectedNumber > 0 && renderMap.map.totalKartas > 0)
+        ? (std::to_string(selectedNumber) + " / " + std::to_string(renderMap.map.totalKartas))
+        : std::string{};
+    const double counterReserve = counter.empty() ? 0.0 : std::min(bounds.w * 0.28, (48.0 + 12.0 * static_cast<double>(w)) * s);
+    const double headerW = std::max(12.0, bounds.w - padX * 2.0 - counterReserve);
+    const int headerPt = std::max(10, iround(13.5 * s));
     draw_scaled_text(ctx, state, px, header,
-                     {bounds.x + (style.desktopCenter ? 18.0 : 12.0), bounds.y + (style.desktopCenter ? 10.0 : 7.0),
-                      bounds.w - (style.desktopCenter ? 36.0 : 24.0), style.desktopCenter ? 18.0 : 15.0},
-                     bounds, Style::titleText(style.alpha), style.desktopCenter ? 14 : 12, 600);
+                     {bounds.x + padX, bounds.y + headerTop, headerW, headerTextH},
+                     bounds, Style::titleText((0.92F + 0.08F * w) * style.alpha), headerPt, 600,
+                     bucketed_text_max_width(px, headerW));
+
+    if (!counter.empty() && counterReserve >= 24.0) {
+        const double counterX = bounds.x + bounds.w - padX - counterReserve + 4.0 * s;
+        const double counterW = std::max(12.0, counterReserve - 4.0 * s);
+        const auto counterColor = Style::minimapAccentBar(style.focusedMonitor, w, (0.90F + 0.10F * w) * style.alpha);
+        draw_scaled_text(ctx, state, px, counter,
+                         {counterX, bounds.y + headerTop, counterW, headerTextH},
+                         bounds, counterColor, std::max(10, iround(12.5 * s)), 600,
+                         bucketed_text_max_width(px, counterW), TextAlign::Right);
+    }
+
+    // Crisp edge overflow indicators when more kartas exist outside the 5x5 window.
+    const auto& map = renderMap.map;
+    const auto edgeColor = Style::minimapAccentBar(style.focusedMonitor, w, (0.72F + 0.24F * w) * style.alpha);
+    const double edgeThick = std::max(2.0, 3.0 * s);
+    const double edgeSpanV = std::min(bounds.h * 0.24, 44.0 * s);
+    const double edgeSpanH = std::min(bounds.w * 0.20, 56.0 * s);
+    if (map.left && edgeSpanV >= 8.0) {
+        draw_scaled_rect(ctx, px,
+                         {bounds.x + 2.0 * s, bounds.y + (bounds.h - edgeSpanV) * 0.5, edgeThick, edgeSpanV},
+                         bounds, edgeColor, edgeThick * 0.5);
+    }
+    if (map.right && edgeSpanV >= 8.0) {
+        draw_scaled_rect(ctx, px,
+                         {bounds.x + bounds.w - edgeThick - 2.0 * s, bounds.y + (bounds.h - edgeSpanV) * 0.5, edgeThick, edgeSpanV},
+                         bounds, edgeColor, edgeThick * 0.5);
+    }
+    if (map.up && edgeSpanH >= 8.0) {
+        draw_scaled_rect(ctx, px,
+                         {bounds.x + (bounds.w - edgeSpanH) * 0.5, bounds.y + 2.0 * s, edgeSpanH, edgeThick},
+                         bounds, edgeColor, edgeThick * 0.5);
+    }
+    if (map.down && edgeSpanH >= 8.0) {
+        draw_scaled_rect(ctx, px,
+                         {bounds.x + (bounds.w - edgeSpanH) * 0.5, bounds.y + bounds.h - edgeThick - 2.0 * s, edgeSpanH, edgeThick},
+                         bounds, edgeColor, edgeThick * 0.5);
+    }
 }
 
 void draw_minimap_cell_thumbnails(Render::CRenderContext& ctx, RenderState& state, const PixelSpace& px,
@@ -537,27 +629,32 @@ void draw_minimap_cell_thumbnails(Render::CRenderContext& ctx, RenderState& stat
     if (preview.w <= 6.0 || preview.h <= 6.0)
         return;
 
+    const double s = style.uiScale;
     auto wellColor = Style::matteBackground();
-    wellColor.a = 0.62F * style.alpha;
-    draw_scaled_rect(ctx, px, preview, bounds, wellColor, std::max(2, style.cardRound - 3));
+    wellColor.a = 0.68F * style.alpha;
+    draw_scaled_rect(ctx, px, preview, bounds, wellColor, std::max(2.0, style.cardRound - 3.0 * s));
 
     const auto previewPixels = px.box(preview);
+    const double thumbRoundLogical = (2.5 + 1.5 * static_cast<double>(style.focusWeight)) * s;
     const PreviewShape thumbShape{
-        .round = std::max(2, px.length(style.desktopCenter ? 4.0 : 2.5)),
+        .round = std::max(2, px.length(thumbRoundLogical)),
         .roundingPower = 2.0F,
     };
     for (const auto& thumb : renderCell.windows) {
         const auto thumbPixels = px.box(thumb.box);
         if (!draw_live_window_surface_tree(ctx, thumb.window, thumbPixels, previewPixels, style.alpha, false, thumbShape)) {
-            draw_scaled_rect(ctx, px, thumb.box, preview, Style::previewFallbackFill(true, 0.82F * style.alpha), style.desktopCenter ? 4 : 2);
+            draw_scaled_rect(ctx, px, thumb.box, preview, Style::previewFallbackFill(true, 0.86F * style.alpha), thumbRoundLogical);
         }
-        draw_scaled_outline(ctx, px, thumb.box, preview, Style::previewBorder(false, 0.55F * style.alpha), style.desktopCenter ? 4 : 2, 1.0);
+        draw_scaled_outline(ctx, px, thumb.box, preview, Style::previewBorder(false, 0.58F * style.alpha), thumbRoundLogical, std::max(1.0, s));
     }
 
-    if (renderCell.windows.empty() && style.desktopCenter && preview.w > 48.0 && preview.h > 22.0) {
+    if (renderCell.windows.empty() && preview.w > 42.0 * s && preview.h > 18.0 * s) {
+        const double emptyW = std::min(preview.w - 8.0, 52.0 * s);
+        const double emptyH = std::min(preview.h - 4.0, 16.0 * s);
         draw_scaled_text(ctx, state, px, "Empty",
-                         {preview.x + (preview.w - 48.0) * 0.5, preview.y + (preview.h - 16.0) * 0.5, 48.0, 16.0},
-                         preview, Style::titleText(0.45F * style.alpha), 12, 400);
+                         {preview.x + (preview.w - emptyW) * 0.5, preview.y + (preview.h - emptyH) * 0.5, emptyW, emptyH},
+                         preview, Style::titleText(0.48F * style.alpha), std::max(10, iround(12.0 * s)), 400,
+                         bucketed_text_max_width(px, emptyW), TextAlign::Center);
     }
 }
 
@@ -565,44 +662,63 @@ void draw_minimap_cell_labels(Render::CRenderContext& ctx, RenderState& state, c
                               const Minimap::Cell& cell, const Box& bounds, const MinimapDrawStyle& style) {
     const auto& b = cell.box;
     const auto& preview = cell.previewBox;
+    const double s = style.uiScale;
     const std::string badge = std::to_string(cell.number) + (cell.karta.synthetic || cell.karta.temporary ? "*" : "");
-    if (style.desktopCenter) {
-        const double stripTop = preview.y + preview.h + 3.0;
-        const double stripH = std::max(12.0, b.y + b.h - stripTop - 3.0);
-        const double pillW = std::min(b.w - 10.0, std::max(20.0, static_cast<double>(utf8_codepoint_count(badge)) * 9.0 + 10.0));
-        const Box pill{b.x + 5.0, stripTop, pillW, stripH};
-        draw_scaled_rect(ctx, px, pill, b,
-                         cell.current || cell.selected ? Style::previewFallbackFill(true, 0.96F * style.alpha) : Style::titleBackdrop(0.86F * style.alpha),
-                         4);
+    const double rawStripSpace = (b.y + b.h) - (preview.y + preview.h);
+
+    if (rawStripSpace >= 12.0) {
+        const double topPad = std::min(2.5 * s, rawStripSpace * 0.14);
+        const double botPad = std::min(3.0 * s, rawStripSpace * 0.16);
+        const double stripTop = preview.y + preview.h + topPad;
+        const double stripH = std::max(9.0, b.y + b.h - stripTop - botPad);
+        const double padX = std::min(5.0 * s, b.w * 0.06);
+        const double pillW = std::min(b.w - padX * 2.0,
+                                      std::max(18.0 * s, static_cast<double>(utf8_codepoint_count(badge)) * 8.5 * s + 9.0 * s));
+        const Box pill{b.x + padX, stripTop, pillW, stripH};
+        const auto pillBg = cell.selected
+            ? Style::minimapSelectedBadgeFill(0.98F * style.alpha)
+            : (cell.current ? Style::previewFallbackFill(true, 0.96F * style.alpha) : Style::titleBackdrop(0.86F * style.alpha));
+        const auto pillFg = cell.selected
+            ? Style::minimapSelectedBadgeText(style.alpha)
+            : Style::titleText(style.alpha);
+        draw_scaled_rect(ctx, px, pill, b, pillBg, std::min(4.0 * s, stripH * 0.35));
+        const double pillTextPad = 2.5 * s;
         draw_scaled_text(ctx, state, px, badge,
-                         {pill.x + 4.0, pill.y + 1.0, std::max(8.0, pill.w - 8.0), std::max(8.0, pill.h - 2.0)},
-                         b, Style::titleText(style.alpha), 12, 600);
+                         {pill.x + pillTextPad, pill.y + 1.0, std::max(6.0, pill.w - pillTextPad * 2.0), std::max(7.0, pill.h - 2.0)},
+                         b, pillFg, std::max(9, iround(12.0 * s)), 700,
+                         bucketed_text_max_width(px, pill.w), TextAlign::Center);
 
         const std::string caption = !cell.karta.summary.empty()
             ? cell.karta.summary
             : (cell.karta.windowCount == 0 ? "Empty" : std::to_string(cell.karta.windowCount) + "w");
-        const double captionX = pill.x + pill.w + 6.0;
-        const double captionW = b.x + b.w - 6.0 - captionX;
-        if (captionW > 18.0) {
-            draw_scaled_text(ctx, state, px, caption, {captionX, stripTop + 1.0, captionW, std::max(10.0, stripH - 2.0)},
-                             b, Style::titleText(0.92F * style.alpha), 12, 500);
+        const double captionX = pill.x + pill.w + 5.0 * s;
+        const double captionW = b.x + b.w - padX - captionX;
+        if (captionW > 16.0 * s) {
+            draw_scaled_text(ctx, state, px, caption, {captionX, stripTop + 1.0, captionW, std::max(8.0, stripH - 2.0)},
+                             b, Style::titleText((cell.selected ? 0.98F : 0.90F) * style.alpha),
+                             std::max(9, iround(12.0 * s)), cell.selected ? 600 : 500,
+                             bucketed_text_max_width(px, captionW));
         }
     } else {
-        const std::string compactLabel = !cell.karta.summary.empty() && b.w >= 72.0
+        const std::string compactLabel = !cell.karta.summary.empty() && b.w >= 72.0 * s
             ? badge + " " + cell.karta.summary
             : badge;
-        const double pillW = std::min(b.w - 10.0, std::max(20.0, static_cast<double>(utf8_codepoint_count(compactLabel)) * 6.8 + 10.0));
-        const double pillH = std::min(b.h - 6.0, 17.0);
+        const double pillW = std::min(b.w - 8.0, std::max(18.0 * s, static_cast<double>(utf8_codepoint_count(compactLabel)) * 6.8 * s + 10.0 * s));
+        const double pillH = std::min(b.h - 6.0, 17.0 * s);
         const Box pill{b.x + 4.0, b.y + 4.0, pillW, pillH};
-        draw_scaled_rect(ctx, px, pill, b, Style::titleBackdrop(0.84F * style.alpha), 4);
+        const auto pillBg = cell.selected ? Style::minimapSelectedBadgeFill(0.95F * style.alpha) : Style::titleBackdrop(0.86F * style.alpha);
+        const auto pillFg = cell.selected ? Style::minimapSelectedBadgeText(style.alpha) : Style::titleText(style.alpha);
+        draw_scaled_rect(ctx, px, pill, b, pillBg, 4.0 * s);
         draw_scaled_text(ctx, state, px, compactLabel,
-                         {pill.x + 4.0, pill.y + 1.0, std::max(8.0, pill.w - 8.0), std::max(8.0, pill.h - 2.0)},
-                         b, Style::titleText(style.alpha), 11, 600);
+                         {pill.x + 3.0, pill.y + 1.0, std::max(6.0, pill.w - 6.0), std::max(8.0, pill.h - 2.0)},
+                         b, pillFg, std::max(9, iround(11.0 * s)), 600,
+                         bucketed_text_max_width(px, pill.w), TextAlign::Center);
     }
 
     if (cell.current) {
-        const double dot = style.desktopCenter ? 6.0 : 4.0;
-        draw_scaled_rect(ctx, px, {b.x + b.w - dot - 5.0, b.y + 5.0, dot, dot}, bounds, Style::titleText(style.alpha), iround(dot * 0.5));
+        const double dot = (4.5 + 1.5 * static_cast<double>(style.focusWeight)) * s;
+        draw_scaled_rect(ctx, px, {b.x + b.w - dot - 5.0 * s, b.y + 5.0 * s, dot, dot}, bounds,
+                         Style::previewBorder(true, style.alpha), dot * 0.5);
     }
 }
 
@@ -610,23 +726,26 @@ void draw_minimap_cell(Render::CRenderContext& ctx, RenderState& state, const Pi
                        const Minimap::RenderCell& renderCell, const Box& bounds, const MinimapDrawStyle& style) {
     const auto& cell = renderCell.cell;
     const auto& b = cell.box;
+    const double s = style.uiScale;
     const bool ephemeral = cell.create || cell.karta.synthetic || cell.karta.temporary;
 
     if (ephemeral) {
         // Translucent fill + muted outline cleanly distinguishes temporary,
         // synthetic, and creation destinations in two draw calls (no per-dash loop).
-        draw_scaled_rect(ctx, px, b, bounds, Style::previewFallbackFill(false, 0.34F * style.alpha), style.cardRound);
-        draw_scaled_outline(ctx, px, b, bounds, Style::previewBorder(false, 0.65F * style.alpha), style.cardRound, 1.25);
+        draw_scaled_rect(ctx, px, b, bounds, Style::previewFallbackFill(false, 0.38F * style.alpha), style.cardRound);
+        draw_scaled_outline(ctx, px, b, bounds, Style::minimapCardBorder(false, 0.72F * style.alpha), style.cardRound, 1.3 * s);
     } else {
-        draw_scaled_rect(ctx, px, b, bounds, Style::previewFallbackFill(cell.current, 0.90F * style.alpha), style.cardRound);
-        draw_scaled_outline(ctx, px, b, bounds, Style::previewBorder(cell.current, 0.80F * style.alpha), style.cardRound, 1.0);
+        draw_scaled_rect(ctx, px, b, bounds, Style::minimapCardFill(cell.current, cell.selected, 0.94F * style.alpha), style.cardRound);
+        draw_scaled_outline(ctx, px, b, bounds, Style::minimapCardBorder(cell.current, (cell.current ? 0.95F : 0.80F) * style.alpha),
+                            style.cardRound, (cell.current ? 1.6 : 1.1) * s);
     }
 
     if (cell.create) {
-        const double plusSize = std::clamp(std::min(b.w, b.h) * 0.42, 12.0, style.desktopCenter ? 26.0 : 18.0);
+        const double plusSize = std::clamp(std::min(b.w, b.h) * 0.42, 12.0 * s, (18.0 + 8.0 * static_cast<double>(style.focusWeight)) * s);
         draw_scaled_text(ctx, state, px, "+",
                          {b.x + (b.w - plusSize) * 0.5, b.y + (b.h - plusSize) * 0.5, plusSize, plusSize},
-                         bounds, Style::titleText(0.90F * style.alpha), style.desktopCenter ? 20 : 14, 600);
+                         bounds, Style::titleText(0.92F * style.alpha), std::max(12, iround(20.0 * s)), 600,
+                         bucketed_text_max_width(px, plusSize), TextAlign::Center);
         return;
     }
 
@@ -774,7 +893,7 @@ void drawSceneMonitor(Render::CRenderContext& ctx, const SceneMonitor& scene, do
     }
 }
 
-// Both the centered desktop HUD and compact overview map share this thumbnail
+// Both the centered desktop HUD and dynamic overview map share this thumbnail
 // card renderer. Hit-testing consumes the unmodified logical boxes from `map`.
 void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderMap, double alpha, double scale, RenderState& state) {
     if (!g_pHyprOpenGL || renderMap.cells.empty() || alpha <= 0.0)
@@ -782,15 +901,31 @@ void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderM
 
     const auto& map = renderMap.map;
     const PixelSpace px(scale);
+
+    // Dim the underlying overview window layer proportionally to map focus so
+    // attention shifts cleanly onto the Karta map without altering window geometry.
+    const double scrimAlpha = renderMap.backdropDimAlpha * alpha;
+    if (scrimAlpha > 0.002 && renderMap.monitorBox.w > 0.0 && renderMap.monitorBox.h > 0.0) {
+        draw_scaled_rect(ctx, px, renderMap.monitorBox, renderMap.monitorBox,
+                         Style::minimapScrim(static_cast<float>(scrimAlpha)), 0.0);
+    }
+
+    const bool desktopCenter = map.mode == Minimap::MapMode::DesktopCenter;
+    const double s = map.uiScale > 0.0 ? map.uiScale : 1.0;
+    const double focusWeight = desktopCenter ? 1.0 : std::clamp(map.focusWeight, 0.0, 1.0);
+    const double effectiveAlpha = std::clamp(alpha * renderMap.prominence, 0.0, 1.0);
     const MinimapDrawStyle style{
-        .desktopCenter = map.mode == Minimap::MapMode::DesktopCenter,
-        .alpha = static_cast<float>(alpha),
-        .panelRound = map.mode == Minimap::MapMode::DesktopCenter ? 16 : 12,
-        .cardRound = map.mode == Minimap::MapMode::DesktopCenter ? 10 : 7,
+        .desktopCenter = desktopCenter,
+        .focusedMonitor = renderMap.focusedMonitor,
+        .alpha = static_cast<float>(effectiveAlpha),
+        .focusWeight = static_cast<float>(focusWeight),
+        .uiScale = s,
+        .panelRound = (13.0 + 3.0 * focusWeight) * s,
+        .cardRound = (8.0 + 2.0 * focusWeight) * s,
     };
     const auto& bounds = map.panel;
 
-    draw_minimap_panel_chrome(ctx, state, px, bounds, style);
+    draw_minimap_panel_chrome(ctx, state, px, renderMap, bounds, style);
 
     for (const auto& renderCell : renderMap.cells)
         draw_minimap_cell(ctx, state, px, renderCell, bounds, style);
@@ -805,15 +940,22 @@ void drawKartaMap(Render::CRenderContext& ctx, const Minimap::RenderMap& renderM
         }
     }
     if (selectionOutline) {
+        const double outlineWidth = (2.4 + 0.8 * focusWeight) * s;
         draw_scaled_outline(ctx, px, *selectionOutline, bounds, Style::selectionOutline(style.alpha),
-                            style.cardRound, style.desktopCenter ? 2.5 : 2.0);
+                            style.cardRound, outlineWidth);
     }
 
+    const double padX = (14.0 + 6.0 * focusWeight) * s;
+    const double footerH = (26.0 + 8.0 * focusWeight) * s;
+    const double footerTextW = std::max(12.0, bounds.w - padX * 2.0);
+    const double footerTextH = std::max(10.0, footerH - (8.0 + 4.0 * focusWeight) * s);
+    const double footerY = bounds.y + bounds.h - footerH + (4.0 + 2.0 * focusWeight) * s;
     const auto footer = build_minimap_footer_text(renderMap);
     draw_scaled_text(ctx, state, px, footer,
-                     {bounds.x + (style.desktopCenter ? 18.0 : 12.0), bounds.y + bounds.h - (style.desktopCenter ? 26.0 : 20.0),
-                      bounds.w - (style.desktopCenter ? 36.0 : 24.0), style.desktopCenter ? 18.0 : 15.0},
-                     bounds, Style::titleText(0.92F * style.alpha), style.desktopCenter ? 13 : 11, 500);
+                     {bounds.x + padX, footerY, footerTextW, footerTextH},
+                     bounds, Style::titleText((0.88F + 0.08F * style.focusWeight) * style.alpha),
+                     std::max(10, iround(12.5 * s)), 500,
+                     bucketed_text_max_width(px, footerTextW));
 }
 
 } // namespace Overview

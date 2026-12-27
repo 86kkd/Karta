@@ -32,6 +32,7 @@ CHyprSignalListener g_renderPreListener = nullptr;
 CHyprSignalListener g_renderStageListener = nullptr;
 CHyprSignalListener g_keyboardKeyListener = nullptr;
 CHyprSignalListener g_mapButtonListener = nullptr;
+CHyprSignalListener g_mapPointerMoveListener = nullptr;
 CHyprSignalListener g_windowCloseListener = nullptr;
 CHyprSignalListener g_monitorRemovedListener = nullptr;
 CHyprSignalListener g_monitorDestroyListener = nullptr;
@@ -42,6 +43,7 @@ void clear_all_listeners() {
     g_renderStageListener = nullptr;
     g_keyboardKeyListener = nullptr;
     g_mapButtonListener = nullptr;
+    g_mapPointerMoveListener = nullptr;
     g_windowCloseListener = nullptr;
     g_monitorRemovedListener = nullptr;
     g_monitorDestroyListener = nullptr;
@@ -117,7 +119,6 @@ void handle_session_transition(steady_tp now) {
         return;
 
     if (overviewActive) {
-        Minimap::reset();
         state.clearSessionState();
         // Window previews render directly from live surface textures; only
         // background/bottom backdrop layers need an upfront snapshot.
@@ -156,8 +157,7 @@ void handle_monitor_gone(const PHLMONITOR& monitor) {
     if (!monitor)
         return;
 
-    if (Minimap::displayMonitorId() == static_cast<int>(monitor->m_id))
-        Minimap::reset();
+    Minimap::handleMonitorRemoved(static_cast<int>(monitor->m_id));
 
     if (sessionSlot().hasInstance())
         session().handleMonitorDisconnected(monitor);
@@ -186,7 +186,7 @@ void clearRenderSessionState() {
 bool initializeRendererHooksImpl(HANDLE handle) {
     (void)handle;
     if (g_renderPreListener || g_renderStageListener || g_keyboardKeyListener || g_mapButtonListener ||
-        g_windowCloseListener || g_monitorRemovedListener || g_monitorDestroyListener)
+        g_mapPointerMoveListener || g_windowCloseListener || g_monitorRemovedListener || g_monitorDestroyListener)
         return true;
 
     if (!Event::bus())
@@ -246,18 +246,17 @@ bool initializeRendererHooksImpl(HANDLE handle) {
                 return;
             if (!Pointer::mgr())
                 return;
-            const auto monitor = KartaCore::HyprlandRuntime::monitorById(Minimap::displayMonitorId());
-            if (!Minimap::visible(monitor, std::chrono::steady_clock::now()))
-                return;
             const auto pointer = Pointer::mgr()->position();
-            const auto map = Minimap::mapForMonitor(monitor);
-            const double x = pointer.x - monitor->m_position.x;
-            const double y = pointer.y - monitor->m_position.y;
-            if (x < map.panel.x || y < map.panel.y || x >= map.panel.x + map.panel.w || y >= map.panel.y + map.panel.h)
+            if (!Minimap::handleOverviewClick(pointer.x, pointer.y))
                 return;
             info.cancelled = true;
             g_mapPressed = true;
-            Minimap::click(pointer.x, pointer.y, &map);
+        });
+
+        g_mapPointerMoveListener = Event::bus()->m_events.input.mouse.move.listen([](Vector2D position, Event::SCallbackInfo&) {
+            if (!sessionSlot().hasInstance() || !session().active())
+                return;
+            Minimap::updateOverviewPointerHover(position.x, position.y);
         });
 
         g_keyboardKeyListener = Event::bus()->m_events.input.keyboard.key.listen([](IKeyboard::SKeyEvent event, Event::SCallbackInfo& info) {

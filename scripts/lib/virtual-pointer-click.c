@@ -34,10 +34,11 @@ static void removed(void *data, struct wl_registry *registry, uint32_t name) {
     (void)data; (void)registry; (void)name;
 }
 int main(int argc, char **argv) {
-    if (argc != 6) {
-        fprintf(stderr, "usage: %s SOCKET X Y WIDTH HEIGHT\n", argv[0]);
+    if (argc != 6 && !(argc == 7 && strcmp(argv[6], "move") == 0)) {
+        fprintf(stderr, "usage: %s SOCKET X Y WIDTH HEIGHT [move]\n", argv[0]);
         return 2;
     }
+    const int move_only = argc == 7;
     struct wl_display *display = wl_display_connect(argv[1]);
     if (!display) return 3;
     struct wl_registry *registry = wl_display_get_registry(display);
@@ -50,12 +51,15 @@ int main(int argc, char **argv) {
                            (uint32_t)atoi(argv[4]), (uint32_t)atoi(argv[5]));
     wl_proxy_marshal_flags(pointer, 4, NULL, 1, 0);
     if (wl_display_roundtrip(display) < 0) return 5;
-    wl_proxy_marshal_flags(pointer, 2, NULL, 1, 0, now + 1, 0x110u, 1u);
-    wl_proxy_marshal_flags(pointer, 4, NULL, 1, 0);
-    if (wl_display_roundtrip(display) < 0) return 6;
-    wl_proxy_marshal_flags(pointer, 2, NULL, 1, 0, now + 2, 0x110u, 0u);
-    wl_proxy_marshal_flags(pointer, 4, NULL, 1, 0);
-    int result = wl_display_roundtrip(display) < 0;
+    int result = 0;
+    if (!move_only) {
+        wl_proxy_marshal_flags(pointer, 2, NULL, 1, 0, now + 1, 0x110u, 1u);
+        wl_proxy_marshal_flags(pointer, 4, NULL, 1, 0);
+        if (wl_display_roundtrip(display) < 0) return 6;
+        wl_proxy_marshal_flags(pointer, 2, NULL, 1, 0, now + 2, 0x110u, 0u);
+        wl_proxy_marshal_flags(pointer, 4, NULL, 1, 0);
+        result = wl_display_roundtrip(display) < 0;
+    }
     wl_proxy_marshal_flags(pointer, 8, NULL, 1, WL_MARSHAL_FLAG_DESTROY);
     wl_proxy_marshal_flags(manager, 1, NULL, 1, WL_MARSHAL_FLAG_DESTROY);
     wl_registry_destroy(registry);

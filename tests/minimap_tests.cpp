@@ -32,7 +32,10 @@ void run_minimap_tests() {
                 first.previewBox.x + first.previewBox.w < first.box.x + first.box.w &&
                 first.previewBox.y + first.previewBox.h < first.box.y + first.box.h,
                 "overview compact cell reserves an inner preview box for thumbnails");
-    expect_eq(hit(map, second.box.x + 2, second.box.y + 2)->karta.id, 20, "map click uses the rendered cell");
+    const auto hitSecond = hit(map, second.box.x + 2, second.box.y + 2);
+    expect_true(hitSecond.has_value(), "map click hits the rendered cell");
+    if (hitSecond)
+        expect_eq(hitSecond->karta.id, 20, "map click uses the rendered cell");
     expect_true(!hit(map, -1, -1), "outside click has no destination");
 
     const auto desktop = layout({makeKarta(20, 2, 0), makeKarta(10, 0, 0), makeKarta(30, 2, -1, true)}, 10, 20, area, MapMode::DesktopCenter);
@@ -193,26 +196,113 @@ void run_minimap_tests() {
 
     const auto extreme = layout({makeKarta(1, INT_MIN, INT_MIN), makeKarta(2, INT_MAX, INT_MIN), makeKarta(3, INT_MAX, INT_MAX)}, 1, 1, area);
     expect_true(extreme.right && extreme.down, "extreme sparse coordinates do not overflow");
-    for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewCompact}) {
-        for (const auto& bounds : std::vector<KartaCore::Box>{{0, 0, 180, 180}, {0, 0, 600, 1000}}) {
+    for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewCompact, MapMode::OverviewFocused}) {
+        for (const auto& bounds : std::vector<KartaCore::Box>{{0, 0, 180, 180}, {0, 0, 600, 1000}, {0, 0, 1440, 2560}, {0, 0, 3840, 2160}}) {
             const auto small = layout({makeKarta(1, 0, 0), makeKarta(2, 2, 2)}, 1, 1, bounds, mode);
             expect_true(small.panel.x >= 0 && small.panel.y >= 0 &&
                         small.panel.x + small.panel.w <= bounds.w + 1e-9 &&
                         small.panel.y + small.panel.h <= bounds.h + 1e-9,
-                        "panel fits small and portrait outputs in both modes");
-            for (const auto& cell : small.cells)
+                        "panel fits small, portrait, and 4K outputs in all modes");
+            for (const auto& cell : small.cells) {
                 expect_true(cell.box.x >= 0 && cell.box.y >= 0 &&
                             cell.box.x + cell.box.w <= bounds.w + 1e-9 &&
                             cell.box.y + cell.box.h <= bounds.h + 1e-9,
-                            "cells fit small and portrait outputs in both modes");
+                            "cells fit small, portrait, and 4K outputs in all modes");
+                expect_true(cell.previewBox.x >= cell.box.x && cell.previewBox.y >= cell.box.y &&
+                            cell.previewBox.x + cell.previewBox.w <= cell.box.x + cell.box.w + 1e-9 &&
+                            cell.previewBox.y + cell.previewBox.h <= cell.box.y + cell.box.h + 1e-9,
+                            "preview boxes stay within their cells in all modes");
+            }
         }
     }
+
+    // Dynamic overview attention geometry: docked (0.0) <-> focused (1.0).
+    const std::vector<Karta> attentionKartas = {
+        makeKarta(10, 0, 0),
+        makeKarta(20, 1, 0),
+        makeKarta(30, 0, -1),
+    };
+    const auto dockedOverview = layoutOverview(attentionKartas, 10, 20, area, 0.0);
+    const auto midOverview = layoutOverview(attentionKartas, 10, 20, area, 0.5);
+    const auto focusedOverview = layoutOverview(attentionKartas, 10, 20, area, 1.0);
+    expect_eq(dockedOverview.totalKartas, 3, "totalKartas counts real/synthetic kartas excluding creation slots");
+    expect_near(dockedOverview.focusWeight, 0.0, 1e-9, "docked overview layout reports focusWeight 0");
+    expect_near(midOverview.focusWeight, 0.5, 1e-9, "interpolated overview layout preserves focusWeight");
+    expect_near(focusedOverview.focusWeight, 1.0, 1e-9, "focused overview layout reports focusWeight 1");
+    expect_true(focusedOverview.panel.w > dockedOverview.panel.w && focusedOverview.panel.h > dockedOverview.panel.h,
+                "focused overview minimap expands larger than docked state");
+    expect_true(focusedOverview.panel.y < dockedOverview.panel.y,
+                "focused overview minimap lifts upward from docked edge");
+    expect_near(midOverview.panel.x, (dockedOverview.panel.x + focusedOverview.panel.x) * 0.5, 1e-9,
+                "midpoint panel x interpolates linearly between docked and focused");
+    expect_near(midOverview.panel.y, (dockedOverview.panel.y + focusedOverview.panel.y) * 0.5, 1e-9,
+                "midpoint panel y interpolates linearly between docked and focused");
+    expect_near(midOverview.panel.w, (dockedOverview.panel.w + focusedOverview.panel.w) * 0.5, 1e-9,
+                "midpoint panel width interpolates linearly between docked and focused");
+    expect_near(midOverview.panel.h, (dockedOverview.panel.h + focusedOverview.panel.h) * 0.5, 1e-9,
+                "midpoint panel height interpolates linearly between docked and focused");
+    const auto dockedCell20 = find(dockedOverview, 20);
+    const auto midCell20 = find(midOverview, 20);
+    const auto focusedCell20 = find(focusedOverview, 20);
+    expect_true(focusedCell20.box.w > dockedCell20.box.w && focusedCell20.box.h > dockedCell20.box.h,
+                "focused overview cards grow larger than docked cards");
+    expect_near(midCell20.box.w, (dockedCell20.box.w + focusedCell20.box.w) * 0.5, 1e-9,
+                "midpoint cell width interpolates smoothly");
+    const auto midHit = hit(midOverview, midCell20.box.x + midCell20.box.w * 0.5, midCell20.box.y + midCell20.box.h * 0.5);
+    expect_true(midHit.has_value(), "hit testing hits cell on interpolated overview geometry");
+    if (midHit)
+        expect_eq(midHit->karta.id, 20, "hit testing returns expected karta on interpolated overview geometry");
+    expect_near(layoutOverview(attentionKartas, 10, 20, area, -0.5).focusWeight, 0.0, 1e-9,
+                "negative focusWeight clamps to 0");
+    expect_near(layoutOverview(attentionKartas, 10, 20, area, 2.0).focusWeight, 1.0, 1e-9,
+                "focusWeight above 1 clamps to 1");
+
+    // Hover hysteresis union covers both docked and focused panel regions.
+    const auto hoverUnion = unionPanelBox(dockedOverview.panel, focusedOverview.panel);
+    expect_true(pointInBox(hoverUnion, dockedOverview.panel.x + 1.0, dockedOverview.panel.y + dockedOverview.panel.h - 1.0),
+                "hover union includes bottom of docked panel");
+    expect_true(pointInBox(hoverUnion, focusedOverview.panel.x + 1.0, focusedOverview.panel.y + 1.0),
+                "hover union includes top of focused panel");
+
+    // Responsive 4K and portrait scaling: consistent physical scale across orientation, larger on 4K.
+    const KartaCore::Box fhd{0, 0, 1920, 1080};
+    const KartaCore::Box qhdLandscape{0, 0, 2560, 1440};
+    const KartaCore::Box qhdPortrait{0, 0, 1440, 2560};
+    const KartaCore::Box uhd4k{0, 0, 3840, 2160};
+    expect_near(computeUiScale(fhd), 1.0, 1e-9, "1080p uses 1.0 UI scale");
+    expect_near(computeUiScale(qhdLandscape), computeUiScale(qhdPortrait), 1e-9,
+                "portrait and landscape 1440p monitors share identical UI scale");
+    expect_true(computeUiScale(uhd4k) > computeUiScale(qhdLandscape),
+                "4K display scales minimap larger than 1440p");
+    expect_near(computeUiScale(uhd4k), 1.75, 1e-9, "4K UI scale caps at 1.75");
+    const auto docked1080 = layoutOverview(attentionKartas, 10, 20, fhd, 0.0);
+    const auto docked4k = layoutOverview(attentionKartas, 10, 20, uhd4k, 0.0);
+    expect_true(find(docked4k, 10).box.w > find(docked1080, 10).box.w * 1.5,
+                "docked minimap cards scale up cleanly on 4K displays");
+    expect_true(find(docked4k, 10).previewBox.y + find(docked4k, 10).previewBox.h <
+                    find(docked4k, 10).box.y + find(docked4k, 10).box.h - 14.0,
+                "docked overview cards reserve a dedicated bottom label strip");
+
     expect_true(layout({}, 1, 1, area).cells.empty(), "empty repository produces no map");
     expect_near(opacity(false, -1), 0, 1e-9, "HUD hidden before a switch");
     expect_near(opacity(false, 1200), 1, 1e-9, "HUD holds before fading");
     expect_near(opacity(false, 1400), .5, 1e-9, "HUD fades before deadline");
     expect_near(opacity(false, 1500), 0, 1e-9, "HUD expires");
     expect_near(opacity(true, 9000), 1, 1e-9, "overview map stays visible");
+    expect_near(overviewBackdropDimAlpha(0.0), 0.0, 1e-9, "docked overview keeps window previews at 100% brightness");
+    expect_true(overviewBackdropDimAlpha(0.5) > 0.15 && overviewBackdropDimAlpha(0.5) < 0.30,
+                "partial map focus applies intermediate backdrop dim");
+    expect_near(overviewBackdropDimAlpha(1.0), 0.44, 1e-9, "full map focus dims window layer to elevate minimap");
+    expect_near(overviewMonitorProminence(true, 0.0), 1.0, 1e-9, "focused monitor always renders at full prominence");
+    expect_true(overviewMonitorProminence(false, 0.0) < 1.0 && overviewMonitorProminence(false, 0.0) >= 0.80,
+                "secondary monitor renders slightly softer when docked");
+    expect_near(overviewMonitorProminence(false, 1.0), 1.0, 1e-9,
+                "secondary monitor rises to full prominence during map focus");
+    expect_true(shouldDisplayOnMonitor(true, 0, 1) && shouldDisplayOnMonitor(true, 1, 1) && shouldDisplayOnMonitor(true, 2, 1),
+                "overview displays synchronized minimap on every enabled monitor");
+    expect_true(shouldDisplayOnMonitor(false, 1, 1) && !shouldDisplayOnMonitor(false, 0, 1),
+                "desktop HUD remains scoped strictly to its action monitor");
+    expect_true(!shouldDisplayOnMonitor(true, -1, 0), "invalid monitor id is never displayed");
     expect_eq(resolveDisplayMonitorId(true, 2, 0, 1), 2, "overview minimap follows focused target monitor");
     expect_eq(resolveDisplayMonitorId(true, -1, 0, 1), 0, "overview minimap falls back to origin monitor when selection lacks one");
     expect_eq(resolveDisplayMonitorId(false, 2, 0, 1), 1, "desktop HUD uses action monitor outside overview");
