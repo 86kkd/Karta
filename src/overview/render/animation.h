@@ -26,6 +26,7 @@ inline constexpr auto kOpenDuration = std::chrono::milliseconds(180);
 inline constexpr auto kSelectionDuration = std::chrono::milliseconds(160);
 inline constexpr auto kMapSelectionDuration = std::chrono::milliseconds(200);
 inline constexpr auto kMapAttentionDuration = std::chrono::milliseconds(190);
+inline constexpr auto kMapVisibilityDuration = std::chrono::milliseconds(160);
 inline constexpr auto kMapAttentionHoldDuration = std::chrono::milliseconds(950);
 
 inline double clamp01(double value) {

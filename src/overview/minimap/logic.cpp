@@ -217,7 +217,7 @@ Map place_grid(const ProjectedGrid& grid, const KartaCore::Box& area, MapMode mo
 
     const double maxPanelW = expanded
         ? std::min(area.w, std::max(148.0, std::min(area.w - margin * 2.0, area.w * 0.86)))
-        : std::min(area.w, std::max(148.0, std::min(area.w - margin * 2.0, std::max(area.w * 0.72, 480.0))));
+        : std::min(area.w, std::max(148.0, std::min(area.w - margin * 2.0, std::max(area.w * 0.56, 420.0))));
     const double maxPanelH = desktopCenter
         ? std::min(area.h, std::max(148.0, std::min(area.h - margin * 2.0, area.h * 0.78)))
         : (overviewFocused
@@ -242,18 +242,20 @@ Map place_grid(const ProjectedGrid& grid, const KartaCore::Box& area, MapMode mo
     const double minPanelW = std::min(maxPanelW, (expanded ? 240.0 : 196.0) * uiScale);
     const double panelW = std::min(maxPanelW, std::max(minPanelW, gridW + padX * 2.0));
     const double panelH = std::min(maxPanelH, gridH + headerH + footerH);
-    const double panelX = area.x + (area.w - panelW) * 0.5;
+    const double safeMarginX = std::min(margin, std::max(0.0, (area.w - panelW) * 0.5));
     const double safeMarginY = std::min(margin, std::max(0.0, (area.h - panelH) * 0.5));
     const double minPanelY = area.y + safeMarginY;
     const double maxPanelY = area.y + area.h - panelH - safeMarginY;
+    double panelX = area.x + (area.w - panelW) * 0.5;
     double panelY = area.y + (area.h - panelH) * 0.5;
     if (mode == MapMode::OverviewCompact) {
-        panelY = maxPanelY;
+        // Initial docked overview minimap sits cleanly in the top-right corner.
+        panelX = area.x + area.w - panelW - safeMarginX;
+        panelY = minPanelY;
     } else if (mode == MapMode::OverviewFocused) {
-        const double centeredY = area.y + (area.h - panelH) * 0.5;
-        const double focusedBottomMargin = std::clamp(area.h * 0.075, 28.0 * uiScale, 130.0);
-        const double liftedY = area.y + area.h - panelH - focusedBottomMargin;
-        panelY = std::clamp(std::max(centeredY, liftedY), minPanelY, maxPanelY);
+        // Map-focused overview minimap elevates directly to the center of the monitor.
+        panelX = area.x + (area.w - panelW) * 0.5;
+        panelY = std::clamp(area.y + (area.h - panelH) * 0.5, minPanelY, maxPanelY);
     }
     map.panel = {panelX, panelY, panelW, panelH};
     map.cellGap = gap;

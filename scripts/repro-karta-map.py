@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Verify karta-map lifetime, dynamic overview attention, backdrop dimming,
-and dual-monitor sync in isolated two-output Hyprland.
+"""Verify karta-map lifetime, top-right docked anchor, center elevation,
+hide-on-move-focus, backdrop dimming, and dual-monitor sync in isolated
+two-output Hyprland.
 
 Requires Hyprland, hyprctl, grim, kitty, Pillow, cc and wayland-client headers.
 Saves screenshots and never reloads or dispatches into the user's current desktop.
@@ -162,9 +163,10 @@ with (run / 'hyprland.log').open('w') as log:
         # and gives real live window thumbnails + measurable scrim dimming.
         spawn_kitty('karta-bright-a', '#c8dcf0')
         # Exclude outer window selection outline border on MAP-A when measuring minimap cards.
-        MAP_A_INNER = (60, 70, 940, 668)
-        MAP_B_INNER = (30, 80, 870, 1160)
-        WIN_SAMPLE_A = (120, 80, 320, 150)
+        MAP_A_INNER = (50, 35, 975, 665)
+        MAP_B_INNER = (30, 35, 875, 1165)
+        # Bottom-left sample inside the bright window stays outside both top-right and centered panels.
+        WIN_SAMPLE_A = (60, 560, 140, 640)
 
         # 1. Desktop direct-switch HUD stays centered on action monitor only.
         command('switch_workspace', 'r')
@@ -179,7 +181,7 @@ with (run / 'hyprland.log').open('w') as log:
         time.sleep(1.7)
         initial = repository()
 
-        # 2. Overview opens in docked (window-focus) state on BOTH monitors simultaneously.
+        # 2. Overview opens in top-right docked state on BOTH monitors simultaneously.
         command('toggle_overview')
         time.sleep(1.7)
         docked_a_img = screenshot('overview-docked-a', 'MAP-A')
@@ -192,13 +194,14 @@ with (run / 'hyprland.log').open('w') as log:
         check(docked_luma > 150.0, f'docked overview keeps window preview bright (luma={docked_luma:.1f})')
         docked_a_w = docked_a_bbox[2] - docked_a_bbox[0]
         docked_b_w = docked_b_bbox[2] - docked_b_bbox[0]
-        check(docked_a_bbox[1] > 350, 'docked overview map anchors in bottom half on primary monitor')
-        check(docked_b_bbox[1] > 550, 'docked overview map anchors in bottom half on secondary portrait monitor')
+        check(docked_a_bbox[0] > 500 and docked_a_bbox[3] < 350,
+              f'docked overview map anchors in top-right on primary monitor (bbox={docked_a_bbox})')
+        check(docked_b_bbox[0] > 300 and docked_b_bbox[3] < 500,
+              f'docked overview map anchors in top-right on secondary portrait monitor (bbox={docked_b_bbox})')
 
-        # 3. Karta navigation elevates & expands minimap simultaneously on BOTH monitors
-        #    and dims the background window layer on MAP-A!
+        # 3. Karta navigation elevates & expands minimap directly to SCREEN CENTER on BOTH monitors
+        #    and dims the background window layer on MAP-A.
         command('focus_monitor', 'r', delay=.28)
-        # Switch back to Karta 1 preview (where bright window lives) while STILL in map-focus!
         command('focus_monitor', 'l', delay=.28)
         focused_a_img = screenshot('overview-focused-a', 'MAP-A')
         focused_b_img = screenshot('overview-focused-b', 'MAP-B')
@@ -208,68 +211,83 @@ with (run / 'hyprland.log').open('w') as log:
         check(focused_a_bbox is not None and focused_b_bbox is not None, 'focused overview map visible on both monitors')
         focused_a_w = focused_a_bbox[2] - focused_a_bbox[0]
         focused_b_w = focused_b_bbox[2] - focused_b_bbox[0]
-        check(focused_a_w > docked_a_w * 1.25 and focused_a_bbox[1] < docked_a_bbox[1] - 20,
-              f'map focus expands and lifts primary minimap ({docked_a_w}->{focused_a_w}, y {docked_a_bbox[1]}->{focused_a_bbox[1]})')
-        check(focused_b_w > docked_b_w * 1.25 and focused_b_bbox[1] < docked_b_bbox[1] - 20,
-              f'map focus expands and lifts secondary minimap ({docked_b_w}->{focused_b_w}, y {docked_b_bbox[1]}->{focused_b_bbox[1]})')
+        focused_a_cx = (focused_a_bbox[0] + focused_a_bbox[2]) * 0.5
+        focused_a_cy = (focused_a_bbox[1] + focused_a_bbox[3]) * 0.5
+        focused_b_cx = (focused_b_bbox[0] + focused_b_bbox[2]) * 0.5
+        focused_b_cy = (focused_b_bbox[1] + focused_b_bbox[3]) * 0.5
+        check(focused_a_w > docked_a_w * 1.25 and abs(focused_a_cx - 500.0) < 40.0 and abs(focused_a_cy - 350.0) < 40.0,
+              f'map focus expands and centers primary minimap (w {docked_a_w}->{focused_a_w}, center=({focused_a_cx:.0f},{focused_a_cy:.0f}))')
+        check(focused_b_w > docked_b_w * 1.25 and abs(focused_b_cx - 450.0) < 50.0 and abs(focused_b_cy - 600.0) < 60.0,
+              f'map focus expands and centers secondary minimap (w {docked_b_w}->{focused_b_w}, center=({focused_b_cx:.0f},{focused_b_cy:.0f}))')
         check(focused_luma < docked_luma * 0.72,
               f'map focus dims underlying window layer (luma {docked_luma:.1f}->{focused_luma:.1f})')
         check(repository() == initial, 'preview does not switch or persist a karta')
 
-        # 4. Auto-retreat settles back to docked state and full window brightness after ~1.3s.
+        # 4. Auto-retreat glides back to top-right docked state and restores window brightness.
         time.sleep(1.3)
         retreated_a_img = screenshot('overview-retreated-a', 'MAP-A')
         retreated_b_img = screenshot('overview-retreated-b', 'MAP-B')
         _, retreated_a_bbox = gold_metrics(retreated_a_img, MAP_A_INNER)
         _, retreated_b_bbox = gold_metrics(retreated_b_img, MAP_B_INNER)
         retreated_luma = mean_luma(retreated_a_img, WIN_SAMPLE_A)
-        check(retreated_a_bbox is not None and abs((retreated_a_bbox[2] - retreated_a_bbox[0]) - docked_a_w) <= 8,
-              'primary minimap auto-retreats back to docked size after idle')
-        check(retreated_b_bbox is not None and abs((retreated_b_bbox[2] - retreated_b_bbox[0]) - docked_b_w) <= 10,
-              'secondary minimap auto-retreats back to docked size after idle')
+        check(retreated_a_bbox is not None and abs((retreated_a_bbox[2] - retreated_a_bbox[0]) - docked_a_w) <= 8 and retreated_a_bbox[0] > 500,
+              'primary minimap auto-retreats back to top-right docked state after idle')
+        check(retreated_b_bbox is not None and abs((retreated_b_bbox[2] - retreated_b_bbox[0]) - docked_b_w) <= 10 and retreated_b_bbox[0] > 300,
+              'secondary minimap auto-retreats back to top-right docked state after idle')
         check(retreated_luma > docked_luma * 0.92,
               f'auto-retreat restores full window brightness (luma={retreated_luma:.1f})')
 
-        # 5. Window-layer navigation (move_focus) immediately docks minimap back without waiting.
+        # 5. Window-layer focus (move_focus) HIDES the minimap completely on BOTH monitors
+        #    and restores 100% window brightness; subsequent workspace focus wakes it at CENTER!
         command('focus_monitor', 'r', delay=.28)
         command('focus_monitor', 'l', delay=.28)
         _, elevated_before_win = gold_metrics(screenshot('overview-before-win-a', 'MAP-A'), MAP_A_INNER)
         check(elevated_before_win is not None and (elevated_before_win[2] - elevated_before_win[0]) > docked_a_w * 1.25,
-              'karta navigation re-elevates minimap')
+              'karta navigation re-elevates minimap to center')
         command('move_focus', 'r', delay=.28)
-        after_win_img = screenshot('overview-after-win-a', 'MAP-A')
-        _, after_win_bbox = gold_metrics(after_win_img, MAP_A_INNER)
-        after_win_luma = mean_luma(after_win_img, WIN_SAMPLE_A)
-        check(after_win_bbox is not None and abs((after_win_bbox[2] - after_win_bbox[0]) - docked_a_w) <= 8,
-              'move_focus immediately retreats minimap back to docked state')
-        check(after_win_luma > docked_luma * 0.92,
-              f'move_focus immediately restores full window brightness (luma={after_win_luma:.1f})')
+        hidden_a_img = screenshot('overview-hidden-a', 'MAP-A')
+        hidden_b_img = screenshot('overview-hidden-b', 'MAP-B')
+        hidden_luma = mean_luma(hidden_a_img, WIN_SAMPLE_A)
+        check(gold_count(hidden_a_img, MAP_A_INNER) == 0 and gold_count(hidden_b_img, MAP_B_INNER) == 0,
+              'move_focus hides minimap completely on both monitors')
+        check(hidden_luma > docked_luma * 0.92,
+              f'move_focus restores full window brightness (luma={hidden_luma:.1f})')
 
-        # 6. Pointer hover on SECONDARY monitor elevates BOTH monitors, dims backdrop, and holds past idle.
-        hover_b_global_x = 1000.0 + ((docked_b_bbox[0] + docked_b_bbox[2]) * 0.5) / 1.5
-        hover_b_global_y = ((docked_b_bbox[1] + docked_b_bbox[3]) * 0.5) / 1.5
-        move_cursor(hover_b_global_x, hover_b_global_y, delay=.30)
-        hover_a_img = screenshot('overview-hover-a', 'MAP-A')
-        hover_b_img = screenshot('overview-hover-b', 'MAP-B')
-        _, hover_a_bbox = gold_metrics(hover_a_img, MAP_A_INNER)
-        _, hover_b_bbox = gold_metrics(hover_b_img, MAP_B_INNER)
-        check(hover_a_bbox is not None and (hover_a_bbox[2] - hover_a_bbox[0]) > docked_a_w * 1.25,
-              'hovering secondary minimap elevates primary minimap')
-        check(hover_b_bbox is not None and (hover_b_bbox[2] - hover_b_bbox[0]) > docked_b_w * 1.25,
-              'hovering secondary minimap elevates secondary minimap')
-        check(mean_luma(hover_a_img, WIN_SAMPLE_A) < docked_luma * 0.72,
-              'hovering secondary minimap dims primary window layer')
-        time.sleep(1.2)
-        _, hover_held_b_bbox = gold_metrics(screenshot('overview-hover-held-b', 'MAP-B'), MAP_B_INNER)
+        # Moving workspace focus while hidden brings minimap right back in SCREEN CENTER!
+        command('switch_workspace', '1', delay=.28)
+        woken_a_img = screenshot('overview-woken-a', 'MAP-A')
+        woken_b_img = screenshot('overview-woken-b', 'MAP-B')
+        _, woken_a_bbox = gold_metrics(woken_a_img, MAP_A_INNER)
+        _, woken_b_bbox = gold_metrics(woken_b_img, MAP_B_INNER)
+        check(woken_a_bbox is not None and abs(((woken_a_bbox[0] + woken_a_bbox[2]) * 0.5) - 500.0) < 40.0 and
+              abs(((woken_a_bbox[1] + woken_a_bbox[3]) * 0.5) - 350.0) < 40.0,
+              'workspace focus wakes hidden minimap directly in primary monitor center')
+        check(woken_b_bbox is not None and abs(((woken_b_bbox[0] + woken_b_bbox[2]) * 0.5) - 450.0) < 50.0 and
+              abs(((woken_b_bbox[1] + woken_b_bbox[3]) * 0.5) - 600.0) < 60.0,
+              'workspace focus wakes hidden minimap directly in secondary monitor center')
+
+        # 6. Pointer hover inside CENTERED minimap on secondary monitor holds it open past idle timeout.
+        hover_b_global_x = 1000.0 + ((woken_b_bbox[0] + woken_b_bbox[2]) * 0.5) / 1.5
+        hover_b_global_y = ((woken_b_bbox[1] + woken_b_bbox[3]) * 0.5) / 1.5
+        move_cursor(hover_b_global_x, hover_b_global_y, delay=.20)
+        time.sleep(1.25)
+        hover_held_a_img = screenshot('overview-hover-held-a', 'MAP-A')
+        hover_held_b_img = screenshot('overview-hover-held-b', 'MAP-B')
+        _, hover_held_a_bbox = gold_metrics(hover_held_a_img, MAP_A_INNER)
+        _, hover_held_b_bbox = gold_metrics(hover_held_b_img, MAP_B_INNER)
+        check(hover_held_a_bbox is not None and (hover_held_a_bbox[2] - hover_held_a_bbox[0]) > docked_a_w * 1.25,
+              'hovering centered secondary minimap holds primary minimap centered past idle deadline')
         check(hover_held_b_bbox is not None and (hover_held_b_bbox[2] - hover_held_b_bbox[0]) > docked_b_w * 1.25,
-              'pointer hover keeps minimap elevated past keyboard auto-retreat deadline')
+              'hovering centered secondary minimap holds secondary minimap centered past idle deadline')
+        check(mean_luma(hover_held_a_img, WIN_SAMPLE_A) < docked_luma * 0.72,
+              'holding centered minimap keeps primary window layer dimmed')
         move_cursor(20, 20, delay=.30)
         _, hover_left_a_bbox = gold_metrics(screenshot('overview-hover-left-a', 'MAP-A'), MAP_A_INNER)
-        check(hover_left_a_bbox is not None and abs((hover_left_a_bbox[2] - hover_left_a_bbox[0]) - docked_a_w) <= 8,
-              'leaving minimap smoothly docks it back')
+        check(hover_left_a_bbox is not None and abs((hover_left_a_bbox[2] - hover_left_a_bbox[0]) - docked_a_w) <= 8 and hover_left_a_bbox[0] > 500,
+              'leaving centered minimap smoothly docks it back to top-right')
 
-        # 7. Clicking '+' slot on primary monitor matches keyboard karta preview, and
-        #    clicking the current cell on SECONDARY monitor returns preview to current karta.
+        # 7. Clicking '+' slot in top-right minimap on primary monitor matches keyboard karta preview,
+        #    and clicking the current cell in centered minimap on SECONDARY monitor returns preview.
         command('cancel_overview')
         move_cursor(20, 20, delay=.1)
         command('toggle_overview')
@@ -284,10 +302,10 @@ with (run / 'hyprland.log').open('w') as log:
         command('toggle_overview')
         command('focus_monitor', 'u', delay=.30)
         keyboard = screenshot('overview-preview-up', 'MAP-A')
-        diff_area = (100, 120, 900, 668)
+        diff_area = (100, 100, 900, 620)
         difference = ImageChops.difference(clicked.crop(diff_area), keyboard.crop(diff_area))
         check(sum(max(pixel) > 18 for pixel in difference.get_flattened_data()) < 60,
-              'clicking new slot matches keyboard karta preview')
+              'clicking top-right new slot matches keyboard karta preview')
 
         # Click the lower cell (original current karta) on SECONDARY monitor MAP-B!
         _, up_b_bbox = gold_metrics(screenshot('overview-up-b', 'MAP-B'), MAP_B_INNER)

@@ -36,6 +36,7 @@ bool visible(const PHLMONITOR& monitor, steady_tp now);
 bool animating(const PHLMONITOR& monitor, steady_tp now);
 double alpha(steady_tp now);
 double overviewAttentionWeight(steady_tp now);
+double overviewVisibilityWeight(steady_tp now);
 Map mapForMonitor(const PHLMONITOR& monitor, steady_tp now = std::chrono::steady_clock::now());
 RenderMap renderMapForMonitor(const PHLMONITOR& monitor, steady_tp now = std::chrono::steady_clock::now());
 bool handleOverviewClick(double globalX, double globalY);

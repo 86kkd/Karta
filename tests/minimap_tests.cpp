@@ -26,8 +26,8 @@ void run_minimap_tests() {
     expect_true(second.box.x - first.box.x > first.box.w * 2.0, "sparse map preserves empty coordinate between kartas");
     expect_true(third.box.y < second.box.y && third.karta.temporary, "negative coordinates and temporary status survive projection");
     expect_true(map.panel.x >= area.x && map.panel.y >= area.y && map.panel.x + map.panel.w <= area.x + area.w && map.panel.y + map.panel.h <= area.y + area.h, "overview map fits offset workarea");
-    expect_near(map.panel.x + map.panel.w * 0.5, area.x + area.w * 0.5, 1e-9, "overview compact map is horizontally centered");
-    expect_near(map.panel.y + map.panel.h, area.y + area.h - 16.0, 1e-9, "overview compact map anchors near bottom edge");
+    expect_near(map.panel.x + map.panel.w, area.x + area.w - 16.0, 1e-9, "overview compact map anchors near right edge");
+    expect_near(map.panel.y, area.y + 16.0, 1e-9, "overview compact map anchors near top edge");
     expect_true(first.previewBox.x > first.box.x && first.previewBox.y > first.box.y &&
                 first.previewBox.x + first.previewBox.w < first.box.x + first.box.w &&
                 first.previewBox.y + first.previewBox.h < first.box.y + first.box.h,
@@ -231,8 +231,16 @@ void run_minimap_tests() {
     expect_near(focusedOverview.focusWeight, 1.0, 1e-9, "focused overview layout reports focusWeight 1");
     expect_true(focusedOverview.panel.w > dockedOverview.panel.w && focusedOverview.panel.h > dockedOverview.panel.h,
                 "focused overview minimap expands larger than docked state");
-    expect_true(focusedOverview.panel.y < dockedOverview.panel.y,
-                "focused overview minimap lifts upward from docked edge");
+    expect_near(dockedOverview.panel.x + dockedOverview.panel.w, area.x + area.w - 16.0, 1e-9,
+                "docked overview minimap anchors in top-right corner horizontally");
+    expect_near(dockedOverview.panel.y, area.y + 16.0, 1e-9,
+                "docked overview minimap anchors in top-right corner vertically");
+    expect_near(focusedOverview.panel.x + focusedOverview.panel.w * 0.5, area.x + area.w * 0.5, 1e-9,
+                "focused overview minimap centers horizontally on monitor");
+    expect_near(focusedOverview.panel.y + focusedOverview.panel.h * 0.5, area.y + area.h * 0.5, 1e-9,
+                "focused overview minimap centers vertically on monitor");
+    expect_true(focusedOverview.panel.x < dockedOverview.panel.x && focusedOverview.panel.y > dockedOverview.panel.y,
+                "focused overview minimap moves from top-right into monitor center");
     expect_near(midOverview.panel.x, (dockedOverview.panel.x + focusedOverview.panel.x) * 0.5, 1e-9,
                 "midpoint panel x interpolates linearly between docked and focused");
     expect_near(midOverview.panel.y, (dockedOverview.panel.y + focusedOverview.panel.y) * 0.5, 1e-9,

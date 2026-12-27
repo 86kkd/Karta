@@ -48,6 +48,10 @@ struct OverviewAttentionState {
     double                   toWeight = 0.0;
     steady_tp                transitionStartedAt;
     bool                     hasTransition = false;
+    double                   fromVisibility = 1.0;
+    double                   toVisibility = 1.0;
+    steady_tp                visibilityStartedAt;
+    bool                     hasVisibilityTransition = false;
     bool                     pointerHovering = false;
     int                      hoverMonitorId = INVALID_MONITOR_ID;
     std::optional<steady_tp> holdUntil;
@@ -94,6 +98,11 @@ bool attention_transition_active(const OverviewAttentionState& attention, steady
            now - attention.transitionStartedAt < kMapAttentionDuration;
 }
 
+bool visibility_transition_active(const OverviewAttentionState& attention, steady_tp now) {
+    return attention.hasVisibilityTransition && now >= attention.visibilityStartedAt &&
+           now - attention.visibilityStartedAt < kMapVisibilityDuration;
+}
+
 double evaluate_attention_weight(const OverviewAttentionState& attention, steady_tp now) {
     if (!attention.hasTransition)
         return clamp01(attention.toWeight);
@@ -103,6 +112,17 @@ double evaluate_attention_weight(const OverviewAttentionState& attention, steady
     const auto total = std::chrono::duration<double>(kMapAttentionDuration).count();
     const double t = easeOutCubic(elapsed / total);
     return clamp01(attention.fromWeight + (attention.toWeight - attention.fromWeight) * t);
+}
+
+double evaluate_visibility_weight(const OverviewAttentionState& attention, steady_tp now) {
+    if (!attention.hasVisibilityTransition)
+        return clamp01(attention.toVisibility);
+    if (kMapVisibilityDuration.count() <= 0)
+        return clamp01(attention.toVisibility);
+    const auto elapsed = std::chrono::duration<double>(now - attention.visibilityStartedAt).count();
+    const auto total = std::chrono::duration<double>(kMapVisibilityDuration).count();
+    const double t = easeOutCubic(elapsed / total);
+    return clamp01(attention.fromVisibility + (attention.toVisibility - attention.fromVisibility) * t);
 }
 
 void ensure_attention_timer(MinimapState& state) {
@@ -120,7 +140,7 @@ void ensure_attention_timer(MinimapState& state) {
 
         if (attention.holdUntil && now >= *attention.holdUntil) {
             attention.holdUntil.reset();
-            if (!attention.pointerHovering && attention.toWeight > 0.0) {
+            if (!attention.pointerHovering && attention.toVisibility > 0.5 && attention.toWeight > 0.0) {
                 attention.fromWeight = evaluate_attention_weight(attention, now);
                 attention.toWeight = 0.0;
                 attention.transitionStartedAt = now;
@@ -128,20 +148,29 @@ void ensure_attention_timer(MinimapState& state) {
             }
         }
 
-        const bool transitionRunning = attention_transition_active(attention, now);
-        if (transitionRunning) {
+        const bool focusRunning = attention_transition_active(attention, now);
+        const bool visRunning = visibility_transition_active(attention, now);
+        if (focusRunning || visRunning) {
             timer->updateTimeout(std::chrono::milliseconds(16));
             damage_all_enabled_monitors(true);
             return;
         }
 
+        bool settledDamage = false;
         if (attention.hasTransition) {
             attention.hasTransition = false;
             attention.fromWeight = attention.toWeight;
-            damage_all_enabled_monitors(true);
+            settledDamage = true;
         }
+        if (attention.hasVisibilityTransition) {
+            attention.hasVisibilityTransition = false;
+            attention.fromVisibility = attention.toVisibility;
+            settledDamage = true;
+        }
+        if (settledDamage)
+            damage_all_enabled_monitors(true);
 
-        if (attention.holdUntil && !attention.pointerHovering && now < *attention.holdUntil) {
+        if (attention.holdUntil && !attention.pointerHovering && attention.toVisibility > 0.5 && now < *attention.holdUntil) {
             const auto sleepMs = std::chrono::duration_cast<std::chrono::milliseconds>(*attention.holdUntil - now);
             timer->updateTimeout(std::max(std::chrono::milliseconds(16), sleepMs));
         } else {
@@ -157,9 +186,9 @@ void schedule_attention_timer(MinimapState& state, steady_tp now) {
     if (!attention.timer)
         return;
 
-    if (attention_transition_active(attention, now)) {
+    if (attention_transition_active(attention, now) || visibility_transition_active(attention, now)) {
         attention.timer->updateTimeout(std::chrono::milliseconds(16));
-    } else if (attention.holdUntil && !attention.pointerHovering && now < *attention.holdUntil) {
+    } else if (attention.holdUntil && !attention.pointerHovering && attention.toVisibility > 0.5 && now < *attention.holdUntil) {
         const auto sleepMs = std::chrono::duration_cast<std::chrono::milliseconds>(*attention.holdUntil - now);
         attention.timer->updateTimeout(std::max(std::chrono::milliseconds(16), sleepMs));
     } else {
@@ -178,6 +207,22 @@ void set_attention_target(MinimapState& state, double target, steady_tp now) {
         attention.toWeight = clampedTarget;
         attention.transitionStartedAt = now;
         attention.hasTransition = std::abs(currentWeight - clampedTarget) > 1e-4;
+        damage_all_enabled_monitors(true);
+    }
+    schedule_attention_timer(state, now);
+}
+
+void set_visibility_target(MinimapState& state, double target, steady_tp now) {
+    auto& attention = state.attention;
+    const double clampedTarget = clamp01(target);
+    const double currentVis = evaluate_visibility_weight(attention, now);
+    const bool changed = std::abs(attention.toVisibility - clampedTarget) > 1e-4 ||
+                         (!attention.hasVisibilityTransition && std::abs(currentVis - clampedTarget) > 1e-4);
+    if (changed) {
+        attention.fromVisibility = currentVis;
+        attention.toVisibility = clampedTarget;
+        attention.visibilityStartedAt = now;
+        attention.hasVisibilityTransition = std::abs(currentVis - clampedTarget) > 1e-4;
         damage_all_enabled_monitors(true);
     }
     schedule_attention_timer(state, now);
@@ -531,19 +576,37 @@ double overviewAttentionWeight(steady_tp now) {
     return evaluate_attention_weight(minimapStateSlot().get().attention, now);
 }
 
+double overviewVisibilityWeight(steady_tp now) {
+    if (!is_overview_active())
+        return 0.0;
+    if (!minimapStateSlot().hasInstance())
+        return 1.0;
+    return evaluate_visibility_weight(minimapStateSlot().get().attention, now);
+}
+
 void notifyOverviewKartaActivity() {
     if (!is_overview_active())
         return;
     const auto now = std::chrono::steady_clock::now();
     auto& state = minimapStateSlot().get();
     state.cachedPanels.clear();
+    const double currentVis = evaluate_visibility_weight(state.attention, now);
     state.attention.holdUntil = now + kMapAttentionHoldDuration;
-    set_attention_target(state, 1.0, now);
+    if (currentVis <= 0.01) {
+        // When waking from hidden (after move_focus), bloom directly in screen center
+        // instead of sliding in from an invisible top-right corner.
+        state.attention.fromWeight = 1.0;
+        state.attention.toWeight = 1.0;
+        state.attention.hasTransition = false;
+    } else {
+        set_attention_target(state, 1.0, now);
+    }
+    set_visibility_target(state, 1.0, now);
     damage_all_enabled_monitors(true);
 }
 
 void notifyOverviewWindowActivity() {
-    if (!is_overview_active() || !minimapStateSlot().hasInstance())
+    if (!is_overview_active())
         return;
     const auto now = std::chrono::steady_clock::now();
     auto& state = minimapStateSlot().get();
@@ -551,22 +614,35 @@ void notifyOverviewWindowActivity() {
     state.attention.holdUntil.reset();
     state.attention.pointerHovering = false;
     state.attention.hoverMonitorId = INVALID_MONITOR_ID;
-    set_attention_target(state, 0.0, now);
+    const double currentWeight = evaluate_attention_weight(state.attention, now);
+    state.attention.fromWeight = currentWeight;
+    state.attention.toWeight = currentWeight;
+    state.attention.hasTransition = false;
+    set_visibility_target(state, 0.0, now);
     damage_all_enabled_monitors(true);
 }
 
 void updateOverviewPointerHover(double globalX, double globalY) {
-    if (!is_overview_active())
+    if (!is_overview_active() || !minimapStateSlot().hasInstance())
         return;
     static auto layoutName = CConfigValue<std::string>("general:layout");
     if (*layoutName != "karta" || !karta::plugin_config::kartaMap())
         return;
 
     const auto now = std::chrono::steady_clock::now();
-    const auto monitor = monitor_at_global_point(globalX, globalY);
     auto& state = minimapStateSlot().get();
     auto& attention = state.attention;
 
+    // Only hold the centered map open while the user hovers inside it; hovering
+    // the top-right docked minimap keeps it stationary so clicking never chases
+    // a panel fleeing to the center of the monitor.
+    if (attention.toVisibility <= 0.5 || attention.toWeight <= 0.5) {
+        attention.pointerHovering = false;
+        attention.hoverMonitorId = INVALID_MONITOR_ID;
+        return;
+    }
+
+    const auto monitor = monitor_at_global_point(globalX, globalY);
     bool hovering = false;
     int hoveredMonitorId = INVALID_MONITOR_ID;
     if (monitor && monitor->m_enabled) {
@@ -574,16 +650,9 @@ void updateOverviewPointerHover(double globalX, double globalY) {
         if (bounds.valid) {
             const double x = globalX - monitor->m_position.x;
             const double y = globalY - monitor->m_position.y;
-            const int monitorId = static_cast<int>(monitor->m_id);
-            const double currentWeight = evaluate_attention_weight(attention, now);
-            const auto currentPanel = lerpBox(bounds.docked, bounds.focused, currentWeight);
-            if (attention.pointerHovering && attention.hoverMonitorId == monitorId) {
-                hovering = pointInBox(unionPanelBox(bounds.docked, bounds.focused), x, y);
-            } else {
-                hovering = pointInBox(currentPanel, x, y);
-            }
+            hovering = pointInBox(bounds.focused, x, y);
             if (hovering)
-                hoveredMonitorId = monitorId;
+                hoveredMonitorId = static_cast<int>(monitor->m_id);
         }
     }
 
@@ -593,7 +662,7 @@ void updateOverviewPointerHover(double globalX, double globalY) {
     attention.pointerHovering = hovering;
     attention.hoverMonitorId = hoveredMonitorId;
     if (hovering) {
-        set_attention_target(state, 1.0, now);
+        schedule_attention_timer(state, now);
     } else if (!attention.holdUntil || now >= *attention.holdUntil) {
         attention.holdUntil.reset();
         set_attention_target(state, 0.0, now);
@@ -706,8 +775,10 @@ void reset() {
 }
 
 double alpha(steady_tp now) {
+    if (is_overview_active())
+        return overviewVisibilityWeight(now);
     const auto switchedAt = minimapStateSlot().hasInstance() ? minimapStateSlot().get().switchedAt : std::nullopt;
-    return opacity(is_overview_active(), switchedAt ? std::chrono::duration<double, std::milli>(now - *switchedAt).count() : -1);
+    return opacity(false, switchedAt ? std::chrono::duration<double, std::milli>(now - *switchedAt).count() : -1);
 }
 
 bool visible(const PHLMONITOR& monitor, steady_tp now) {
@@ -728,7 +799,7 @@ bool animating(const PHLMONITOR& monitor, steady_tp now) {
         return false;
     const auto& state = minimapStateSlot().get();
     if (is_overview_active()) {
-        if (attention_transition_active(state.attention, now))
+        if (attention_transition_active(state.attention, now) || visibility_transition_active(state.attention, now))
             return true;
         if (const auto it = state.overviewSelections.find(static_cast<int>(monitor->m_id));
             it != state.overviewSelections.end()) {
@@ -802,6 +873,10 @@ bool handleOverviewClick(double globalX, double globalY) {
     if (!is_overview_active())
         return false;
     const auto now = std::chrono::steady_clock::now();
+    if (overviewVisibilityWeight(now) <= 0.05)
+        return false;
+    if (minimapStateSlot().hasInstance() && minimapStateSlot().get().attention.toVisibility <= 0.0)
+        return false;
     const auto monitor = monitor_at_global_point(globalX, globalY);
     if (!visible(monitor, now))
         return false;

@@ -232,9 +232,10 @@ Karta renders two synchronized map surfaces with live window thumbnails (both co
 
 - While Overview is open, **every enabled monitor renders a synchronized Karta minimap simultaneously** (the desktop direct-switch HUD remains scoped to the action monitor). The focused monitor renders at full contrast while secondary monitors stay slightly softer in window-focus mode and rise to full clarity during map-focus mode.
 - **Focus-driven dynamic attention shift (zero distortion to intra-karta window geometry):**
-  - **Window-focus state (default on open, or on `move_focus`):** The minimap docks cleanly at bottom-center with dedicated card label strips while the current karta's window previews stay at 100% brightness and exact relative positions.
-  - **Map-focus state (on `switch_workspace` / `focus_monitor` across kartas, or hovering/clicking any monitor's minimap):** The minimap smoothly expands and lifts upward while applying a soft translucent scrim over the underlying window layer so visual attention snaps onto the 2D karta grid.
-  - After ~1 second without karta navigation (while the pointer is outside the minimap), or immediately when pressing `move_focus`, the minimap smoothly docks back and restores 100% window brightness.
+  - **Initial docked state (on opening Overview):** The minimap starts cleanly anchored in the **top-right corner** of every monitor with dedicated card label strips, while the current karta's window previews stay at 100% brightness and exact relative positions.
+  - **Window-focus state (on `move_focus`):** The minimap smoothly **hides** on all monitors and removes backdrop dimming, giving 100% unobstructed view of windows inside the current karta.
+  - **Map-focus state (on `switch_workspace` / `focus_monitor` across kartas, or clicking cards/`+` in the minimap):** The minimap wakes immediately (if hidden) and smoothly expands directly into the **center of the screen**, applying a soft translucent scrim over the underlying window layer so visual attention snaps onto the 2D karta grid; hovering inside the centered panel holds it open.
+  - After ~1 second without karta navigation (while the pointer is outside the centered panel), the minimap smoothly glides back to the top-right corner and restores 100% window brightness; pressing `move_focus` immediately hides it again.
 - **Resolution-aware scaling:** Automatically scales cards, borders, and labels for 1440p portrait and 4K displays so thumbnails and app summaries remain crisp without hiding windows.
 - Disappears immediately on all monitors when Overview closes (accepting or cancelling Overview does not flash a second desktop HUD).
 - **Interactive on any monitor:** Hovering the minimap on any monitor holds it elevated; clicking any karta card previews it, and clicking a dashed `+` slot previews a brand-new karta.
@@ -260,8 +261,8 @@ Overview is a **read-only navigation overlay**. It previews live window surfaces
 
 - **Stack-level selection:** Directional `move_focus` hops cleanly between whole stacks (even across monitors), drawing a smoothly sliding gold outline around the entire stack. Selecting a stack lands on its remembered active window. Empty workspaces remain selectable.
 - **While Overview is open:**
-  - `move_focus(dir)` moves the stack/monitor selection (and immediately returns an elevated minimap to its docked state at 100% window brightness).
-  - `switch_workspace(dir / "1"–"10")` or `focus_monitor(dir)` previews another karta while elevating the synchronized minimap and gently dimming the window layer (or hover/click cells and `+` on any monitor's minimap).
+  - `move_focus(dir)` moves the stack/monitor selection and smoothly **hides** the minimap (and backdrop scrim) for an unobstructed intra-karta window view.
+  - `switch_workspace(dir / "1"–"10")` or `focus_monitor(dir)` previews another karta while waking and expanding the synchronized minimap directly to **screen center** with a gentle window scrim (or click cells and `+` on any monitor's minimap).
   - `toggle_overview()` / `toggle_overview("accept")` commits the target and switches directly there.
   - **Hold-to-preview shortcut:** If you hold a modifier key (such as `Super`) while navigating inside Overview, **releasing the last modifier key automatically accepts** the highlighted target.
   - `cancel_overview()` / `toggle_overview("cancel")` closes Overview and restores your exact starting karta and window without switching.
