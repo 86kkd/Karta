@@ -47,6 +47,212 @@ class KartaSessionCliTests(unittest.TestCase):
                 pcb = mod.detect_kicad_launch(str(root), "bms_v2 — PCB Editor")
                 self.assertEqual(pcb["argv"], ["pcbnew", str(root / "bms_v2.kicad_pcb")])
 
+    def test_detect_kicad_hierarchical_subsheet_prefers_root_schematic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "HSLink_Iso.kicad_pro").write_text("{}")
+            (root / "HSLink_Iso.kicad_sch").write_text("")
+            (root / "01_MCU_USB.kicad_sch").write_text("")
+
+            with mock.patch.object(mod.shutil, "which", return_value="/usr/bin/eeschema"):
+                sch = mod.detect_kicad_launch(
+                    str(root),
+                    "*01_MCU_USB [HSLink_Iso/1. MCU & USB Host (HPM5301IEG1)] — Schematic Editor",
+                    app_lower="org.kicad.kicad",
+                )
+                self.assertIsNotNone(sch)
+                self.assertEqual(sch["argv"], ["eeschema", str(root / "HSLink_Iso.kicad_sch")])
+
+                # Standalone eeschema stuck on "untitled [Unsaved]" still recovers root schematic from cwd.
+                stuck = mod.detect_kicad_launch(
+                    str(root),
+                    "untitled [Unsaved] — Schematic Editor",
+                    app_lower="org.kicad.eeschema",
+                )
+                self.assertIsNotNone(stuck)
+                self.assertEqual(stuck["argv"], ["eeschema", str(root / "HSLink_Iso.kicad_sch")])
+
+            # Legacy polluted argv pointing to a sub-sheet normalizes to root schematic.
+            normalized = mod.normalize_kicad_launch_argv(
+                ["eeschema", str(root / "01_MCU_USB.kicad_sch")],
+                str(root),
+            )
+            self.assertEqual(normalized, ["eeschema", str(root / "HSLink_Iso.kicad_sch")])
+
+    def test_kicad_transient_dialogs_filtered_and_duplicates_deduped(self) -> None:
+        self.assertTrue(mod.is_kicad_transient_dialog("eeschema", "File Open Warning"))
+        self.assertTrue(mod.is_kicad_transient_dialog("org.kicad.eeschema", "Auto-Save Recovery"))
+        self.assertTrue(mod.is_kicad_transient_dialog("kicad", "Load Schematic"))
+        self.assertFalse(mod.is_kicad_transient_dialog("org.kicad.eeschema", "bms_v2 — Schematic Editor"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "HSLink_Iso.kicad_pro").write_text("{}")
+            (root / "HSLink_Iso.kicad_sch").write_text("")
+            (root / "01_MCU_USB.kicad_sch").write_text("")
+
+            doc = {
+                "version": 1,
+                "activeKartaId": 0,
+                "focusedMonitorName": "DP-3",
+                "focusedWorkspaceId": 29,
+                "kartas": [
+                    {
+                        "kartaId": 0,
+                        "tileX": 0,
+                        "tileY": 0,
+                        "ephemeral": False,
+                        "members": [{"monitorId": 1, "monitorName": "DP-3", "workspaceId": 29, "special": False}],
+                    }
+                ],
+                "workspaces": [
+                    {
+                        "workspaceId": 29,
+                        "activeLaneIndex": 0,
+                        "lanes": [
+                            {
+                                "mode": 0,
+                                "ephemeral": False,
+                                "activeStackIndex": 0,
+                                "stacks": [
+                                    {
+                                        "width": 2,
+                                        "fullscreened": False,
+                                        "maximized": False,
+                                        "geom": {"x": 0, "y": 0, "w": 1000, "h": 800},
+                                        "memGeom": {"x": 0, "y": 0, "w": 500, "h": 800},
+                                        "activeWindowIndex": 0,
+                                        "windows": [
+                                            {
+                                                "slotId": "t38",
+                                                "appId": "org.kicad.eeschema",
+                                                "initialAppId": "org.kicad.eeschema",
+                                                "title": "untitled [Unsaved] — Schematic Editor",
+                                                "initialTitle": "untitled [Unsaved] — Schematic Editor",
+                                                "marks": [],
+                                                "launch": {
+                                                    "mode": "per_window",
+                                                    "argv": ["eeschema", str(root / "01_MCU_USB.kicad_sch")],
+                                                    "cwd": str(root),
+                                                },
+                                            },
+                                            {
+                                                "slotId": "t40",
+                                                "appId": "org.kicad.kicad",
+                                                "initialAppId": "org.kicad.kicad",
+                                                "title": "HSLink_Iso — Schematic Editor",
+                                                "initialTitle": "HSLink_Iso — Schematic Editor",
+                                                "marks": [],
+                                                "launch": {
+                                                    "mode": "per_window",
+                                                    "argv": ["eeschema", str(root / "HSLink_Iso.kicad_sch")],
+                                                    "cwd": str(root),
+                                                },
+                                            },
+                                            {
+                                                "slotId": "t32",
+                                                "appId": "kicad",
+                                                "initialAppId": "kicad",
+                                                "title": "File Open Warning",
+                                                "initialTitle": "File Open Warning",
+                                                "marks": [],
+                                                "launch": {
+                                                    "mode": "per_window",
+                                                    "argv": ["kicad", str(root / "HSLink_Iso.kicad_pro")],
+                                                    "cwd": str(root),
+                                                },
+                                            },
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "floatingWindows": [
+                    {
+                        "slotId": "f0",
+                        "workspaceId": 1,
+                        "special": False,
+                        "specialName": "",
+                        "appId": "eeschema",
+                        "initialAppId": "eeschema",
+                        "title": "File Open Warning",
+                        "initialTitle": "File Open Warning",
+                        "box": {"x": 10, "y": 10, "w": 400, "h": 200},
+                        "marks": [],
+                        "launch": {"mode": "per_window", "argv": ["eeschema", str(root / "HSLink_Iso.kicad_sch")], "cwd": str(root)},
+                    }
+                ],
+            }
+
+            skipped = mod.collect_skipped_restore_slots(doc)
+            self.assertIn("t32", skipped)
+            self.assertIn("f0", skipped)
+            self.assertIn("t38", skipped)  # duplicate placeholder dropped in favor of real t40
+            self.assertNotIn("t40", skipped)
+
+            plan = mod.generate_restore_plan_text(doc, skipped)
+            self.assertIn("SLOT t40 ", plan)
+            self.assertNotIn("SLOT t38 ", plan)
+            self.assertNotIn("SLOT t32 ", plan)
+            self.assertNotIn("FLOAT f0 ", plan)
+
+    def test_clean_stale_kicad_lockfiles_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj_free = root / "free_proj"
+            proj_busy = root / "busy_proj"
+            proj_remote = root / "remote_proj"
+            for d in (proj_free, proj_busy, proj_remote):
+                d.mkdir()
+
+            free_sch = proj_free / "board.kicad_sch"
+            free_sch.write_text("")
+            free_lck = proj_free / "~board.kicad_sch.lck"
+            free_pro_lck = proj_free / "~board.kicad_pro.lck"
+            free_lck.write_text(json.dumps({"hostname": "myhost", "username": "alice"}))
+            free_pro_lck.write_text(json.dumps({"hostname": "myhost", "username": "alice"}))
+
+            busy_sch = proj_busy / "busy.kicad_sch"
+            busy_sch.write_text("")
+            busy_lck = proj_busy / "~busy.kicad_sch.lck"
+            busy_lck.write_text(json.dumps({"hostname": "myhost", "username": "alice"}))
+
+            remote_sch = proj_remote / "remote.kicad_sch"
+            remote_sch.write_text("")
+            remote_lck = proj_remote / "~remote.kicad_sch.lck"
+            remote_lck.write_text(json.dumps({"hostname": "other-host", "username": "alice"}))
+
+            fake_tree = mock.Mock()
+            fake_tree.procs = {
+                999: mod.ProcInfo(
+                    pid=999,
+                    ppid=1,
+                    comm="eeschema",
+                    cmdline=["eeschema", str(busy_sch)],
+                    exe="/usr/bin/eeschema",
+                    cwd=str(proj_busy),
+                )
+            }
+
+            launches = [
+                ("t1", ["eeschema", str(free_sch)], str(proj_free)),
+                ("t2", ["eeschema", str(busy_sch)], str(proj_busy)),
+                ("t3", ["eeschema", str(remote_sch)], str(proj_remote)),
+            ]
+            removed = mod.clean_stale_kicad_lockfiles(
+                launches,
+                tree=fake_tree,
+                hostname="myhost",
+                username="alice",
+            )
+            self.assertEqual(set(removed), {free_lck.resolve(), free_pro_lck.resolve()})
+            self.assertFalse(free_lck.exists())
+            self.assertFalse(free_pro_lck.exists())
+            self.assertTrue(busy_lck.exists(), "live project lockfile must not be removed")
+            self.assertTrue(remote_lck.exists(), "foreign host lockfile must not be removed")
+
     def test_build_terminal_argv_modes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = dict(mod.DEFAULT_CONFIG)

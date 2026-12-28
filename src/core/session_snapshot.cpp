@@ -917,8 +917,12 @@ std::optional<SlotAssignment> PendingRestoreState::match_window(const WindowCand
     }
 
     // Tier 1: exact KARTA_RESTORE_TOKEN environment tag.
+    // Never let a modal/transient/floating dialog steal a tiled main-window slot;
+    // the runtime controller will co-locate the dialog on the slot's workspace instead.
     if (!candidate.restoreToken.empty()) {
         if (const auto* slot = find_slot(candidate.restoreToken)) {
+            if (!slot->floating && candidate.dialogLike)
+                return std::nullopt;
             const auto existingClaim = claimBySlotId_.find(slot->slotId);
             if (existingClaim == claimBySlotId_.end()) {
                 claimBySlotId_[slot->slotId] = {.windowKey = candidate.windowKey, .tier = MatchTier::Token};
@@ -938,6 +942,8 @@ std::optional<SlotAssignment> PendingRestoreState::match_window(const WindowCand
 
     for (const auto& slot : flatSlots_) {
         if (claimBySlotId_.contains(slot.slotId))
+            continue;
+        if (!slot.floating && candidate.dialogLike)
             continue;
         if (!app_ids_match(slot.appId, slot.initialAppId, candidate.appId, candidate.initialAppId))
             continue;
@@ -966,6 +972,19 @@ std::optional<SlotAssignment> PendingRestoreState::match_window(const WindowCand
     if (!bestSlot->floating && !bestSlot->special)
         touchedWorkspaces_.insert(bestSlot->workspaceId);
     return make_assignment(*bestSlot, bestTier);
+}
+
+std::optional<SlotAssignment> PendingRestoreState::dialog_target_for_token(const std::string& restoreToken) const {
+    if (!active_ || restoreToken.empty())
+        return std::nullopt;
+    const auto* slot = find_slot(restoreToken);
+    if (!slot)
+        return std::nullopt;
+    auto target = make_assignment(*slot, MatchTier::Token);
+    target.floating = true;
+    target.floatingBox = {};
+    target.marks.clear();
+    return target;
 }
 
 std::vector<TitleRematchEntry> PendingRestoreState::rematch_on_title_change(const WindowCandidate& candidate) {

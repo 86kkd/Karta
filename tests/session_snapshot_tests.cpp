@@ -368,6 +368,87 @@ void test_pending_restore_firefox_title_rematch_and_swap() {
     expect_eq(r4.size(), size_t{0}, "exact-title-locked window does not bounce on later title updates");
 }
 
+void test_pending_restore_dialog_does_not_steal_tiled_slot() {
+    using namespace KartaSession;
+
+    SessionDocument plan;
+    plan.activeKartaId = 0;
+    plan.monitors = {make_monitor(0, "DP-2"), make_monitor(1, "DP-3")};
+    KartaEntry k0;
+    k0.kartaId = 0;
+    k0.members = {
+        {.monitorId = 0, .monitorName = "DP-2", .workspaceId = 1, .special = false},
+        {.monitorId = 1, .monitorName = "DP-3", .workspaceId = 26, .special = false},
+    };
+    plan.kartas = {k0};
+
+    WorkspaceLayoutPlan ws26;
+    ws26.workspaceId = 26;
+    LaneSlot lane;
+    StackSlot s0;
+    WindowSlot w1;
+    w1.slotId = "t1";
+    w1.appId = "org.kicad.kicad";
+    w1.initialAppId = "org.kicad.kicad";
+    w1.title = "analog_ic_learning — KiCad 10.0";
+    w1.initialTitle = "analog_ic_learning — KiCad 10.0";
+    s0.windows.push_back(std::move(w1));
+
+    WindowSlot w2;
+    w2.slotId = "t2";
+    w2.appId = "org.kicad.eeschema";
+    w2.initialAppId = "org.kicad.eeschema";
+    w2.title = "analog_ic_learning — Schematic Editor";
+    w2.initialTitle = "untitled [Unsaved] — Schematic Editor";
+    s0.windows.push_back(std::move(w2));
+    lane.stacks.push_back(std::move(s0));
+    ws26.lanes.push_back(std::move(lane));
+    plan.workspaces = {ws26};
+
+    FloatingWindowSlot f0;
+    f0.slotId = "f0";
+    f0.workspaceId = 1;
+    f0.appId = "pavucontrol";
+    f0.initialAppId = "pavucontrol";
+    f0.title = "Volume Control";
+    f0.box = {100, 100, 500, 400};
+    plan.floatingWindows = {f0};
+
+    const auto remapped = remap_kartas_to_monitors(plan, plan.monitors);
+    PendingRestoreState state;
+    state.start(plan, remapped.workspaceToMonitorId);
+
+    // 1. Modal dialog opening BEFORE main window with KARTA_RESTORE_TOKEN="t1" must NOT steal tiled slot t1.
+    WindowCandidate warningDialog = make_candidate(7001, "kicad", "File Open Warning", "t1", true);
+    warningDialog.dialogLike = true;
+    expect_true(!state.match_window(warningDialog).has_value(),
+                "modal dialog with tiled token must not claim tiled main-window slot");
+
+    const auto dialogTarget = state.dialog_target_for_token("t1");
+    expect_true(dialogTarget.has_value() && dialogTarget->workspaceId == 26 && dialogTarget->floating,
+                "dialog_target_for_token co-locates dialog on target workspace while keeping it floating");
+
+    // Real main window arriving later still cleanly claims t1.
+    WindowCandidate mainWin = make_candidate(7002, "org.kicad.kicad", "analog_ic_learning — KiCad 10.0", "t1", false);
+    const auto mainAssigned = state.match_window(mainWin);
+    expect_true(mainAssigned.has_value() && mainAssigned->slotId == "t1" && mainAssigned->workspaceId == 26 &&
+                !mainAssigned->floating && mainAssigned->tier == MatchTier::Token,
+                "main KiCad window claims its tiled slot after warning dialog is skipped");
+
+    // 2. Unrelated modal dialog with matching appId must not steal unclaimed tiled slot t2 via fallback.
+    WindowCandidate modalFallback = make_candidate(7003, "org.kicad.eeschema", "Auto-Save Recovery", "", true);
+    modalFallback.dialogLike = true;
+    expect_true(!state.match_window(modalFallback).has_value(),
+                "modal dialog must not steal unclaimed tiled slot via appId fallback");
+
+    // 3. Genuine saved floating window slot f0 still matches a floating candidate.
+    WindowCandidate floatCand = make_candidate(7004, "pavucontrol", "Volume Control", "f0", true);
+    floatCand.dialogLike = true;
+    const auto floatAssigned = state.match_window(floatCand);
+    expect_true(floatAssigned.has_value() && floatAssigned->slotId == "f0" && floatAssigned->floating,
+                "saved floating window slot still matches its floating candidate");
+}
+
 } // namespace
 
 void run_session_snapshot_tests() {
@@ -376,4 +457,5 @@ void run_session_snapshot_tests() {
     test_monitor_remap_by_connector_name();
     test_pending_restore_out_of_order_projection();
     test_pending_restore_firefox_title_rematch_and_swap();
+    test_pending_restore_dialog_does_not_steal_tiled_slot();
 }

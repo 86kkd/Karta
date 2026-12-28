@@ -112,6 +112,13 @@ std::string restore_token_from_window(PHLWINDOW window) {
     return {};
 }
 
+bool is_transient_or_modal_dialog(const PHLWINDOW& window) {
+    if (!window)
+        return false;
+    const auto traits = window->backend().traits();
+    return traits.modal || traits.transient || window->backend().parent() != nullptr;
+}
+
 PHLWORKSPACE find_special_workspace(const std::string& specialName) {
     for (const auto& wsRef : KartaCore::HyprlandRuntime::workspaces()) {
         const auto ws = wsRef.lock();
@@ -240,6 +247,8 @@ bool SessionController::exportSession(const std::string& outputPath) {
                     if (liveIt == liveByKey.end())
                         continue;
                     const auto& win = liveIt->second;
+                    if (is_transient_or_modal_dialog(win))
+                        continue;
 
                     KartaSession::WindowSlot wSlot;
                     wSlot.slotId = "t" + std::to_string(tiledCounter++);
@@ -292,6 +301,8 @@ bool SessionController::exportSession(const std::string& outputPath) {
         const bool isSpecial = KartaCore::HyprlandRuntime::isSpecialWorkspace(ws);
         if (!window->isFloating() && !isSpecial)
             continue;
+        if (is_transient_or_modal_dialog(window))
+            continue;
 
         const auto pos = KartaCore::HyprlandRuntime::windowPosition(window);
         const auto sz = KartaCore::HyprlandRuntime::windowSize(window);
@@ -337,6 +348,7 @@ bool SessionController::beginRestore(const std::string& planPath) {
     }
 
     disconnectListeners();
+    restoredWorkspaceByPid_.clear();
 
     const auto liveMonitors = capture_live_monitors();
     auto remapped = KartaSession::remap_kartas_to_monitors(*parsed, liveMonitors);
@@ -421,6 +433,7 @@ bool SessionController::finishRestore() {
     }
 
     pending_.clear();
+    restoredWorkspaceByPid_.clear();
     focusedMonitorId_ = -1;
     spdlog::info("session_restore: finished matched={}/{}", prog.matchedSlots, prog.totalSlots);
     return true;
@@ -431,6 +444,7 @@ void SessionController::cancelRestore() {
         return;
     disconnectListeners();
     pending_.clear();
+    restoredWorkspaceByPid_.clear();
     focusedMonitorId_ = -1;
     kartaRepository().finishRestoreHold();
     spdlog::info("session_restore: cancelled");
@@ -439,6 +453,7 @@ void SessionController::cancelRestore() {
 void SessionController::shutdown() {
     disconnectListeners();
     pending_.clear();
+    restoredWorkspaceByPid_.clear();
     focusedMonitorId_ = -1;
     if (kartaRepositorySlot().hasInstance() && kartaRepository().restoreHold())
         kartaRepository().setRestoreHold(false);
@@ -492,8 +507,11 @@ KartaSession::WindowCandidate SessionController::buildCandidate(PHLWINDOW window
     cand.initialAppId = window->metadata().initialAppID();
     cand.title = window->metadata().title();
     cand.initialTitle = window->metadata().initialTitle();
+    const auto traits = window->backend().traits();
     cand.currentWorkspaceId = static_cast<int>(KartaCore::HyprlandRuntime::windowWorkspaceId(window));
     cand.floating = window->isFloating();
+    cand.dialogLike = traits.modal || traits.transient || traits.suggestsFloat ||
+                      window->backend().parent() != nullptr || cand.floating;
     return cand;
 }
 
@@ -583,10 +601,14 @@ void SessionController::applyAssignment(PHLWINDOW window, const KartaSession::Sl
         return;
 
     const auto targetWorkspace = ensureTargetWorkspace(assignment);
-    if (targetWorkspace && window->m_workspace != targetWorkspace) {
-        Desktop::globalWindowController()->moveWindowToWorkspace(window, targetWorkspace);
-        if (!assignment.special && assignment.workspaceId > 0)
-            kartaRepository().promoteWorkspace(static_cast<WORKSPACEID>(assignment.workspaceId));
+    if (targetWorkspace) {
+        if (window->m_workspace != targetWorkspace) {
+            Desktop::globalWindowController()->moveWindowToWorkspace(window, targetWorkspace);
+            if (!assignment.special && assignment.workspaceId > 0)
+                kartaRepository().promoteWorkspace(static_cast<WORKSPACEID>(assignment.workspaceId));
+        }
+        if (const auto pid = window->backend().pid(); pid > 0)
+            restoredWorkspaceByPid_[pid] = targetWorkspace;
     }
 
     if (assignment.floating) {
@@ -627,6 +649,32 @@ void SessionController::handleWindowOpened(PHLWINDOW window) {
                      assigned->workspaceId,
                      static_cast<int>(assigned->tier),
                      cand.appId);
+    } else {
+        // Co-locate unmatched modal/transient/child dialogs (e.g. KiCad "File Open Warning"
+        // or "Auto-Save Recovery") onto their parent's restored workspace so they are never
+        // stranded invisibly on another workspace while blocking their parent window.
+        PHLWORKSPACE dialogWs = nullptr;
+        if (const auto parent = window->backend().parent(); parent && parent->m_workspace)
+            dialogWs = parent->m_workspace;
+        if (!dialogWs && !cand.restoreToken.empty()) {
+            if (const auto target = pending_.dialog_target_for_token(cand.restoreToken))
+                dialogWs = ensureTargetWorkspace(*target);
+        }
+        if (!dialogWs) {
+            if (const auto pid = window->backend().pid(); pid > 0) {
+                if (const auto it = restoredWorkspaceByPid_.find(pid); it != restoredWorkspaceByPid_.end())
+                    dialogWs = it->second;
+            }
+        }
+        if (dialogWs && window->m_workspace != dialogWs) {
+            Desktop::globalWindowController()->moveWindowToWorkspace(window, dialogWs);
+            spdlog::info("session_restore: co-located dialog window={} pid={} ws={} app='{}' title='{}'",
+                         static_cast<const void*>(window.get()),
+                         static_cast<int64_t>(window->backend().pid()),
+                         static_cast<int>(KartaCore::HyprlandRuntime::workspaceId(dialogWs)),
+                         cand.appId,
+                         cand.title);
+        }
     }
     handlingEvent_ = false;
 }

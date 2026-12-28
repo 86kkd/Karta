@@ -7,12 +7,14 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
+import getpass
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -86,6 +88,26 @@ TERMINAL_CLASSES = {
 
 SHELL_NAMES = {"fish", "zsh", "bash", "sh", "nu", "elvish", "dash", "ash", "tcsh", "csh"}
 TERMINAL_HELPER_NAMES = {"kitten", "utempter", "gnome-pty-helper"}
+KICAD_CLASSES = {
+    "org.kicad.kicad",
+    "kicad",
+    "org.kicad.eeschema",
+    "eeschema",
+    "org.kicad.pcbnew",
+    "pcbnew",
+}
+KICAD_DIALOG_TITLES = {
+    "file open warning",
+    "load schematic",
+    "auto-save recovery",
+    "kicad error",
+    "kicad schematic editor error",
+    "kicad pcb editor error",
+    "confirm",
+    "confirmation",
+    "warning",
+    "error",
+}
 UUID_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
 
 
@@ -363,36 +385,225 @@ def inspect_terminal_process(tree: ProcTree, term_pid: int, title: str) -> dict[
     return info
 
 
-def detect_kicad_launch(cwd: str, title: str) -> dict[str, Any] | None:
-    if not cwd or not Path(cwd).is_dir():
+def is_kicad_transient_dialog(app_id: str, title: str) -> bool:
+    if app_id.strip().lower() not in KICAD_CLASSES:
+        return False
+    return title.strip().lower() in KICAD_DIALOG_TITLES
+
+
+def resolve_kicad_project_dir(cwd: str, cmdline: list[str] | None = None) -> Path | None:
+    if cwd and Path(cwd).is_dir():
+        return Path(cwd)
+    if cmdline:
+        for arg in cmdline[1:]:
+            p = Path(arg)
+            if p.suffix.lower() in {".kicad_pro", ".kicad_sch", ".kicad_pcb"} and p.parent.is_dir():
+                return p.parent
+    return None
+
+
+def detect_kicad_launch(
+    cwd: str,
+    title: str,
+    app_lower: str = "",
+    cmdline: list[str] | None = None,
+) -> dict[str, Any] | None:
+    cwd_path = resolve_kicad_project_dir(cwd, cmdline)
+    if cwd_path is None:
         return None
-    cwd_path = Path(cwd)
-    # Typical titles: "bms_v2 — KiCad 10.0", "bms_v2 — Schematic Editor", "bms_v2 — PCB Editor"
-    parts = [p.strip() for p in re.split(r"\s+[—-]\s+", title, maxsplit=1)]
-    project = parts[0] if parts else ""
+    cwd_str = str(cwd_path)
+
+    # Typical titles:
+    # - "bms_v2 — KiCad 10.0"
+    # - "bms_v2 — Schematic Editor"
+    # - "*01_MCU_USB [HSLink_Iso/1. MCU & USB Host] — Schematic Editor"
+    # - "HSLink_Iso — PCB Editor"
+    parts = [p.strip() for p in re.split(r"\s+[—–-]\s+", title, maxsplit=1)]
+    raw_left = parts[0].lstrip("*").strip() if parts else ""
     role = parts[1].lower() if len(parts) > 1 else ""
 
-    def find_file(ext: str) -> Path | None:
-        if project:
-            direct = cwd_path / f"{project}{ext}"
+    bracket_root = ""
+    bracket_match = re.search(r"\[([^\[\]]+)\]", raw_left)
+    if bracket_match:
+        bracket_root = bracket_match.group(1).split("/", 1)[0].strip()
+        raw_left = raw_left[: bracket_match.start()].strip()
+
+    is_schematic = "schematic" in role or app_lower in {"org.kicad.eeschema", "eeschema"}
+    is_pcb = "pcb" in role or app_lower in {"org.kicad.pcbnew", "pcbnew"}
+
+    def find_file(ext: str, preferred_stems: list[str]) -> Path | None:
+        for stem in preferred_stems:
+            if not stem or stem.lower() == "untitled":
+                continue
+            direct = cwd_path / f"{stem}{ext}"
             if direct.is_file():
                 return direct
         matches = sorted(cwd_path.glob(f"*{ext}"))
         return matches[0] if matches else None
 
-    if "schematic" in role:
-        sch = find_file(".kicad_sch")
-        if sch and shutil.which("eeschema"):
-            return {"mode": "per_window", "argv": ["eeschema", str(sch)], "cwd": cwd, "kind": "kicad_schematic"}
-    if "pcb" in role:
-        pcb = find_file(".kicad_pcb")
-        if pcb and shutil.which("pcbnew"):
-            return {"mode": "per_window", "argv": ["pcbnew", str(pcb)], "cwd": cwd, "kind": "kicad_pcb"}
+    pro = find_file(".kicad_pro", [bracket_root, raw_left])
+    root_stem = pro.stem if pro else (bracket_root or raw_left)
 
-    pro = find_file(".kicad_pro")
+    # Always prefer the project's root schematic (`<pro>.kicad_sch`) over a
+    # hierarchical sub-sheet (e.g. `01_MCU_USB.kicad_sch`), because launching
+    # a sub-sheet directly in standalone eeschema breaks hierarchy and triggers
+    # modal recovery/load warnings.
+    if is_schematic:
+        sch = find_file(".kicad_sch", [root_stem, bracket_root, raw_left])
+        if sch and shutil.which("eeschema"):
+            return {"mode": "per_window", "argv": ["eeschema", str(sch)], "cwd": cwd_str, "kind": "kicad_schematic"}
+    if is_pcb:
+        pcb = find_file(".kicad_pcb", [root_stem, bracket_root, raw_left])
+        if pcb and shutil.which("pcbnew"):
+            return {"mode": "per_window", "argv": ["pcbnew", str(pcb)], "cwd": cwd_str, "kind": "kicad_pcb"}
+
     if pro:
-        return {"mode": "per_window", "argv": ["kicad", str(pro)], "cwd": cwd, "kind": "kicad_project"}
-    return {"mode": "per_window", "argv": ["kicad"], "cwd": cwd, "kind": "kicad"}
+        return {"mode": "per_window", "argv": ["kicad", str(pro)], "cwd": cwd_str, "kind": "kicad_project"}
+    return {"mode": "per_window", "argv": ["kicad"], "cwd": cwd_str, "kind": "kicad"}
+
+
+def normalize_kicad_launch_argv(argv: list[str], cwd: str) -> list[str]:
+    """Promote stale standalone sub-sheet launches to the project's root schematic when available."""
+    if len(argv) < 2:
+        return argv
+    binary = Path(argv[0]).name.lower()
+    if binary != "eeschema":
+        return argv
+    target = Path(argv[1])
+    if target.suffix.lower() != ".kicad_sch":
+        return argv
+    parent = target.parent if target.parent.is_dir() else (Path(cwd) if cwd and Path(cwd).is_dir() else None)
+    if parent is None:
+        return argv
+    # If `<target.stem>.kicad_pro` does not exist, this `.kicad_sch` is likely a
+    # hierarchical sub-sheet; prefer `<pro.stem>.kicad_sch` when a project file exists.
+    if (parent / f"{target.stem}.kicad_pro").is_file():
+        return argv
+    pros = sorted(parent.glob("*.kicad_pro"))
+    for pro in pros:
+        root_sch = parent / f"{pro.stem}.kicad_sch"
+        if root_sch.is_file():
+            return [argv[0], str(root_sch), *argv[2:]]
+    return argv
+
+
+def kicad_launch_dedup_key(argv: list[str], cwd: str) -> tuple[str, str] | None:
+    if len(argv) < 2:
+        return None
+    binary = Path(argv[0]).name.lower()
+    if binary not in {"kicad", "eeschema", "pcbnew"}:
+        return None
+    normalized = normalize_kicad_launch_argv(argv, cwd)
+    try:
+        resolved = str(Path(normalized[1]).resolve())
+    except OSError:
+        resolved = str(Path(normalized[1]))
+    return (binary, resolved)
+
+
+def collect_skipped_restore_slots(doc: dict[str, Any]) -> set[str]:
+    """Return slot IDs that should be omitted from both the restore plan and launch queue."""
+    skipped: set[str] = set()
+    kicad_by_key: dict[tuple[str, str], list[tuple[str, bool]]] = {}
+
+    for _ws_id, _is_float, slot in iter_all_slots(doc):
+        slot_id = str(slot.get("slotId") or "")
+        launch = slot.get("launch") or {}
+        if launch.get("mode") == "ignore":
+            skipped.add(slot_id)
+            continue
+        app_id = str(slot.get("appId") or slot.get("initialAppId") or "")
+        title = str(slot.get("title") or "")
+        if is_kicad_transient_dialog(app_id, title):
+            skipped.add(slot_id)
+            continue
+        argv = [str(x) for x in launch.get("argv", []) if x]
+        key = kicad_launch_dedup_key(argv, str(launch.get("cwd") or ""))
+        if key is not None:
+            is_placeholder = title.strip().lower().startswith("untitled [unsaved]")
+            kicad_by_key.setdefault(key, []).append((slot_id, is_placeholder))
+
+    for entries in kicad_by_key.values():
+        if len(entries) <= 1:
+            continue
+        # Prefer keeping a non-placeholder slot over a stuck "untitled [Unsaved]" duplicate.
+        keep = next((sid for sid, placeholder in entries if not placeholder), entries[0][0])
+        for sid, _placeholder in entries:
+            if sid != keep:
+                skipped.add(sid)
+
+    return skipped
+
+
+def clean_stale_kicad_lockfiles(
+    launches: list[tuple[str, list[str], str]],
+    tree: ProcTree | None = None,
+    hostname: str | None = None,
+    username: str | None = None,
+) -> list[Path]:
+    """Remove stale local KiCad ~*.lck files when no live local KiCad process holds that project."""
+    proc_tree = tree if tree is not None else ProcTree()
+    local_host = hostname if hostname is not None else socket.gethostname()
+    local_user = username if username is not None else getpass.getuser()
+
+    live_kicad_dirs: set[Path] = set()
+    for proc in proc_tree.procs.values():
+        if basename_cmd(proc) not in {"kicad", "eeschema", "pcbnew"}:
+            continue
+        if proc.cwd and Path(proc.cwd).is_dir():
+            try:
+                live_kicad_dirs.add(Path(proc.cwd).resolve())
+            except OSError:
+                pass
+        for arg in proc.cmdline[1:]:
+            p = Path(arg)
+            if p.suffix.lower() in {".kicad_pro", ".kicad_sch", ".kicad_pcb"} and p.parent.is_dir():
+                try:
+                    live_kicad_dirs.add(p.parent.resolve())
+                except OSError:
+                    pass
+
+    removed: list[Path] = []
+    seen_locks: set[Path] = set()
+    for _slot_id, argv, _cwd in launches:
+        if len(argv) < 2:
+            continue
+        binary = Path(argv[0]).name.lower()
+        if binary not in {"kicad", "eeschema", "pcbnew"}:
+            continue
+        target = Path(argv[1])
+        if not target.parent.is_dir():
+            continue
+        try:
+            proj_dir = target.parent.resolve()
+        except OSError:
+            continue
+        if proj_dir in live_kicad_dirs:
+            continue
+
+        candidates = [proj_dir / f"~{target.name}.lck"]
+        if target.suffix.lower() in {".kicad_sch", ".kicad_pcb"}:
+            candidates.append(proj_dir / f"~{target.stem}.kicad_pro.lck")
+
+        for lck in candidates:
+            if lck in seen_locks or not lck.is_file():
+                continue
+            seen_locks.add(lck)
+            try:
+                meta = json.loads(lck.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict):
+                continue
+            if meta.get("hostname") != local_host or meta.get("username") != local_user:
+                continue
+            try:
+                lck.unlink()
+                removed.append(lck)
+            except OSError:
+                continue
+
+    return removed
 
 
 def find_wps_recent_file(title: str) -> str | None:
@@ -450,10 +661,12 @@ def classify_window_launch(
             "multiplexer": term_info.get("multiplexer"),
         }
 
-    # KiCad multi-window projects
-    if app_lower == "org.kicad.kicad" or app_lower == "kicad":
+    # KiCad multi-window projects & standalone editors (ignore transient modal dialogs)
+    if is_kicad_transient_dialog(app_lower, title):
+        return {"mode": "ignore", "reason": "kicad_dialog"}
+    if app_lower in KICAD_CLASSES:
         cwd = proc.cwd if proc else ""
-        kicad_spec = detect_kicad_launch(cwd, title)
+        kicad_spec = detect_kicad_launch(cwd, title, app_lower=app_lower, cmdline=proc.cmdline if proc else None)
         if kicad_spec:
             return kicad_spec
 
@@ -565,7 +778,8 @@ def rotate_history(session_path: Path, keep: int, suffix: str = "") -> Path | No
     return dest
 
 
-def generate_restore_plan_text(doc: dict[str, Any]) -> str:
+def generate_restore_plan_text(doc: dict[str, Any], skipped_slots: set[str] | None = None) -> str:
+    skip_ids = skipped_slots if skipped_slots is not None else collect_skipped_restore_slots(doc)
     lines: list[str] = [
         f"KARTA_SESSION_PLAN {int(doc.get('version', SCHEMA_VERSION))}",
         f"ACTIVE_KARTA {int(doc.get('activeKartaId', -1))}",
@@ -600,7 +814,7 @@ def generate_restore_plan_text(doc: dict[str, Any]) -> str:
                     f"{int(st.get('activeWindowIndex', 0))}"
                 )
                 for w in st.get("windows", []):
-                    if (w.get("launch") or {}).get("mode") == "ignore":
+                    if (w.get("launch") or {}).get("mode") == "ignore" or str(w.get("slotId") or "") in skip_ids:
                         continue
                     lines.append(
                         f"SLOT {escape_plan_field(str(w['slotId']))} "
@@ -616,7 +830,7 @@ def generate_restore_plan_text(doc: dict[str, Any]) -> str:
                         lines.append(f"MARK {escape_plan_field(str(mark))}")
 
     for fw in doc.get("floatingWindows", []):
-        if (fw.get("launch") or {}).get("mode") == "ignore":
+        if (fw.get("launch") or {}).get("mode") == "ignore" or str(fw.get("slotId") or "") in skip_ids:
             continue
         box = fw.get("box", {})
         lines.append(
@@ -1042,25 +1256,29 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     per_window_launches: list[tuple[str, list[str], str]] = []
     slot_meta: dict[str, dict[str, Any]] = {}
     failures_by_slot: dict[str, dict[str, Any]] = {}
+    skipped_slot_ids = collect_skipped_restore_slots(doc)
     skipped_slots = 0
 
     for ws_id, _is_float, slot in iter_all_slots(doc):
         slot_id = str(slot["slotId"])
         launch = slot.get("launch") or {}
         mode = str(launch.get("mode") or "")
-        if mode == "ignore":
+        if mode == "ignore" or slot_id in skipped_slot_ids:
             skipped_slots += 1
             continue
 
         unseen = is_unseen_app_launch(slot, cfg)
+        raw_argv = [str(x) for x in launch.get("argv", []) if x]
+        cwd_val = safe_cwd(launch.get("cwd"))
+        normalized_argv = normalize_kicad_launch_argv(raw_argv, cwd_val)
         meta = {
             "slotId": slot_id,
             "workspaceId": ws_id,
             "appId": str(slot.get("appId") or slot.get("initialAppId") or ""),
             "title": str(slot.get("title") or ""),
             "mode": mode or "manual",
-            "argv": [str(x) for x in launch.get("argv", []) if x],
-            "cwd": safe_cwd(launch.get("cwd")),
+            "argv": normalized_argv,
+            "cwd": cwd_val,
             "unseen": unseen,
         }
         slot_meta[slot_id] = meta
@@ -1136,7 +1354,7 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         except Exception:
             pass
 
-    plan_text = generate_restore_plan_text(doc)
+    plan_text = generate_restore_plan_text(doc, skipped_slot_ids)
     with tempfile.NamedTemporaryFile(prefix="karta-plan-", suffix=".plan", mode="w", encoding="utf-8", delete=False) as tf:
         tf.write(plan_text)
         plan_path = Path(tf.name)
@@ -1146,6 +1364,13 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     restore_started = False
     spawned_procs: dict[str, subprocess.Popen[Any]] = {}
     try:
+        removed_locks = clean_stale_kicad_lockfiles(per_window_launches)
+        if removed_locks:
+            print(
+                f"karta-session: removed {len(removed_locks)} stale KiCad lockfile(s) before restore",
+                file=sys.stderr,
+            )
+
         hypr.eval_lua(f"hl.plugin.karta.begin_session_restore({lua_quote(str(plan_path))})")
         restore_started = True
 

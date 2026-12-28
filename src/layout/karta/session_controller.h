@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <sys/types.h>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <hyprland/src/desktop/DesktopTypes.hpp>
@@ -49,9 +51,10 @@ class SessionController {
     void reprojectWorkspaces(const std::unordered_set<int>& workspaceIds) const;
     PHLWINDOW findLiveWindowByKey(uintptr_t windowKey) const;
 
-    KartaSession::PendingRestoreState pending_;
-    int                               focusedMonitorId_ = -1;
-    bool                              handlingEvent_ = false;
+    KartaSession::PendingRestoreState           pending_;
+    std::unordered_map<pid_t, PHLWORKSPACE>     restoredWorkspaceByPid_;
+    int                                         focusedMonitorId_ = -1;
+    bool                                        handlingEvent_ = false;
     CHyprSignalListener               windowOpen_;
     CHyprSignalListener               windowTitle_;
     CHyprSignalListener               windowClose_;

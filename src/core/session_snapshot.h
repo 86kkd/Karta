@@ -130,6 +130,7 @@ struct WindowCandidate {
     std::string initialTitle;
     int         currentWorkspaceId = -1;
     bool        floating = false;
+    bool        dialogLike = false;
 };
 
 struct SlotAssignment {
@@ -184,6 +185,7 @@ class PendingRestoreState {
     std::vector<std::string> unmatched_slot_ids() const;
 
     std::optional<SlotAssignment> match_window(const WindowCandidate& candidate);
+    std::optional<SlotAssignment> dialog_target_for_token(const std::string& restoreToken) const;
     std::vector<TitleRematchEntry> rematch_on_title_change(const WindowCandidate& candidate);
     void forget_window(uintptr_t windowKey);
 
