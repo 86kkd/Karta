@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "title_settle_sec": 3.5,
     "launch_stagger_ms": 120,
     "resume_ai_clis": True,
+    "codex_resume_retries": 4,
+    "codex_retry_delay_sec": 3.0,
     "auto_run_commands": [],
     "ignore_classes": [
         "rofi",
@@ -109,6 +113,9 @@ KICAD_DIALOG_TITLES = {
     "error",
 }
 UUID_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+FULL_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+CODEX_TITLE_PREFIX_RE = re.compile(r"^[\s\u2800-\u28ff●○◉•⚑✦✧*·\-]+")
+CODEX_GENERIC_TITLES = {"codex", "kitty", "alacritty", "foot", "ghostty", "wezterm", "konsole", "fish", "zsh", "bash", "sh"}
 
 
 def default_config_path() -> Path:
@@ -308,6 +315,267 @@ def detect_agy_conversation_id(pid: int) -> str | None:
     return None
 
 
+def codex_home_dir(codex_home: Path | None = None) -> Path:
+    if codex_home is not None:
+        return codex_home
+    env_home = os.environ.get("CODEX_HOME")
+    return Path(env_home).expanduser() if env_home else (Path.home() / ".codex")
+
+
+def _normalize_dir_path(path_str: str) -> str:
+    if not path_str:
+        return ""
+    try:
+        return str(Path(path_str).expanduser().resolve())
+    except OSError:
+        return os.path.normpath(os.path.expanduser(path_str))
+
+
+def extract_codex_title_name(title: str) -> str:
+    if not title:
+        return ""
+    head = title.split(" | ", 1)[0].strip()
+    head = CODEX_TITLE_PREFIX_RE.sub("", head).strip()
+    if not head:
+        return ""
+    if head.lower() in CODEX_GENERIC_TITLES or head.startswith(("~/", "/", "./")):
+        return ""
+    return head
+
+
+def extract_codex_cmd_session_id(cmdline: list[str] | None) -> str | None:
+    if not cmdline:
+        return None
+    for idx, arg in enumerate(cmdline):
+        if arg == "resume":
+            for nxt in cmdline[idx + 1 :]:
+                if nxt.startswith("-"):
+                    continue
+                if FULL_UUID_RE.match(nxt):
+                    return nxt.lower()
+                break
+        elif arg == "--session-id" and idx + 1 < len(cmdline):
+            cand = cmdline[idx + 1]
+            if FULL_UUID_RE.match(cand):
+                return cand.lower()
+    return None
+
+
+def collect_active_codex_thread_ids(tree: ProcTree | None) -> set[str]:
+    if tree is None:
+        return set()
+    active: set[str] = set()
+    for proc in tree.procs.values():
+        cmd_joined = " ".join(proc.cmdline)
+        name = basename_cmd(proc)
+        if name != "codex" and "/codex" not in proc.exe and "@openai/codex" not in cmd_joined:
+            continue
+        for target in ProcTree.open_fd_targets(proc.pid):
+            if "/thread-writer-locks/" in target and target.endswith(".lock"):
+                m = UUID_RE.search(Path(target).name)
+                if m:
+                    active.add(m.group(1).lower())
+            elif "/sessions/" in target and target.endswith(".jsonl") and "rollout-" in Path(target).name:
+                m = UUID_RE.search(Path(target).name)
+                if m:
+                    active.add(m.group(1).lower())
+    return active
+
+
+def load_codex_threads(codex_home: Path | None = None) -> list[dict[str, Any]]:
+    home = codex_home_dir(codex_home)
+    index_names: dict[str, str] = {}
+    index_path = home / "session_index.jsonl"
+    if index_path.is_file():
+        try:
+            for line in index_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                tid = str(item.get("id") or "").strip().lower()
+                tname = str(item.get("thread_name") or "").strip()
+                if tid and tname:
+                    index_names[tid] = tname
+        except OSError:
+            pass
+
+    db_path = home / "state_5.sqlite"
+    if not db_path.is_file():
+        return []
+
+    threads: list[dict[str, Any]] = []
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
+        if "id" not in cols or "cwd" not in cols:
+            return []
+        sel = [
+            "id",
+            "cwd",
+            "name" if "name" in cols else "NULL AS name",
+            "title" if "title" in cols else "NULL AS title",
+            "updated_at" if "updated_at" in cols else "0 AS updated_at",
+            "archived" if "archived" in cols else "0 AS archived",
+            "rollout_path" if "rollout_path" in cols else "NULL AS rollout_path",
+        ]
+        where = "WHERE COALESCE(archived, 0) = 0" if "archived" in cols else ""
+        order = "ORDER BY updated_at DESC" if "updated_at" in cols else ""
+        for row in conn.execute(f"SELECT {', '.join(sel)} FROM threads {where} {order}"):
+            tid = str(row[0] or "").strip().lower()
+            if not tid:
+                continue
+            raw_name = str(row[2] or "").strip() or index_names.get(tid, "")
+            threads.append(
+                {
+                    "id": tid,
+                    "cwd": str(row[1] or ""),
+                    "norm_cwd": _normalize_dir_path(str(row[1] or "")),
+                    "name": raw_name,
+                    "title": str(row[3] or "").strip(),
+                    "updated_at": int(row[4] or 0),
+                    "archived": int(row[5] or 0),
+                    "rollout_path": str(row[6] or ""),
+                }
+            )
+    except (sqlite3.Error, OSError):
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    return threads
+
+
+def codex_session_exists(session_id: str, codex_home: Path | None = None) -> bool:
+    """Return False only when Codex's local DB is readable and confirms the thread is gone."""
+    sid = session_id.strip().lower()
+    if not FULL_UUID_RE.match(sid):
+        return False
+    threads = load_codex_threads(codex_home)
+    if not threads:
+        return True
+    for th in threads:
+        if th["id"] == sid:
+            rp = th.get("rollout_path") or ""
+            if rp and not Path(rp).is_file():
+                return False
+            return True
+    return False
+
+
+def detect_codex_session_id(
+    cwd: str,
+    title: str,
+    fg_cmd: list[str] | None = None,
+    tree: ProcTree | None = None,
+    codex_home: Path | None = None,
+) -> str | None:
+    norm_cwd = _normalize_dir_path(cwd)
+    title_name = extract_codex_title_name(title)
+    cmd_uuid = extract_codex_cmd_session_id(fg_cmd)
+    active_ids = collect_active_codex_thread_ids(tree)
+    threads = load_codex_threads(codex_home)
+
+    if threads:
+        def sort_key(th: dict[str, Any]) -> tuple[int, int, int]:
+            is_active = 1 if th["id"] in active_ids else 0
+            exact_cwd = 1 if (norm_cwd and th["norm_cwd"] == norm_cwd) else 0
+            return (is_active, exact_cwd, int(th.get("updated_at") or 0))
+
+        # 1. Exact thread name + exact cwd match
+        if title_name and norm_cwd:
+            exact = [th for th in threads if th["name"] == title_name and th["norm_cwd"] == norm_cwd]
+            if exact:
+                exact.sort(key=sort_key, reverse=True)
+                return exact[0]["id"]
+
+        # 2. Exact thread name match (preferring active & related cwd)
+        if title_name:
+            by_name = [th for th in threads if th["name"] == title_name]
+            if by_name:
+                def name_key(th: dict[str, Any]) -> tuple[int, int, int]:
+                    is_active = 1 if th["id"] in active_ids else 0
+                    related_cwd = 0
+                    if norm_cwd and th["norm_cwd"]:
+                        if th["norm_cwd"] == norm_cwd:
+                            related_cwd = 2
+                        elif norm_cwd.startswith(th["norm_cwd"] + os.sep) or th["norm_cwd"].startswith(norm_cwd + os.sep):
+                            related_cwd = 1
+                    return (is_active, related_cwd, int(th.get("updated_at") or 0))
+
+                by_name.sort(key=name_key, reverse=True)
+                return by_name[0]["id"]
+
+        # 3. Single currently-open daemon thread in this exact cwd (covers unnamed sessions)
+        if active_ids and norm_cwd:
+            active_in_cwd = [th for th in threads if th["id"] in active_ids and th["norm_cwd"] == norm_cwd]
+            if len(active_in_cwd) == 1:
+                return active_in_cwd[0]["id"]
+
+        # 4. Explicit `codex resume <UUID>` on cmdline if still present in threads
+        if cmd_uuid and any(th["id"] == cmd_uuid for th in threads):
+            return cmd_uuid
+
+    return cmd_uuid
+
+
+def _parse_resume_ai_wrapper(proc: ProcInfo) -> dict[str, str] | None:
+    cmd = proc.cmdline
+    if not cmd or "resume-ai" not in cmd:
+        return None
+    idx = cmd.index("resume-ai")
+    if idx == 0 or "karta-session" not in " ".join(cmd[:idx]):
+        return None
+    rest = cmd[idx + 1 :]
+    if not rest:
+        return None
+    tool = rest[0].lower()
+    if tool not in {"codex", "agy", "pi", "claude"}:
+        return None
+    hint: dict[str, str] = {"tool": tool}
+    i = 1
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--session-id" and i + 1 < len(rest):
+            hint["session_id"] = rest[i + 1]
+            i += 2
+        elif tok == "--fallback-bin" and i + 1 < len(rest):
+            hint["binary"] = rest[i + 1]
+            i += 2
+        else:
+            i += 1
+    return hint
+
+
+def _unwrap_terminal_foreground(tree: ProcTree, fg: ProcInfo) -> tuple[ProcInfo, dict[str, str] | None]:
+    wrapper_hint = _parse_resume_ai_wrapper(fg)
+    cur = fg
+    if wrapper_hint is not None:
+        kids = [c for c in tree.child_procs(cur.pid) if basename_cmd(c) not in TERMINAL_HELPER_NAMES]
+        if kids:
+            cur = kids[0]
+    # Unwrap node wrapper (`node .../lib/node_modules/@openai/codex/bin/codex.js`) to the native binary if spawned.
+    if basename_cmd(cur) == "node" and "@openai/codex" in " ".join(cur.cmdline):
+        kids = [c for c in tree.child_procs(cur.pid) if basename_cmd(c) == "codex"]
+        if kids:
+            cur = kids[0]
+    return cur, wrapper_hint
+
+
+def _recorded_executable(fg: ProcInfo, fg_cmd: list[str]) -> str | None:
+    for cand in (fg_cmd[0] if fg_cmd else "", fg.exe):
+        if cand and Path(cand).is_absolute() and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def inspect_terminal_process(tree: ProcTree, term_pid: int, title: str) -> dict[str, Any]:
     root = tree.get(term_pid)
     info: dict[str, Any] = {
@@ -347,12 +615,15 @@ def inspect_terminal_process(tree: ProcTree, term_pid: int, title: str) -> dict[
     if not fg:
         return info
 
+    fg, wrapper_hint = _unwrap_terminal_foreground(tree, fg)
     fg_name = basename_cmd(fg)
     fg_cmd = fg.cmdline or ([fg.exe] if fg.exe else [fg.comm])
     info["foreground_cmd"] = fg_cmd
     info["foreground_name"] = fg_name
     if fg.cwd:
         info["cwd"] = fg.cwd
+
+    rec_bin = _recorded_executable(fg, fg_cmd)
 
     if fg_name == "agy":
         conv_id = detect_agy_conversation_id(fg.pid)
@@ -361,22 +632,44 @@ def inspect_terminal_process(tree: ProcTree, term_pid: int, title: str) -> dict[
             "conversation_id": conv_id,
             "cwd": info["cwd"],
         }
+        if rec_bin:
+            info["ai_session"]["binary"] = rec_bin
     elif fg_name == "pi" or "/pi-coding-agent/" in fg.exe:
         info["ai_session"] = {
             "tool": "pi",
             "cwd": info["cwd"],
         }
-    elif fg_name == "codex" or "@openai/codex" in " ".join(fg_cmd) or "/codex" in fg.exe:
+        if rec_bin:
+            info["ai_session"]["binary"] = rec_bin
+    elif (
+        fg_name == "codex"
+        or "@openai/codex" in " ".join(fg_cmd)
+        or "/codex" in fg.exe
+        or (wrapper_hint is not None and wrapper_hint.get("tool") == "codex")
+    ):
+        session_id = detect_codex_session_id(info["cwd"], title, fg_cmd=fg_cmd, tree=tree)
+        if not session_id and wrapper_hint:
+            cand = wrapper_hint.get("session_id", "")
+            if FULL_UUID_RE.match(cand):
+                session_id = cand.lower()
+        codex_bin = rec_bin if fg_name == "codex" or "@openai/codex" in " ".join(fg_cmd) or "/codex" in fg.exe else None
+        if not codex_bin and wrapper_hint:
+            codex_bin = wrapper_hint.get("binary")
         info["ai_session"] = {
             "tool": "codex",
+            "session_id": session_id,
             "cwd": info["cwd"],
             "title": title,
         }
+        if codex_bin:
+            info["ai_session"]["binary"] = codex_bin
     elif fg_name == "claude":
         info["ai_session"] = {
             "tool": "claude",
             "cwd": info["cwd"],
         }
+        if rec_bin:
+            info["ai_session"]["binary"] = rec_bin
     elif fg_name == "tmux":
         info["multiplexer"] = {"tool": "tmux", "cmdline": fg_cmd}
     elif fg_name == "zellij":
@@ -855,12 +1148,74 @@ def safe_cwd(path_str: str | None) -> str:
     return str(Path.home())
 
 
+def karta_session_self_cmd() -> str:
+    return str(Path(__file__).resolve())
+
+
+def resolve_ai_tool_binary(
+    tool: str,
+    launch: dict[str, Any] | None = None,
+    *,
+    home: Path | None = None,
+) -> str | None:
+    """Locate an AI CLI binary even when non-interactive PATH lacks fnm/nvm shims."""
+    found = shutil.which(tool)
+    if found:
+        return found
+
+    if launch:
+        ai = launch.get("ai_session")
+        candidates: list[str] = []
+        if isinstance(ai, dict) and ai.get("binary"):
+            candidates.append(str(ai["binary"]))
+        fg_cmd = launch.get("foreground_cmd")
+        if isinstance(fg_cmd, list) and fg_cmd:
+            candidates.append(str(fg_cmd[0]))
+        for cand in candidates:
+            if cand and Path(cand).is_absolute() and os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+
+    user_home = home if home is not None else Path.home()
+    direct_paths = [
+        user_home / ".local" / "bin" / tool,
+        user_home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin" / tool,
+        user_home / ".local" / "share" / "pnpm" / tool,
+        user_home / ".local" / "share" / "pnpm" / "bin" / tool,
+        user_home / ".npm-global" / "bin" / tool,
+        user_home / ".volta" / "bin" / tool,
+        user_home / ".local" / "share" / "mise" / "shims" / tool,
+        user_home / ".asdf" / "shims" / tool,
+    ]
+    for p in direct_paths:
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+
+    glob_roots = [
+        (user_home / ".local" / "share" / "fnm" / "node-versions", f"*/installation/bin/{tool}"),
+        (user_home / ".nvm" / "versions" / "node", f"*/bin/{tool}"),
+    ]
+    for base, pattern in glob_roots:
+        if not base.is_dir():
+            continue
+        for match in sorted(base.glob(pattern), reverse=True):
+            if match.is_file() and os.access(match, os.X_OK):
+                return str(match)
+
+    return None
+
+
 def build_terminal_argv(
     launch: dict[str, Any],
     cfg: dict[str, Any],
     pi_cwd_counts: Counter[str],
     include_commands: bool,
     resume_ai: bool,
+    *,
+    codex_cwd_counts: Counter[str] | None = None,
+    slot_id: str | None = None,
+    no_notify: bool = False,
+    codex_home: Path | None = None,
+    home: Path | None = None,
 ) -> list[str]:
     term = str(launch.get("terminal") or "kitty").lower()
     cwd = safe_cwd(launch.get("cwd"))
@@ -875,19 +1230,61 @@ def build_terminal_argv(
     fg_cmd = launch.get("foreground_cmd")
 
     if resume_ai and isinstance(ai, dict):
-        tool = ai.get("tool")
-        if tool == "agy" and shutil.which("agy"):
-            conv_id = ai.get("conversation_id")
-            inner_cmd = f"agy --resume {shlex.quote(conv_id)}" if conv_id else "agy"
-        elif tool == "pi" and shutil.which("pi"):
-            if pi_cwd_counts[cwd] <= 1:
-                inner_cmd = "pi --continue"
-            else:
-                inner_cmd = "pi --resume"
-        elif tool == "codex" and shutil.which("codex"):
-            inner_cmd = "codex resume"
-        elif tool == "claude" and shutil.which("claude"):
-            inner_cmd = "claude --resume"
+        tool = str(ai.get("tool") or "").lower()
+        tool_bin = resolve_ai_tool_binary(tool, launch, home=home) if tool in {"agy", "pi", "codex", "claude"} else None
+        if tool_bin:
+            cmd_token = tool if shutil.which(tool) else shlex.quote(tool_bin)
+            if tool == "agy":
+                conv_id = ai.get("conversation_id")
+                inner_cmd = f"{cmd_token} --resume {shlex.quote(str(conv_id))}" if conv_id else cmd_token
+            elif tool == "pi":
+                if pi_cwd_counts[cwd] <= 1:
+                    inner_cmd = f"{cmd_token} --continue"
+                else:
+                    inner_cmd = f"{cmd_token} --resume"
+            elif tool == "codex":
+                raw_sid = str(ai.get("session_id") or "").strip().lower()
+                if raw_sid and not codex_session_exists(raw_sid, codex_home=codex_home):
+                    raw_sid = ""
+                if not raw_sid:
+                    detected = detect_codex_session_id(
+                        cwd,
+                        str(ai.get("title") or ""),
+                        fg_cmd=fg_cmd if isinstance(fg_cmd, list) else None,
+                        codex_home=codex_home,
+                    )
+                    if detected and codex_session_exists(detected, codex_home=codex_home):
+                        raw_sid = detected
+
+                resume_parts = [karta_session_self_cmd(), "resume-ai", "codex"]
+                if raw_sid:
+                    resume_parts.extend(["--session-id", raw_sid])
+                elif (codex_cwd_counts[cwd] if codex_cwd_counts is not None else 1) <= 1:
+                    resume_parts.append("--last")
+                fallback_bin = tool_bin
+                if fallback_bin.startswith(("/run/", "/tmp/")):
+                    for cand in (
+                        str(ai.get("binary") or ""),
+                        str(fg_cmd[0]) if isinstance(fg_cmd, list) and fg_cmd else "",
+                    ):
+                        if (
+                            cand
+                            and Path(cand).is_absolute()
+                            and not cand.startswith(("/run/", "/tmp/"))
+                            and os.path.isfile(cand)
+                            and os.access(cand, os.X_OK)
+                        ):
+                            fallback_bin = cand
+                            break
+                if Path(fallback_bin).is_absolute():
+                    resume_parts.extend(["--fallback-bin", fallback_bin])
+                if slot_id:
+                    resume_parts.extend(["--slot-id", slot_id])
+                if no_notify:
+                    resume_parts.append("--no-notify")
+                inner_cmd = " ".join(shlex.quote(p) for p in resume_parts)
+            elif tool == "claude":
+                inner_cmd = f"{cmd_token} --resume"
     elif isinstance(mux, dict) and mux.get("cmdline"):
         inner_cmd = " ".join(shlex.quote(str(a)) for a in mux["cmdline"])
     elif isinstance(fg_cmd, list) and fg_cmd:
@@ -1137,7 +1534,7 @@ def cmd_inspect(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                         detail = f"cwd={launch.get('cwd')}"
                         ai = launch.get("ai_session")
                         if isinstance(ai, dict):
-                            cid = ai.get("conversation_id")
+                            cid = ai.get("conversation_id") or ai.get("session_id")
                             detail += f" ai={ai.get('tool')}" + (f":{cid[:8]}" if cid else "")
                         elif launch.get("foreground_cmd"):
                             detail += f" fg={' '.join(launch['foreground_cmd'])[:40]}"
@@ -1240,15 +1637,20 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     resume_ai = bool(cfg.get("resume_ai_clis", True)) and not args.no_ai_resume
     include_commands = bool(args.include_commands)
 
-    # Count `pi` sessions per cwd so multiple `pi` instances in the same directory
-    # do not collide on `--continue`.
+    # Count `pi` and `codex` sessions per cwd so multiple instances in the same
+    # directory without exact IDs do not collide on `--continue` / `--last`.
     pi_cwd_counts: Counter[str] = Counter()
+    codex_cwd_counts: Counter[str] = Counter()
     for _ws_id, _is_float, slot in iter_all_slots(doc):
         launch = slot.get("launch") or {}
         if launch.get("mode") == "terminal":
             ai = launch.get("ai_session")
-            if isinstance(ai, dict) and ai.get("tool") == "pi":
-                pi_cwd_counts[safe_cwd(launch.get("cwd"))] += 1
+            if isinstance(ai, dict):
+                tool = ai.get("tool")
+                if tool == "pi":
+                    pi_cwd_counts[safe_cwd(launch.get("cwd"))] += 1
+                elif tool == "codex":
+                    codex_cwd_counts[safe_cwd(launch.get("cwd"))] += 1
 
     # Build launch queue: singletons first (so Firefox/Electron get head start),
     # then per-window apps with KARTA_RESTORE_TOKEN.
@@ -1307,7 +1709,16 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                     "detail": "singleton app had no launchable binary",
                 }
         elif mode == "terminal":
-            argv = build_terminal_argv(launch, cfg, pi_cwd_counts, include_commands, resume_ai)
+            argv = build_terminal_argv(
+                launch,
+                cfg,
+                pi_cwd_counts,
+                include_commands,
+                resume_ai,
+                codex_cwd_counts=codex_cwd_counts,
+                slot_id=slot_id,
+                no_notify=bool(args.no_notify),
+            )
             meta["argv"] = argv
             per_window_launches.append((slot_id, argv, meta["cwd"]))
         elif mode == "per_window":
@@ -1651,6 +2062,180 @@ def cmd_prompt(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return 0
 
 
+def _record_ai_resume_failure(
+    cfg: dict[str, Any],
+    *,
+    tool: str,
+    slot_id: str,
+    argv: list[str],
+    cwd: str,
+    reason: str,
+    detail: str,
+    instance: str | None,
+    no_notify: bool,
+) -> None:
+    log_path = failure_log_path(cfg)
+    failure = {
+        "slotId": slot_id or tool,
+        "workspaceId": -1,
+        "appId": tool,
+        "title": Path(cwd).name if cwd else tool,
+        "mode": "terminal",
+        "argv": argv,
+        "cwd": cwd,
+        "unseen": False,
+        "reason": reason,
+        "detail": detail,
+    }
+    try:
+        append_restore_failure_log(log_path, default_session_path(cfg), 0, 1, [failure])
+    except OSError:
+        pass
+    if not no_notify:
+        try:
+            hypr = HyprClient(instance)
+            hypr_notify(
+                hypr,
+                HYPR_ICON_WARNING,
+                12000,
+                HYPR_COLOR_WARN,
+                f"[karta-session] {tool} 会话恢复失败 ({Path(cwd).name or cwd}): {detail} — 详情见 {log_path}",
+            )
+        except Exception:
+            pass
+
+
+def cmd_resume_ai(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    tool = str(args.tool).lower()
+    cwd = os.getcwd()
+    slot_id = str(args.slot_id or tool)
+    max_attempts = max(1, int(args.max_attempts if args.max_attempts is not None else cfg.get("codex_resume_retries", 4)))
+    base_delay = max(0.0, float(args.retry_delay if args.retry_delay is not None else cfg.get("codex_retry_delay_sec", 3.0)))
+    startup_window = max(1.0, float(args.startup_window))
+
+    # Resolve inside the interactive shell environment (where fnm/nvm PATH is active),
+    # falling back to the saved absolute executable path if PATH still lacks it.
+    exe = shutil.which(tool)
+    if not exe and args.fallback_bin and os.path.isfile(args.fallback_bin) and os.access(args.fallback_bin, os.X_OK):
+        exe = args.fallback_bin
+    if not exe:
+        exe = resolve_ai_tool_binary(tool)
+    if not exe:
+        msg = f"could not locate `{tool}` executable in PATH or version manager dirs"
+        print(f"\033[31m[karta-session] {msg}\033[0m", file=sys.stderr)
+        _record_ai_resume_failure(
+            cfg,
+            tool=tool,
+            slot_id=slot_id,
+            argv=[tool],
+            cwd=cwd,
+            reason="binary_not_found",
+            detail=msg,
+            instance=args.instance,
+            no_notify=bool(args.no_notify),
+        )
+        return 127
+
+    current_sid = str(args.session_id or "").strip().lower()
+    use_last = bool(args.last)
+    last_rc = 1
+    last_cmd: list[str] = [exe, "resume"]
+
+    for attempt in range(1, max_attempts + 1):
+        if current_sid:
+            cmd = [exe, "resume", current_sid]
+        elif use_last:
+            cmd = [exe, "resume", "--last"]
+        else:
+            cmd = [exe, "resume"]
+        last_cmd = cmd
+
+        started = time.monotonic()
+        interrupted = False
+        try:
+            proc = subprocess.Popen(cmd)
+        except OSError as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            print(f"\033[31m[karta-session] failed to start {tool}: {detail}\033[0m", file=sys.stderr)
+            _record_ai_resume_failure(
+                cfg,
+                tool=tool,
+                slot_id=slot_id,
+                argv=cmd,
+                cwd=cwd,
+                reason="spawn_failed",
+                detail=detail,
+                instance=args.instance,
+                no_notify=bool(args.no_notify),
+            )
+            return 127
+
+        try:
+            rc = proc.wait()
+        except KeyboardInterrupt:
+            interrupted = True
+            try:
+                rc = proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                rc = proc.wait()
+
+        elapsed = time.monotonic() - started
+        last_rc = rc
+
+        if rc == 0:
+            return 0
+        if interrupted or rc in (-signal.SIGINT, 130, -signal.SIGTERM, 143):
+            return 130
+        if elapsed >= startup_window:
+            # Session ran long enough to have started normally; do not auto-relaunch on later exit.
+            return rc
+        if attempt >= max_attempts:
+            break
+
+        if current_sid and elapsed < 3.0 and not codex_session_exists(current_sid):
+            print(
+                f"\033[33m[karta-session] {tool} 会话 {current_sid[:8]} 已不存在，改为尝试恢复当前目录最近会话…\033[0m",
+                file=sys.stderr,
+                flush=True,
+            )
+            current_sid = ""
+            use_last = True
+
+        delay = (base_delay + (attempt - 1)) if base_delay > 0 else 0.0
+        print(
+            f"\033[33m[karta-session] {tool} 启动失败 (exit {rc}, {elapsed:.1f}s)，"
+            f"可能代理/网络或 daemon 尚未就绪，{delay:.0f}s 后重试 ({attempt + 1}/{max_attempts})… (按 Ctrl+C 取消)\033[0m",
+            file=sys.stderr,
+            flush=True,
+        )
+        if delay > 0:
+            try:
+                time.sleep(delay)
+            except KeyboardInterrupt:
+                return 130
+
+    manual_hint = " ".join(shlex.quote(p) for p in [tool, *last_cmd[1:]])
+    detail = f"exited with code {last_rc} after {max_attempts} attempt(s)"
+    print(
+        f"\033[31m[karta-session] {tool} 自动恢复失败 ({detail})，可稍后手动运行: {manual_hint}\033[0m",
+        file=sys.stderr,
+        flush=True,
+    )
+    _record_ai_resume_failure(
+        cfg,
+        tool=tool,
+        slot_id=slot_id,
+        argv=last_cmd,
+        cwd=cwd,
+        reason="ai_resume_failed",
+        detail=detail,
+        instance=args.instance,
+        no_notify=bool(args.no_notify),
+    )
+    return last_rc if last_rc != 0 else 1
+
+
 def cmd_reboot(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     save_args = argparse.Namespace(
         instance=args.instance,
@@ -1710,6 +2295,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list", help="List latest and historical session snapshots")
 
+    p_resume_ai = sub.add_parser("resume-ai", help="Run an AI CLI resume with cold-boot retry and failure reporting")
+    p_resume_ai.add_argument("tool", choices=["codex"], help="AI CLI tool to resume")
+    p_resume_ai.add_argument("--session-id", default=None, help="Exact session UUID to resume")
+    p_resume_ai.add_argument("--last", action="store_true", help="Resume the most recent session in cwd")
+    p_resume_ai.add_argument("--fallback-bin", default=None, help="Fallback executable path if PATH lacks the tool")
+    p_resume_ai.add_argument("--slot-id", default=None, help="Karta session slot id for failure logging")
+    p_resume_ai.add_argument("--max-attempts", type=int, default=None, help="Maximum startup attempts before giving up")
+    p_resume_ai.add_argument("--retry-delay", type=float, default=None, help="Base delay in seconds between retries")
+    p_resume_ai.add_argument("--startup-window", type=float, default=60.0, help="Only retry exits within this many seconds")
+    p_resume_ai.add_argument("--no-notify", action="store_true", help="Disable Hyprland failure notification")
+
     p_reboot = sub.add_parser("reboot", help="Save current Karta session, then run systemctl reboot")
     p_reboot.add_argument("-o", "--output", default=None, help="Output session JSON path")
     p_reboot.add_argument("--dry-run", action="store_true", help="Save session without actually rebooting")
@@ -1728,6 +2324,7 @@ def main(argv: list[str] | None = None) -> int:
         "prompt": cmd_prompt,
         "inspect": cmd_inspect,
         "list": cmd_list,
+        "resume-ai": cmd_resume_ai,
         "reboot": cmd_reboot,
     }
     return handlers[args.command](args, cfg)
