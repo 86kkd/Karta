@@ -7,26 +7,43 @@ on:
 
 jobs:
   script-tests:
-    name: Lua, JS, and Python script checks
+    name: Lua, JS, Python, and shell script checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Lua
-        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Install Lua and Python YAML
+        run: sudo apt-get update && sudo apt-get install -y lua5.4 python3-yaml
 
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
 
-      - name: Run Lua keybind tests
-        run: lua5.4 tests/karta_keybinds_tests.lua
+      - name: Run Lua tests
+        run: |
+          lua5.4 tests/karta_keybinds_tests.lua
+          lua5.4 tests/karta_preset_tests.lua
 
-      - name: Run stack-tuner JS tests
-        run: node --test tools/stack-tuner/model.test.mjs
+      - name: Run JS tests and showcase syntax check
+        run: |
+          node --test tools/stack-tuner/model.test.mjs
+          node --check site/app.js
 
-      - name: Check Python repro scripts syntax
-        run: python3 -m py_compile scripts/*.py tools/stack-tuner/server.py
+      - name: Check shell scripts syntax
+        run: |
+          bash -n \
+            scripts/karta-try \
+            packaging/aur/PKGBUILD \
+            packaging/aur/hyprland-karta-git.install \
+            iso/scripts/build-iso.sh \
+            iso/scripts/test-iso-qemu.sh
+
+      - name: Check Python scripts syntax and run unit tests
+        run: |
+          python3 -m py_compile scripts/karta-session scripts/*.py tools/stack-tuner/server.py
+          python3 tests/test_karta_session_cli.py -v
+          python3 tests/test_karta_try.py -v
+          python3 tests/test_iso_profile.py -v
 
   cpp-build-and-tests:
     name: C++ Debug + ASan/UBSan build & logic tests
