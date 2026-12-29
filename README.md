@@ -2,27 +2,50 @@
 
 # Karta
 
-**A scrolling, card-stacking, multi-monitor workspace layout for Hyprland.**
+**A scrolling, card-stacking, multi-monitor workspace layout for Hyprland — with cross-reboot session restore.**
 
-Line up windows on endless scrolling tracks. Fan 3+ windows into overlapping cards. Switch all your monitors together on a 2D map.
+Auto-orienting scrolling lanes. Fanned 3+ window card stacks. Synchronized 2D multi-monitor workspaces with live HUD &amp; Overview. Full session restore across kernel-upgrade reboots.
 
 **English** · [简体中文](README-cn.md)
 
-[How It Works](#how-karta-works-in-30-seconds) · [Quick Start](#5-minute-quick-start) · [First 2 Minutes](#your-first-2-minutes-with-karta) · [User Guide](docs/user-guide.md) · [Architecture](docs/architecture.md)
+[Website](https://86kkd.github.io/Karta/) · [Try in 30s](#try-karta-in-30-seconds-zero-config-changes) · [4 Pillars](#how-karta-works-4-signature-pillars) · [Session Restore](#cross-reboot-session-save--restore-karta-session) · [Quick Start](#5-minute-quick-start) · [First 2 Minutes](#your-first-2-minutes-with-karta) · [User Guide](docs/user-guide.md)
 
 <br>
 
 <img src="videos/karta-showcase.gif" alt="Karta beginner dual-monitor walkthrough" width="100%">
 
-<sub>6-step dual-monitor walkthrough on Landscape (<code>auto row</code>) + Portrait (<code>auto col</code>): scrolling lanes, 3+ window card stacks, in-place swap &amp; expand, cross-monitor transfer, 2D workspace rows with centered live-thumbnail Karta Map HUD, and interactive Overview with monitor-following minimap. Full 1080p60 video: <a href="videos/karta-showcase.mp4"><code>videos/karta-showcase.mp4</code></a>.</sub>
+<sub>6-step dual-monitor walkthrough on Landscape (<code>auto row</code>) + Portrait (<code>auto col</code>): scrolling lanes, 3+ window card stacks, in-place swap &amp; expand, cross-monitor transfer, 2D workspace rows with centered live-thumbnail Karta Map HUD, and interactive Overview with monitor-following minimap. Full 1080p60 video: <a href="videos/karta-showcase.mp4"><code>videos/karta-showcase.mp4</code></a> · Interactive showcase: <a href="https://86kkd.github.io/Karta/"><code>86kkd.github.io/Karta</code></a>.</sub>
 
 </div>
 
 ---
 
-## How Karta Works (in 30 Seconds)
+## Try Karta in 30 Seconds (Zero Config Changes)
 
-Traditional tiling window managers shrink windows smaller and smaller as you open more of them. **Karta** (inspired by scrolling layouts like PaperWM and built on [hyprscroller](https://github.com/dawsers/hyprscroller)) organizes your desktop into **three simple layers**:
+Test Karta right now without touching `~/.config/hypr/` — pick the path that fits your setup:
+
+| Who you are | How to try | What happens |
+| --- | --- | --- |
+| **Already on Hyprland 0.57+** | `./scripts/karta-try` | Launches an isolated nested Hyprland sandbox (temporary dir, auto-cleaned on exit) with demo windows and an interactive cheatsheet. |
+| **Nix / NixOS user** | `nix run github:86kkd/Karta#try` | Runs the exact same zero-intrusion nested sandbox directly from the flake with `karta.so` pre-wired. |
+| **Not on Hyprland / VM / USB** | **Karta Live Showcase ISO** | Boot `karta-live-showcase-*-x86_64.iso` from [GitHub Releases](https://github.com/86kkd/Karta/releases) in QEMU/KVM, VirtualBox/VMware, or a Ventoy USB (zero disk install). |
+
+**Useful `karta-try` flags** (nested sessions default to `Ctrl + Alt` as the modifier so they don't collide with your outer `Super` bindings):
+
+```sh
+./scripts/karta-try                    # single-monitor isolated sandbox
+./scripts/karta-try --monitors dual    # landscape (auto row) + portrait (auto col) dual-monitor sandbox
+./scripts/karta-try --nav arrows       # arrow keys instead of H/J/K/L
+./scripts/karta-try --help             # all options (--mod, --size, --plugin, --build)
+```
+
+For VM / Ventoy USB boot steps (including dual-monitor QEMU testing), see [`iso/README.md`](iso/README.md). Just browsing from another OS? Explore the interactive playground at **[https://86kkd.github.io/Karta/](https://86kkd.github.io/Karta/)**.
+
+---
+
+## How Karta Works (4 Signature Pillars)
+
+Traditional tiling window managers shrink windows smaller and smaller as you open more of them. **Karta** (inspired by scrolling layouts like PaperWM and built on [hyprscroller](https://github.com/dawsers/hyprscroller)) organizes your desktop into **three visual layers** backed by **cross-reboot session persistence**:
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -54,20 +77,47 @@ Traditional tiling window managers shrink windows smaller and smaller as you ope
 └───────────────────────────────┘
 ```
 
-| Concept | Plain-English Summary |
+| Pillar | Plain-English Summary |
 | --- | --- |
-| **Scrolling lanes** | New windows open beside the active one at a comfortable size (default: 2 stacks per screen) instead of squeezing everything down. **Landscape monitors automatically scroll left/right (`row`); portrait monitors automatically scroll up/down (`col`).** |
-| **Card stacks** | Merge related windows into one stack. Once a stack has **3 or more windows**, it automatically fans into overlapping cards: the focused window takes center stage (61.8%) while background cards peek out with title labels. |
-| **2D Karta workspaces** | A **karta** binds one workspace per monitor into a single desktop page. Pages live in 2D horizontal rows: move left/right inside a row, up/down between rows, and **every monitor switches together** with a centered live-thumbnail map HUD. |
-| **Interactive Overview** | Press one key to preview your stacks and 2D kartas without resizing real windows. Browse with keys or click the live minimap; accept to jump, or cancel to return untouched. |
+| **1. Auto Landscape / Portrait Scrolling Lanes (`row` / `col`)** | New windows open beside the active one at a readable size (default: 2 stacks per screen) instead of squeezing everything down. **Landscape monitors automatically scroll left/right (`row`); portrait monitors automatically scroll up/down (`col`).** |
+| **2. 3+ Window Automatic Fanned Card Stacks** | Merge related windows into one stack. Once a stack has **3 or more windows**, it automatically fans into overlapping cards: the active window takes **61.8%** center stage while background cards peek out with **edge title labels** and depth scaling. |
+| **3. 2D Multi-Monitor Synced Workspaces + Live HUD & Overview Minimap** | A **karta** binds one workspace per monitor into a single desktop page arranged in 2D horizontal rows — **every monitor switches together** with a centered live-thumbnail **Karta Map HUD**. Press one key for read-only **Interactive Overview** with a synchronized, focus-driven minimap across monitors. |
+| **4. Cross-Reboot Session Save & Restore (`karta-session`)** | Survive Arch kernel-upgrade reboots without rebuilding your desktop by hand: remaps monitors by connector name, reconstructs 2D kartas and fanned card stacks, re-homes multi-window Firefox sessions by page title, and restores terminal `cwd` + AI coding CLIs (`agy` / `codex` / `claude` / `pi`). |
+
+---
+
+## Cross-Reboot Session Save & Restore (`karta-session`)
+
+Rolling-release Arch Linux and Hyprland users reboot regularly for kernel updates — where Linux hibernation cannot cross kernel versions and CRIU cannot restore Wayland/DRM/Vulkan handles. **`karta-session`** bridges Karta's C++ layout engine (`hl.plugin.karta.export_session` / `begin_session_restore`) with a zero-dependency Python companion CLI (`scripts/karta-session`) so your workspace comes back intact:
+
+- **Monitor-resilient 2D topology:** Remaps multi-monitor kartas by **connector name** (`DP-2`, `DP-3`, etc.), staying accurate even when DRM `monitorId` order flips across kernel upgrades.
+- **Exact layout & card stack reconstruction:** Restores `Lane → Stack → Window` ordering, 3+ window fanned card stacks, visible widths, fullsize expansion flags, floating/special windows, and named marks while pausing empty-karta recycling during restore.
+- **Firefox & singleton multi-window title re-homing:** Launches single-instance browsers once (with *Open previous windows and tabs* enabled) and dynamically sorts/swaps each window back into its saved karta and card stack as page titles finish loading.
+- **Terminals & AI coding CLIs:** Captures live shell `cwd` from `/proc` (opening safely in the saved directory without blindly re-running risky commands unless whitelisted) and resumes **`agy`**, **`codex`** (preserving thread UUID with cold-boot retry), **`claude`**, and **`pi`**, plus KiCad projects and WPS recent documents.
+- **Production guardrails:** 5-minute systemd autosave timer + pre-shutdown hook with empty-desktop / shrinkage protection, rotated snapshot history, `restore-failures.log` diagnostics, and native Hyprland overlay alerts (`hyprctl notify`).
+
+### 30-Second Session Restore Setup
+
+```sh
+# Install CLI (~/.local/bin/karta-session), 5-min autosave timer, and pre-shutdown hook
+# (AUR `hyprland-karta-git` and Nix `homeManagerModules.default` bundle these automatically)
+./examples/session/install-session-hooks.sh
+
+# Recommended before an Arch kernel-upgrade reboot:
+karta-session reboot
+```
+
+For an automatic login restore prompt (`notify-send` / `rofi` / `fuzzel` / `yad`) plus save/restore hotkeys (`Super + Ctrl + S / R`), load [`examples/session/karta-session.lua`](examples/session/karta-session.lua) in `hyprland.lua` (or set `enable_session_binds = true` in `examples/karta-preset.lua` for the hotkeys only).
+
+Read the full architecture, command reference, and Firefox notes in [**Session Restore Guide**](docs/session-restore.md) ([跨重启会话恢复指南](docs/session-restore-cn.md)).
 
 ---
 
 ## Compatibility & Names
 
-- **Target:** **Hyprland 0.57 with Lua configuration** (verified on Arch Linux Hyprland 0.57.2).
-- Because Hyprland plugins use internal compositor APIs, rebuild plugins after Hyprland upgrades (`hyprpm update`).
-- Legacy `karta:movefocus`-style dispatchers are not used in this version; call Lua functions under `hl.plugin.karta.*`.
+- **Target:** **Hyprland 0.57+ with Lua configuration (`hyprland.lua`, `hl.plugin.karta.*`)** — verified on Arch Linux Hyprland 0.57.2.
+- Because Hyprland plugins bind to internal compositor ABIs, rebuild after Hyprland upgrades (`hyprpm update`, rebuild the AUR package, or update your Nix flake input).
+- Legacy `.conf` / `karta:movefocus`-style string dispatchers are not used; call Lua functions under `hl.plugin.karta.*`.
 
 | Where | Name |
 | --- | --- |
@@ -84,21 +134,53 @@ Traditional tiling window managers shrink windows smaller and smaller as you ope
 > **Upgrading from `hyprscroller` or a manual `.so` load?** Read the
 > [migration notes](docs/user-guide.md#migrating-an-existing-installation) first.
 
-### Step 1 — Install through `hyprpm`
+### Step 1 — Install Karta
 
-Run these as your normal user inside a Hyprland session (enter your `sudo` password if prompted):
+Choose the installation channel that matches your system:
+
+#### Option 1 — `hyprpm` (Upstream Hyprland)
+
+Run as your normal user inside a Hyprland session (enter your `sudo` password if prompted):
 
 ```sh
 hyprpm update
-hyprpm add https://github.com/86kkd/karta.git
-hyprpm enable karta
+hyprpm add https://github.com/86kkd/karta.git && hyprpm enable karta
 ```
 
 > **Note:** On first use, `hyprpm update` prepares its own Hyprland header cache (it may clone Hyprland headers even if system headers are installed).
 
+#### Option 2 — AUR (Arch Linux)
+
+Install [`hyprland-karta-git`](packaging/aur/PKGBUILD) with your preferred AUR helper:
+
+```sh
+yay -S hyprland-karta-git
+# or: paru -S hyprland-karta-git
+```
+
+Installs `/usr/lib/hyprland/plugins/karta.so`, `/usr/bin/karta-session`, `/usr/bin/karta-try`, Lua presets under `/usr/share/karta/lua/`, and systemd user units for periodic session autosave.
+
+#### Option 3 — Nix Flake & Home Manager
+
+Reference `github:86kkd/Karta` (`flake.nix`) in your flake inputs and import `homeManagerModules.default`:
+
+```nix
+# flake.nix inputs:
+karta.url = "github:86kkd/Karta";
+
+# Home Manager module:
+imports = [ inputs.karta.homeManagerModules.default ];
+programs.karta = {
+  enable = true;
+  sessionRestore.enable = true;
+};
+```
+
+See [`packaging/README.md`](packaging/README.md) for complete AUR, Nix Flake (`packages.<system>.karta`, `homeManagerModules.default`), and `hyprpm.toml` ABI pin instructions.
+
 ### Step 2 — Enable Karta on startup
 
-Add the following to `~/.config/hypr/hyprland.lua` (place `layout = "karta"` after any module that sets another default layout):
+For **`hyprpm`** installs, add the following to `~/.config/hypr/hyprland.lua` (place `layout = "karta"` after any module that sets another default layout):
 
 ```lua
 hl.permission("/usr/(bin|local/bin)/hyprpm", "plugin", "allow")
@@ -119,6 +201,9 @@ hl.config({
 })
 ```
 
+- **AUR (`hyprland-karta-git`) users:** load the packaged plugin with `hl.exec_cmd("hyprctl plugin load /usr/lib/hyprland/plugins/karta.so")` inside `hl.on("hyprland.start", ...)` instead of `hyprpm reload -n`.
+- **Nix Home Manager users:** `homeManagerModules.default` wires plugin loading, `hyprland.lua`, and optional session units automatically.
+
 ### Step 3 — Add keyboard controls
 
 Karta's recommended shortcuts follow **four simple rules** so you don't have to memorize dozens of unrelated bindings:
@@ -132,11 +217,24 @@ Karta's recommended shortcuts follow **four simple rules** so you don't have to 
 
 Plus two standalone keys: **`Super + I`** = Overview, **`Super + F`** = Expand / restore stack.
 
-Choose **either** the minimal copy-paste starter below **or** the full ready-made module:
+Choose **one** of the three Lua setup options below:
 
-#### Option A — Minimal starter (copy-paste into `~/.config/hypr/hyprland.lua`)
+#### Option A — Clean 3-line Lua preset (`examples/karta-preset.lua`, recommended)
 
-Works out of the box with all core features and matches the demo video above:
+Portable, configurable, and free of personal script paths. Copy [`examples/karta-preset.lua`](examples/karta-preset.lua) to `~/.config/hypr/lua/karta-preset.lua` (on AUR, use `/usr/share/karta/lua/karta-preset.lua` directly) and call `.setup(...)` in `~/.config/hypr/hyprland.lua`:
+
+```lua
+dofile(os.getenv("HOME") .. "/.config/hypr/lua/karta-preset.lua").setup({
+    nav = "hjkl", -- or "arrows"; also supports enable_session_binds = true, layout_guard = true
+})
+```
+
+By default, `.setup()` also applies `general.layout = "karta"` and `plugin.karta.*` options (`column_default_width`, `focus_wrap`, `karta_map`) alongside numbered kartas (`Super + 1..0`) and `Super + Tab` / wheel switching.
+
+<details>
+<summary>Option B — Minimal copy-paste starter (inline in <code>hyprland.lua</code>, no extra files)</summary>
+
+Works out of the box with all core features and matches the demo video above *(prefer arrow keys? Replace `H / J / K / L` with `LEFT / DOWN / UP / RIGHT`)*:
 
 ```lua
 -- 1. Windows & physical monitors: H/J/K/L (left / down / up / right)
@@ -166,17 +264,17 @@ hl.bind("SUPER + ESCAPE", function() hl.plugin.karta.cancel_overview() end)
 hl.bind("SUPER + F", function() hl.plugin.karta.toggle_fullscreen() end)
 ```
 
-*(Prefer arrow keys? Replace `H / J / K / L` with `LEFT / DOWN / UP / RIGHT`.)*
+</details>
 
-#### Option B — Full layout module (with `master` / `dwindle` fallback)
+#### Option C — Advanced multi-layout toggle module (`examples/karta-layout.lua`)
 
-Want numbered kartas (`Super + 1..0`), `Super + Tab` / scroll-wheel workspace switching, and automatic binding restoration when you toggle back to `master` or `dwindle`? Copy [`examples/karta-layout.lua`](examples/karta-layout.lua) to `~/.config/hypr/lua/karta-layout.lua` and load it after your normal keybinds:
+Frequently toggling between `karta`, `master`, and `dwindle` (e.g., via [`examples/ChangeLayout.sh`](examples/ChangeLayout.sh)) with automatic native binding restoration? Copy [`examples/karta-layout.lua`](examples/karta-layout.lua) to `~/.config/hypr/lua/karta-layout.lua` and load it after your normal keybinds:
 
 ```lua
 dofile(os.getenv("HOME") .. "/.config/hypr/lua/karta-layout.lua")
 ```
 
-See the [User Guide](docs/user-guide.md#2-keybinding-system--ready-made-config) before adopting it so you know which native fallbacks it installs.
+See the [User Guide](docs/user-guide.md#2-keybinding-system--ready-made-config) before adopting `examples/karta-layout.lua` so you know which native fallbacks it installs when leaving `karta`.
 
 ### Step 4 — Verify everything is loaded
 
@@ -186,19 +284,20 @@ hyprctl plugin list
 hyprctl getoption general:layout
 ```
 
-You should see `karta` enabled in `hyprpm list`, `Plugin karta` in `hyprctl plugin list`, and `str: karta` as the active layout.
+You should see `Plugin karta` in `hyprctl plugin list` and `str: karta` as the active layout (and `karta` enabled in `hyprpm list` if installed via `hyprpm`).
 
 ---
 
 ## Your First 2 Minutes with Karta
 
-Once Karta is active, try these five actions in order — everything will click right away:
+Once Karta is active (or inside `./scripts/karta-try` — using `Ctrl + Alt` in place of `Super` unless `--mod SUPER` is passed), try these actions in order — everything clicks right away:
 
-1. **Open 3–4 windows and scroll:** Open a few terminals and press `Super + H / L` (or `Super + J / K` on a portrait monitor). Notice how windows keep a readable size and glide smoothly along the lane.
+1. **Open 3–4 windows and scroll:** Open a few terminals and press `Super + H / L` (or `Super + J / K` on a portrait monitor). Windows keep a readable size and glide smoothly along the lane.
 2. **Build your first card stack:** Focus the 2nd window and press `Super + Alt + H` to merge it into the 1st stack (a normal 2-window split). Focus the next window and press `Super + Alt + H` again — with **3 windows**, the stack automatically fans into **overlapping cards**! Cycle cards with `Super + J / K`.
 3. **Swap and expand:** Press `Super + Shift + L` to trade the active window with the neighbor stack in place. Press `Super + F` to expand your stack to full monitor width (you can still scroll!), then press `Super + F` again to restore.
-4. **Create a 2D karta workspace:** Press `Super + .` (right) or `Super + M` (down). Every monitor slides together into a new temporary karta (`*`) and the centered **live-thumbnail Karta Map HUD** pops up for 1.5s. Open a window to keep that page — if you leave an empty page (or close its last window and leave), Karta automatically cleans it up.
-5. **Explore with Overview:** Press `Super + I`. Move around with `Super + H / J / K / L` and `Super + N / M / , / .` (or click cells on the bottom-center minimap). Press `Super + I` (or release `Super` after navigating) to jump straight there, or `Super + Escape` to cancel safely.
+4. **Create a 2D karta workspace:** Press `Super + .` (right) or `Super + M` (down). Every monitor slides together into a new temporary karta (`*`) and the centered **live-thumbnail Karta Map HUD** pops up for 1.5s. Open a window to keep that page — leave it empty and Karta recycles it automatically.
+5. **Explore with Overview:** Press `Super + I`. Move around with `Super + H / J / K / L` and `Super + N / M / , / .` (or click cells on the minimap). Press `Super + I` (or release `Super` after navigating) to jump straight there, or `Super + Escape` to cancel safely.
+6. **Snapshot your workspace:** Run `karta-session save && karta-session inspect` to verify your 2D kartas, card stacks, and terminal directories are captured — ready for `karta-session reboot`.
 
 ---
 
@@ -208,10 +307,11 @@ Save your work before updating: replacing a layout plugin reloads it and may rep
 
 | Task | Command |
 | --- | --- |
-| Update registered plugins (also after Hyprland upgrades) | `hyprpm update` |
-| Enable / disable Karta | `hyprpm enable karta` / `hyprpm disable karta` |
+| Update `hyprpm` plugins (also after Hyprland upgrades) | `hyprpm update` |
+| Enable / disable Karta (`hyprpm`) | `hyprpm enable karta` / `hyprpm disable karta` |
 | Load enabled plugins in current session | `hyprpm reload -n` |
 | Check installed / loaded plugins | `hyprpm list` / `hyprctl plugin list` |
+| Rebuild AUR package after a Hyprland upgrade | `yay -S --rebuild hyprland-karta-git` |
 
 > **`hyprpm`** downloads, builds, and manages plugins. **`hyprctl`** controls the running compositor. You do not need `make install` or manual `hyprctl plugin load` when using `hyprpm`.
 
@@ -220,10 +320,14 @@ Save your work before updating: replacing a layout plugin reloads it and may rep
 
 - **Why did my new empty workspace disappear when I switched away?**
   That's by design! Newly created kartas stay temporary (marked with `*` on the Karta Map) until at least one window is opened or moved into them. Empty kartas are automatically recycled when you leave, keeping your 2D map tidy.
+- **Why does `./scripts/karta-try` use `Ctrl + Alt` instead of `Super`?**
+  Inside a nested Hyprland window, your outer compositor still grabs `Super`. `karta-try` defaults to `Ctrl + Alt` so both sessions stay usable; pass `--mod SUPER` if you want `Super` inside the sandbox.
+- **How do I get Firefox multi-window restore to work across reboots?**
+  Enable **Settings → General → Startup → Open previous windows and tabs** (`browser.startup.page = 3`) in Firefox. On restore, Firefox reopens its windows and `karta-session` sorts them back to their saved kartas and card stacks once page titles settle.
 - **Why aren't `karta:movefocus` dispatchers working?**
-  Hyprland 0.57 uses Lua callbacks (`hl.plugin.karta.move_focus("r")`), not string dispatchers.
+  Hyprland 0.57+ uses Lua callbacks (`hl.plugin.karta.move_focus("r")`), not string dispatchers.
 - **How do I change how many windows fit side-by-side?**
-  Set `plugin.karta.column_default_width = "3"` (any string `"1"`–`"8"`) in `hyprland.lua`, or call `hl.plugin.karta.set_window_size(3)` at runtime.
+  Set `plugin.karta.column_default_width = "3"` (any string `"1"`–`"8"`) in `hyprland.lua` (or pass `column_default_width = "3"` to `karta-preset.lua`), or call `hl.plugin.karta.set_window_size(3)` at runtime.
 - **`Headers missing` during `hyprpm add`**
   Run `hyprpm update` in an interactive terminal and complete `sudo` authentication so `hyprpm` populates its own header cache.
 - **`Failed to write plugin state`**
@@ -233,7 +337,7 @@ Save your work before updating: replacing a layout plugin reloads it and may rep
 - **Still named `hyprscroller`**
   Follow the [migration notes](docs/user-guide.md#migrating-an-existing-installation) and replace old `scroller` references with `karta`.
 - **Version or ABI mismatch**
-  Make sure your running Hyprland session matches the installed Hyprland package, run `hyprpm update`, and restart Hyprland.
+  Make sure your running Hyprland session matches the installed Hyprland package, run `hyprpm update` (or rebuild `hyprland-karta-git`), and restart Hyprland.
 
 </details>
 
@@ -241,7 +345,7 @@ Save your work before updating: replacing a layout plugin reloads it and may rep
 
 ## Learn More
 
-Read the full [**User Guide**](docs/user-guide.md) ([简体中文使用指南](docs/user-guide-cn.md)) for:
+Read the full [**User Guide**](docs/user-guide.md) ([简体中文使用指南](docs/user-guide-cn.md)), [**Session Restore Guide**](docs/session-restore.md) ([中文指南](docs/session-restore-cn.md)), or explore the [**Interactive Showcase**](https://86kkd.github.io/Karta/):
 
 - [Core concepts & mental model](docs/user-guide.md#1-core-concepts--mental-model)
 - [Complete keybinding reference & `karta-layout.lua`](docs/user-guide.md#2-keybinding-system--ready-made-config)
@@ -271,10 +375,15 @@ cmake --build Debug -j
 ctest --test-dir Debug --output-on-failure
 ```
 
-Test plugin loads safely inside a [nested Hyprland session](docs/hyprland-testing.md). Do not run `make install` over a `.so` loaded by your live desktop.
+Test plugin loads safely inside a [nested Hyprland session](docs/hyprland-testing.md) (or `./scripts/karta-try --plugin Debug/karta.so`). Do not run `make install` over a `.so` loaded by your live desktop.
 
 | Resource | Purpose |
 | --- | --- |
+| [Showcase Website](https://86kkd.github.io/Karta/) (`site/`) | Interactive 4-pillar showcase and install tabs |
+| [Session Restore Guide](docs/session-restore.md) · [中文恢复指南](docs/session-restore-cn.md) | Cross-reboot save/restore architecture and CLI reference |
+| [Packaging Guide](packaging/README.md) | AUR (`hyprland-karta-git`), Nix Flake / Home Manager, and `hyprpm` ABI pins |
+| [Live Showcase ISO Guide](iso/README.md) | Booting and building `karta-live-showcase-*-x86_64.iso` (VM / Ventoy USB) |
+| [Promo Video & Launch Playbook](docs/promo-video-script.md) | Bilingual teaser/walkthrough scripts and community launch kit |
 | [Architecture](docs/architecture.md) · [中文架构说明](docs/architecture-cn.md) | Runtime flow, ownership, and source map |
 | [Testing guide](docs/hyprland-testing.md) | Nested sessions and reproducible scenarios |
 | [Keybinding design notes](docs/keybinding-requirements.md) | Ergonomics and modifier-algebra rationale |
