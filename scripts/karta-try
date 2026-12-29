@@ -1,0 +1,966 @@
+#!/usr/bin/env bash
+# Zero-intrusion nested Hyprland 0.57 sandbox launcher for Karta.
+# Try scrolling lanes, 3+ window fanned card stacks, 2D multi-monitor workspaces,
+# and Interactive Overview in 30 seconds without touching ~/.config/hypr/.
+
+set -euo pipefail
+
+die() {
+    printf 'karta-try: error: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+Usage: karta-try [options]
+
+Launch an isolated nested Hyprland 0.57 session running Karta with a guided
+interactive walkthrough — without touching ~/.config/hypr/.
+
+Options:
+  --plugin PATH          Path to karta.so (auto-detects ./Release/karta.so,
+                         ./Debug/karta.so, /usr/lib/hyprland/plugins/karta.so)
+  --build                Build Release/karta.so via `make release` before launch
+  --monitors MODE        single | dual (default: single)
+                         `dual` creates landscape (auto row) + portrait (auto col)
+                         virtual outputs to showcase synced 2D Karta workspaces
+  --nav STYLE            hjkl | arrows (default: hjkl)
+  --mod KEY              CTRL_ALT | SUPER (default: CTRL_ALT)
+                         Defaults to CTRL + ALT inside nested sessions so chords
+                         do not collide with your outer desktop's SUPER bindings
+  --terminal APP         auto | kitty | alacritty | foot | ghostty (default: auto)
+  --size WxH             Nested window canvas size (default: 1440x900)
+  --no-tour              Skip auto-opening the walkthrough and demo windows
+  --dump-config          Print generated nested hyprland.lua to stdout and exit 0
+  -h, --help             Show this help text and exit
+
+Examples:
+  ./scripts/karta-try
+  ./scripts/karta-try --monitors dual --nav arrows
+  ./scripts/karta-try --build --mod SUPER
+  ./scripts/karta-try --dump-config --monitors dual --nav arrows
+EOF
+}
+
+lua_quote() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    printf '"%s"' "$s"
+}
+
+shell_quote() {
+    local s="$1"
+    printf "'%s'" "${s//\'/\'\\\'\'}"
+}
+
+abs_path() {
+    local target="$1"
+    if [[ "$target" == /* ]]; then
+        printf '%s' "$target"
+    else
+        printf '%s/%s' "$PWD" "${target#./}"
+    fi
+}
+
+# Locate script directory and optional repository root.
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null 2>&1; then
+    RESOLVED_SCRIPT="$(readlink -f "$SCRIPT_PATH" 2>/dev/null || printf '%s' "$SCRIPT_PATH")"
+else
+    RESOLVED_SCRIPT="$SCRIPT_PATH"
+fi
+SCRIPT_DIR="$(cd "$(dirname "$RESOLVED_SCRIPT")" && pwd)"
+REPO_ROOT=""
+if [[ -f "$SCRIPT_DIR/../CMakeLists.txt" && -d "$SCRIPT_DIR/../examples" ]]; then
+    REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
+
+# Defaults
+PLUGIN_PATH=""
+BUILD_PLUGIN=0
+MONITORS="single"
+NAV="hjkl"
+MOD_CHOICE="CTRL_ALT"
+TERMINAL="auto"
+SIZE="1440x900"
+NO_TOUR=0
+DUMP_CONFIG=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --plugin)
+            [[ $# -ge 2 ]] || die "--plugin requires a file path"
+            PLUGIN_PATH="$2"
+            shift 2
+            ;;
+        --plugin=*)
+            PLUGIN_PATH="${1#*=}"
+            [[ -n "$PLUGIN_PATH" ]] || die "--plugin requires a file path"
+            shift
+            ;;
+        --build)
+            BUILD_PLUGIN=1
+            shift
+            ;;
+        --monitors)
+            [[ $# -ge 2 ]] || die "--monitors requires single or dual"
+            MONITORS="$2"
+            shift 2
+            ;;
+        --monitors=*)
+            MONITORS="${1#*=}"
+            shift
+            ;;
+        --nav)
+            [[ $# -ge 2 ]] || die "--nav requires hjkl or arrows"
+            NAV="$2"
+            shift 2
+            ;;
+        --nav=*)
+            NAV="${1#*=}"
+            shift
+            ;;
+        --mod)
+            [[ $# -ge 2 ]] || die "--mod requires CTRL_ALT or SUPER"
+            MOD_CHOICE="$2"
+            shift 2
+            ;;
+        --mod=*)
+            MOD_CHOICE="${1#*=}"
+            shift
+            ;;
+        --terminal)
+            [[ $# -ge 2 ]] || die "--terminal requires auto, kitty, alacritty, foot, or ghostty"
+            TERMINAL="$2"
+            shift 2
+            ;;
+        --terminal=*)
+            TERMINAL="${1#*=}"
+            shift
+            ;;
+        --size)
+            [[ $# -ge 2 ]] || die "--size requires WxH (e.g. 1440x900)"
+            SIZE="$2"
+            shift 2
+            ;;
+        --size=*)
+            SIZE="${1#*=}"
+            shift
+            ;;
+        --no-tour)
+            NO_TOUR=1
+            shift
+            ;;
+        --dump-config)
+            DUMP_CONFIG=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            die "unknown option: $1 (try --help)"
+            ;;
+    esac
+done
+
+# Validate options strictly.
+case "$MONITORS" in
+    single|dual) ;;
+    *) die "invalid --monitors value '$MONITORS' (expected: single or dual)" ;;
+esac
+
+case "$NAV" in
+    hjkl|arrows) ;;
+    *) die "invalid --nav value '$NAV' (expected: hjkl or arrows)" ;;
+esac
+
+MOD_NORM="${MOD_CHOICE^^}"
+MOD_NORM="${MOD_NORM// /}"
+case "$MOD_NORM" in
+    CTRL_ALT|CTRL+ALT)
+        MOD_CHOICE="CTRL_ALT"
+        MOD_LUA="CTRL + ALT"
+        MOD_LABEL="Ctrl+Alt"
+        MOVE_LABEL="Ctrl+Alt+Shift"
+        SWAP_LABEL="Alt+Shift"
+        MON_LABEL="Ctrl+Alt+Super"
+        EXIT_LABEL="Ctrl+Alt+Shift+Q"
+        TERM_LABEL="Ctrl+Alt+Return"
+        ;;
+    SUPER)
+        MOD_CHOICE="SUPER"
+        MOD_LUA="SUPER"
+        MOD_LABEL="Super"
+        MOVE_LABEL="Super+Alt"
+        SWAP_LABEL="Super+Shift"
+        MON_LABEL="Super+Ctrl"
+        EXIT_LABEL="Super+Shift+Q"
+        TERM_LABEL="Super+Return"
+        ;;
+    *)
+        die "invalid --mod value '$MOD_CHOICE' (expected: CTRL_ALT or SUPER)"
+        ;;
+esac
+
+case "$TERMINAL" in
+    auto|kitty|alacritty|foot|ghostty) ;;
+    *) die "invalid --terminal value '$TERMINAL' (expected: auto, kitty, alacritty, foot, or ghostty)" ;;
+esac
+
+if [[ ! "$SIZE" =~ ^([1-9][0-9]*)x([1-9][0-9]*)$ ]]; then
+    die "invalid --size value '$SIZE' (expected WxH like 1440x900)"
+fi
+WIN_WIDTH="${BASH_REMATCH[1]}"
+WIN_HEIGHT="${BASH_REMATCH[2]}"
+if (( WIN_WIDTH < 320 || WIN_HEIGHT < 240 )); then
+    die "--size must be at least 320x240 (got ${WIN_WIDTH}x${WIN_HEIGHT})"
+fi
+
+# Compute dual-monitor landscape (auto row) + portrait (auto col) geometry.
+LANDSCAPE_W=$(( (WIN_WIDTH * 2) / 3 ))
+if (( LANDSCAPE_W < 640 )); then
+    LANDSCAPE_W="$WIN_WIDTH"
+fi
+LANDSCAPE_H=$(( (WIN_HEIGHT * 4) / 5 ))
+if (( LANDSCAPE_H < 480 )); then
+    LANDSCAPE_H="$WIN_HEIGHT"
+fi
+if (( LANDSCAPE_W <= LANDSCAPE_H )); then
+    LANDSCAPE_W=$(( LANDSCAPE_H + 160 ))
+fi
+PORTRAIT_W=$(( (LANDSCAPE_H * 65) / 100 ))
+if (( PORTRAIT_W < 420 )); then
+    PORTRAIT_W=420
+fi
+PORTRAIT_H="$WIN_HEIGHT"
+if (( PORTRAIT_H <= PORTRAIT_W )); then
+    PORTRAIT_H=$(( PORTRAIT_W + 220 ))
+fi
+
+if [[ "$NAV" == "hjkl" ]]; then
+    NAV_LR="H / L"
+    NAV_UD="J / K"
+    NAV_LEFT="H"
+    NAV_ALL="H / J / K / L"
+else
+    NAV_LR="Left / Right"
+    NAV_UD="Down / Up"
+    NAV_LEFT="Left"
+    NAV_ALL="Left / Down / Up / Right"
+fi
+
+detect_terminal() {
+    if [[ "$TERMINAL" != "auto" ]]; then
+        if [[ "$DUMP_CONFIG" -eq 0 ]] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
+            die "requested terminal '$TERMINAL' was not found in PATH"
+        fi
+        RESOLVED_TERMINAL="$TERMINAL"
+        return
+    fi
+
+    local candidate
+    for candidate in kitty alacritty foot ghostty; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            RESOLVED_TERMINAL="$candidate"
+            return
+        fi
+    done
+
+    if [[ "$DUMP_CONFIG" -eq 1 ]]; then
+        RESOLVED_TERMINAL="kitty"
+        return
+    fi
+    die "no supported terminal found in PATH (install kitty, alacritty, foot, or ghostty)"
+}
+
+detect_preset() {
+    local candidate
+    local candidates=()
+    if [[ -n "${KARTA_PRESET:-}" ]]; then
+        candidates+=("$KARTA_PRESET")
+    fi
+    if [[ -n "$REPO_ROOT" ]]; then
+        candidates+=("$REPO_ROOT/examples/karta-preset.lua")
+    fi
+    candidates+=(
+        "$PWD/examples/karta-preset.lua"
+        "$SCRIPT_DIR/../share/karta/lua/karta-preset.lua"
+        "/usr/share/karta/lua/karta-preset.lua"
+    )
+    PRESET_PATH=""
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            PRESET_PATH="$(abs_path "$candidate")"
+            return
+        fi
+    done
+}
+
+detect_plugin() {
+    if [[ -n "$PLUGIN_PATH" ]]; then
+        PLUGIN_PATH="$(abs_path "$PLUGIN_PATH")"
+        if [[ "$DUMP_CONFIG" -eq 0 && ! -f "$PLUGIN_PATH" ]]; then
+            die "plugin not found at --plugin path: $PLUGIN_PATH"
+        fi
+        return
+    fi
+
+    if [[ "$BUILD_PLUGIN" -eq 1 && "$DUMP_CONFIG" -eq 0 ]]; then
+        local build_dir="${REPO_ROOT:-$PWD}"
+        [[ -f "$build_dir/Makefile" ]] || die "--build requires a Karta source checkout with Makefile"
+        printf 'karta-try: building Release/karta.so via make release...\n' >&2
+        make -C "$build_dir" release
+        PLUGIN_PATH="$build_dir/Release/karta.so"
+        [[ -f "$PLUGIN_PATH" ]] || die "build finished but $PLUGIN_PATH was not produced"
+        return
+    fi
+
+    local candidate
+    local candidates=()
+    if [[ -n "${KARTA_PLUGIN:-}" ]]; then
+        candidates+=("$KARTA_PLUGIN")
+    fi
+    candidates+=(
+        "$PWD/Release/karta.so"
+        "$PWD/Debug/karta.so"
+    )
+    if [[ -n "$REPO_ROOT" ]]; then
+        candidates+=(
+            "$REPO_ROOT/Release/karta.so"
+            "$REPO_ROOT/Debug/karta.so"
+        )
+    fi
+    candidates+=(
+        "/usr/lib/hyprland/plugins/karta.so"
+        "/usr/lib/libkarta.so"
+        "$SCRIPT_DIR/../lib/hyprland/plugins/karta.so"
+        "$SCRIPT_DIR/../lib/libkarta.so"
+        "$SCRIPT_DIR/../lib/karta.so"
+    )
+
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            PLUGIN_PATH="$(abs_path "$candidate")"
+            return
+        fi
+    done
+
+    if [[ "$DUMP_CONFIG" -eq 1 ]]; then
+        if [[ -n "$REPO_ROOT" ]]; then
+            PLUGIN_PATH="$REPO_ROOT/Release/karta.so"
+        else
+            PLUGIN_PATH="/usr/lib/hyprland/plugins/karta.so"
+        fi
+        return
+    fi
+
+    cat >&2 <<EOF
+karta-try: error: could not locate karta.so.
+Searched:
+  - ./Release/karta.so, ./Debug/karta.so
+  - /usr/lib/hyprland/plugins/karta.so
+Try one of:
+  1. Run with --build inside a Karta git checkout (runs \`make release\`)
+  2. Pass --plugin /path/to/karta.so
+  3. Install via AUR (hyprland-karta-git), Nix flake, or hyprpm
+EOF
+    exit 1
+}
+
+terminal_open_cmd() {
+    local kitty_conf="${1:-}"
+    case "$RESOLVED_TERMINAL" in
+        kitty)
+            if [[ -n "$kitty_conf" ]]; then
+                printf 'kitty --config %s' "$(shell_quote "$kitty_conf")"
+            else
+                printf 'kitty'
+            fi
+            ;;
+        alacritty) printf 'alacritty' ;;
+        foot)      printf 'foot' ;;
+        ghostty)   printf 'ghostty' ;;
+    esac
+}
+
+terminal_script_cmd() {
+    local title="$1"
+    local script_file="$2"
+    local kitty_conf="${3:-}"
+    case "$RESOLVED_TERMINAL" in
+        kitty)
+            if [[ -n "$kitty_conf" ]]; then
+                printf 'kitty --config %s --title %s sh %s' \
+                    "$(shell_quote "$kitty_conf")" \
+                    "$(shell_quote "$title")" \
+                    "$(shell_quote "$script_file")"
+            else
+                printf 'kitty --title %s sh %s' \
+                    "$(shell_quote "$title")" \
+                    "$(shell_quote "$script_file")"
+            fi
+            ;;
+        alacritty)
+            printf 'alacritty --title %s -e sh %s' \
+                "$(shell_quote "$title")" \
+                "$(shell_quote "$script_file")"
+            ;;
+        foot)
+            printf 'foot --title %s sh %s' \
+                "$(shell_quote "$title")" \
+                "$(shell_quote "$script_file")"
+            ;;
+        ghostty)
+            printf 'ghostty --title=%s -e sh %s' \
+                "$(shell_quote "$title")" \
+                "$(shell_quote "$script_file")"
+            ;;
+    esac
+}
+
+terminal_inline_cmd() {
+    local title="$1"
+    local body="$2"
+    case "$RESOLVED_TERMINAL" in
+        kitty)
+            printf 'kitty --title %s sh -c %s' \
+                "$(shell_quote "$title")" \
+                "$(shell_quote "$body")"
+            ;;
+        alacritty)
+            printf 'alacritty --title %s -e sh -c %s' \
+                "$(shell_quote "$title")" \
+                "$(shell_quote "$body")"
+            ;;
+        foot)
+            printf 'foot --title %s sh -c %s' \
+                "$(shell_quote "$title")" \
+                "$(shell_quote "$body")"
+            ;;
+        ghostty)
+            printf 'ghostty --title=%s -e sh -c %s' \
+                "$(shell_quote "$title")" \
+                "$(shell_quote "$body")"
+            ;;
+    esac
+}
+
+emit_hyprland_lua() {
+    local run_dir="${1:-}"
+    local kitty_conf=""
+    local start_tour_script=""
+    if [[ -n "$run_dir" ]]; then
+        kitty_conf="$run_dir/kitty.conf"
+        start_tour_script="$run_dir/start-tour.sh"
+    fi
+
+    local open_term_cmd
+    open_term_cmd="$(terminal_open_cmd "$kitty_conf")"
+
+    cat <<EOF
+-- Generated by karta-try (zero-intrusion nested Hyprland 0.57 sandbox)
+-- Mode: monitors=${MONITORS}, nav=${NAV}, mod=${MOD_CHOICE} (${MOD_LUA}), terminal=${RESOLVED_TERMINAL}, size=${WIN_WIDTH}x${WIN_HEIGHT}
+-- ~/.config/hypr/ is never modified by this sandbox.
+
+hl.plugin.load($(lua_quote "$PLUGIN_PATH"))
+
+EOF
+
+    if [[ "$MONITORS" == "dual" ]]; then
+        cat <<EOF
+-- Dual virtual outputs: landscape (auto row) + portrait (auto col)
+hl.monitor({ output = "WAYLAND-1", mode = "${LANDSCAPE_W}x${LANDSCAPE_H}@60", position = "0x0", scale = 1 })
+hl.monitor({ output = "WAYLAND-2", mode = "${PORTRAIT_W}x${PORTRAIT_H}@60", position = "${LANDSCAPE_W}x0", scale = 1 })
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+EOF
+    else
+        cat <<EOF
+-- Single virtual output sized to ${WIN_WIDTH}x${WIN_HEIGHT}
+hl.monitor({ output = "WAYLAND-1", mode = "${WIN_WIDTH}x${WIN_HEIGHT}@60", position = "0x0", scale = 1 })
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+EOF
+    fi
+
+    cat <<EOF
+
+-- Dark-aurora theme + Karta layout defaults
+hl.config({
+  general = {
+    layout = "karta",
+    gaps_in = 8,
+    gaps_out = 14,
+    border_size = 3,
+    ["col.active_border"] = "rgb(89b4fa)",
+    ["col.inactive_border"] = "rgb(45475a)",
+  },
+  decoration = {
+    rounding = 12,
+    active_opacity = 1.0,
+    inactive_opacity = 0.94,
+    shadow = { enabled = true, range = 18, render_power = 3, color = "rgb(080a12)" },
+    blur = { enabled = true, size = 6, passes = 2 },
+  },
+  animations = {
+    enabled = true,
+  },
+  input = {
+    kb_layout = "us",
+    follow_mouse = 1,
+  },
+  misc = {
+    disable_hyprland_logo = true,
+    disable_splash_rendering = true,
+    force_default_wallpaper = 0,
+    background_color = "rgb(0d101b)",
+  },
+  plugin = {
+    karta = {
+      column_default_width = "2",
+      focus_wrap = 0,
+      karta_map = 1,
+    },
+  },
+})
+
+hl.curve("smooth", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })
+hl.animation({ leaf = "windows", enabled = 1, speed = 5, bezier = "smooth", style = "slide" })
+hl.animation({ leaf = "windowsMove", enabled = 1, speed = 5, bezier = "smooth", style = "slide" })
+hl.animation({ leaf = "workspaces", enabled = 1, speed = 5, bezier = "smooth", style = "slide" })
+hl.animation({ leaf = "fade", enabled = 1, speed = 4, bezier = "smooth" })
+
+EOF
+
+    if [[ -n "$PRESET_PATH" ]]; then
+        cat <<EOF
+-- Load portable Karta preset (mod = ${MOD_LUA}, nav = ${NAV})
+local karta_preset = dofile($(lua_quote "$PRESET_PATH"))
+karta_preset.setup({
+  mod = $(lua_quote "$MOD_LUA"),
+  nav = $(lua_quote "$NAV"),
+  spaces = "nm",
+  column_default_width = "2",
+  focus_wrap = 0,
+  karta_map = 1,
+  apply_config = false,
+  enable_numbered_workspaces = true,
+  enable_tab_and_wheel = true,
+  enable_session_binds = false,
+  layout_guard = false,
+  unbind_conflicts = true,
+})
+EOF
+    else
+        local nav_lua move_mod_lua swap_mod_lua mon_mod_lua
+        if [[ "$NAV" == "hjkl" ]]; then
+            nav_lua='{ { "H", "l" }, { "J", "d" }, { "K", "u" }, { "L", "r" } }'
+        else
+            nav_lua='{ { "LEFT", "l" }, { "DOWN", "d" }, { "UP", "u" }, { "RIGHT", "r" } }'
+        fi
+        if [[ "$MOD_CHOICE" == "CTRL_ALT" ]]; then
+            move_mod_lua="CTRL + ALT + SHIFT"
+            swap_mod_lua="ALT + SHIFT"
+            mon_mod_lua="CTRL + ALT + SUPER"
+            mon_move_mod_lua="CTRL + ALT + SUPER + SHIFT"
+        else
+            move_mod_lua="SUPER + ALT"
+            swap_mod_lua="SUPER + SHIFT"
+            mon_mod_lua="SUPER + CTRL"
+            mon_move_mod_lua="SUPER + CTRL + ALT"
+        fi
+        cat <<EOF
+-- Inline Karta bindings fallback (karta-preset.lua not found on disk)
+for _, spec in ipairs(${nav_lua}) do
+  local key, dir = spec[1], spec[2]
+  hl.bind($(lua_quote "$MOD_LUA") .. " + " .. key, function() hl.plugin.karta.move_focus(dir) end)
+  hl.bind($(lua_quote "$move_mod_lua") .. " + " .. key, function() hl.plugin.karta.move_window(dir) end)
+  hl.bind($(lua_quote "$swap_mod_lua") .. " + " .. key, function() hl.plugin.karta.swap_window(dir) end)
+  hl.bind($(lua_quote "$mon_mod_lua") .. " + " .. key, function() hl.plugin.karta.focus_monitor(dir) end)
+  hl.bind($(lua_quote "$mon_move_mod_lua") .. " + " .. key, function() hl.plugin.karta.move_window_to_monitor(dir) end)
+end
+for _, spec in ipairs({ { "N", "l" }, { "M", "d" }, { "comma", "u" }, { "period", "r" } }) do
+  local key, dir = spec[1], spec[2]
+  hl.bind($(lua_quote "$MOD_LUA") .. " + " .. key, function() hl.plugin.karta.switch_workspace(dir) end)
+  hl.bind($(lua_quote "$move_mod_lua") .. " + " .. key, function() hl.plugin.karta.move_window_to_workspace(dir) end)
+end
+hl.bind($(lua_quote "$MOD_LUA") .. " + I", function() hl.plugin.karta.toggle_overview() end)
+hl.bind($(lua_quote "$MOD_LUA") .. " + ESCAPE", function() hl.plugin.karta.cancel_overview() end)
+hl.bind($(lua_quote "$MOD_LUA") .. " + F", function() hl.plugin.karta.toggle_fullscreen() end)
+hl.bind($(lua_quote "$MOD_LUA") .. " + tab", function() hl.plugin.karta.switch_workspace("r") end)
+hl.bind($(lua_quote "$MOD_LUA") .. " + SHIFT + tab", function() hl.plugin.karta.switch_workspace("l") end)
+hl.bind($(lua_quote "$MOD_LUA") .. " + mouse_down", function() hl.plugin.karta.switch_workspace("r") end)
+hl.bind($(lua_quote "$MOD_LUA") .. " + mouse_up", function() hl.plugin.karta.switch_workspace("l") end)
+EOF
+    fi
+
+    cat <<EOF
+
+-- Sandbox controls: open terminal & cleanly exit nested session
+hl.bind($(lua_quote "${MOD_LUA} + RETURN"), function()
+  hl.exec_cmd($(lua_quote "$open_term_cmd"))
+end, { description = "Karta Try: open terminal" })
+
+hl.bind($(lua_quote "${MOD_LUA} + SHIFT + Q"), function()
+  hl.dispatch(hl.dsp.exit())
+end, { description = "Karta Try: exit nested sandbox" })
+EOF
+
+    if [[ -n "$start_tour_script" ]]; then
+        if [[ "$NO_TOUR" -eq 0 || "$MONITORS" == "dual" ]]; then
+            cat <<EOF
+
+-- Launch nested sandbox setup (virtual outputs + guided demo windows)
+hl.on("hyprland.start", function()
+  hl.exec_cmd($(lua_quote "sh $(shell_quote "$start_tour_script")"))
+end)
+EOF
+        else
+            cat <<'EOF'
+
+-- --no-tour enabled: skipped automatic demo tour windows.
+EOF
+        fi
+    else
+        # Standalone --dump-config output (no dangling /tmp references)
+        if [[ "$NO_TOUR" -eq 0 || "$MONITORS" == "dual" ]]; then
+            cat <<EOF
+
+-- Startup hook: virtual outputs and guided demo windows
+hl.on("hyprland.start", function()
+EOF
+            if [[ "$MONITORS" == "dual" ]]; then
+                printf '  hl.exec_cmd("hyprctl output create wayland")\n'
+            fi
+            if [[ "$NO_TOUR" -eq 0 ]]; then
+                local guide_body card2_body card3_body card4_body
+                guide_body="printf '\\033[1;36mKarta Guided Walkthrough\\033[0m\\n1. Scroll: ${MOD_LABEL}+${NAV_LR}\\n2. Stack 3 cards: ${MOVE_LABEL}+${NAV_LEFT}\\n3. Expand/Swap: ${MOD_LABEL}+F / ${SWAP_LABEL}+${NAV_LR}\\n4. 2D Karta: ${MOD_LABEL}+. or ${MOD_LABEL}+M\\n5. Overview: ${MOD_LABEL}+I (Esc cancels)\\nExit: ${EXIT_LABEL}\\n'; exec \${SHELL:-sh}"
+                card2_body="printf '\\033[1;35mKarta Demo · Card 2 (Editor)\\033[0m\\nPress ${MOVE_LABEL}+${NAV_LEFT} to merge into Stack 1.\\n'; exec \${SHELL:-sh}"
+                card3_body="printf '\\033[1;32mKarta Demo · Card 3 (Logs)\\033[0m\\nMerge as 3rd window to see fanned Card Stack!\\n'; exec \${SHELL:-sh}"
+                card4_body="printf '\\033[1;33mKarta Demo · Card 4 (Docs)\\033[0m\\nLandscape = auto row | Portrait = auto col.\\n'; exec \${SHELL:-sh}"
+                printf '  hl.exec_cmd(%s)\n' "$(lua_quote "$(terminal_inline_cmd "Karta Guided Tour" "$guide_body")")"
+                printf '  hl.exec_cmd(%s)\n' "$(lua_quote "$(terminal_inline_cmd "Karta Demo · Card 2 (Editor)" "$card2_body")")"
+                printf '  hl.exec_cmd(%s)\n' "$(lua_quote "$(terminal_inline_cmd "Karta Demo · Card 3 (Logs)" "$card3_body")")"
+                printf '  hl.exec_cmd(%s)\n' "$(lua_quote "$(terminal_inline_cmd "Karta Demo · Card 4 (Docs)" "$card4_body")")"
+            fi
+            cat <<'EOF'
+end)
+EOF
+        else
+            cat <<'EOF'
+
+-- --no-tour enabled: skipped automatic demo tour windows.
+EOF
+        fi
+    fi
+}
+
+write_sandbox_assets() {
+    local run_dir="$1"
+
+    cat >"$run_dir/kitty.conf" <<'EOF'
+font_size 11.0
+window_padding_width 14
+background #181825
+foreground #cdd6f4
+background_opacity 0.96
+confirm_os_window_close 0
+enable_audio_bell no
+cursor_blink_interval 0
+shell_integration disabled
+EOF
+
+    cat >"$run_dir/tour-guide.sh" <<EOF
+#!/usr/bin/env bash
+render_guide() {
+    clear 2>/dev/null || true
+    printf '\033[1;38;5;111m╔══════════════════════════════════════════════════════════════════╗\033[0m\n'
+    printf '\033[1;38;5;111m║\033[0m  \033[1;38;5;183mKARTA · 30-Second Interactive Sandbox\033[0m  \033[38;5;115m(Zero Config Changes)\033[0m   \033[1;38;5;111m║\033[0m\n'
+    printf '\033[1;38;5;111m╚══════════════════════════════════════════════════════════════════╝\033[0m\n\n'
+    printf '  \033[38;5;249mMonitors:\033[0m \033[1;38;5;117m%s\033[0m   \033[38;5;249mMod:\033[0m \033[1;38;5;222m%s\033[0m   \033[38;5;249mNav:\033[0m \033[1;38;5;156m%s\033[0m\n' \
+        $(shell_quote "$MONITORS") $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_ALL")
+    printf '  \033[38;5;245mYour ~/.config/hypr/ is untouched. Temp sandbox cleans up on exit.\033[0m\n\n'
+
+    printf '\033[1;38;5;117m  TRY THESE 5 QUICK ACTIONS:\033[0m\n\n'
+
+    printf '  \033[1;38;5;111m[1] Scroll the Lane\033[0m\n'
+    printf '      \033[1;38;5;222m%s + %s\033[0m  → glide between windows without shrinking them\n\n' \
+        $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_LR")
+
+    printf '  \033[1;38;5;183m[2] Stack 3 Windows into Fanned Cards\033[0m\n'
+    printf '      Focus Card 2, press \033[1;38;5;222m%s + %s\033[0m (joins Stack 1).\n' \
+        $(shell_quote "$MOVE_LABEL") $(shell_quote "$NAV_LEFT")
+    printf '      Focus Card 3, press \033[1;38;5;222m%s + %s\033[0m → \033[1;38;5;115m3+ windows auto-fan into cards!\033[0m\n' \
+        $(shell_quote "$MOVE_LABEL") $(shell_quote "$NAV_LEFT")
+    printf '      Cycle stacked cards with \033[1;38;5;222m%s + %s\033[0m.\n\n' \
+        $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_UD")
+
+    printf '  \033[1;38;5;115m[3] Expand Stack & Swap in Place\033[0m\n'
+    printf '      \033[1;38;5;222m%s + F\033[0m      → expand active stack to full width (press again to restore)\n' \
+        $(shell_quote "$MOD_LABEL")
+    printf '      \033[1;38;5;222m%s + %s\033[0m → swap window in place with neighbor stack\n\n' \
+        $(shell_quote "$SWAP_LABEL") $(shell_quote "$NAV_LR")
+
+    printf '  \033[1;38;5;216m[4] 2D Multi-Monitor Karta Workspaces + Live HUD\033[0m\n'
+    printf '      \033[1;38;5;222m%s + .\033[0m (right) or \033[1;38;5;222m%s + M\033[0m (down) → switch 2D Karta page\n' \
+        $(shell_quote "$MOD_LABEL") $(shell_quote "$MOD_LABEL")
+    printf '      \033[1;38;5;222m%s + N / ,\033[0m → slide left / up (watch the centered thumbnail HUD!)\n' \
+        $(shell_quote "$MOD_LABEL")
+    printf '      \033[1;38;5;222m%s + N/M/,/.\033[0m → carry focused window to neighbor Karta\n\n' \
+        $(shell_quote "$MOVE_LABEL")
+
+    printf '  \033[1;38;5;218m[5] Interactive Overview + Minimap\033[0m\n'
+    printf '      \033[1;38;5;222m%s + I\033[0m      → open/confirm Overview (click minimap or use %s)\n' \
+        $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_ALL")
+    printf '      \033[1;38;5;222m%s + Esc\033[0m    → cancel Overview cleanly\n\n' \
+        $(shell_quote "$MOD_LABEL")
+
+    printf '\033[38;5;245m  ──────────────────────────────────────────────────────────────────\033[0m\n'
+    printf '  \033[1;38;5;156m%s\033[0m New Terminal   │   \033[1;38;5;210m%s\033[0m Exit Sandbox\n' \
+        $(shell_quote "$TERM_LABEL") $(shell_quote "$EXIT_LABEL")
+    if [[ $(shell_quote "$MONITORS") == "dual" ]]; then
+        printf '  \033[1;38;5;117m%s + %s\033[0m Focus other monitor (Landscape auto-row ↔ Portrait auto-col)\n' \
+            $(shell_quote "$MON_LABEL") $(shell_quote "$NAV_LR")
+    fi
+    printf '  \033[38;5;245mPress [r] redraw · [s] shell · [q] close guide\033[0m\n'
+}
+
+render_guide
+while IFS= read -rsn1 key; do
+    case "\$key" in
+        r|R) render_guide ;;
+        s|S) printf '\n'; exec "\${SHELL:-bash}" ;;
+        q|Q) exit 0 ;;
+    esac
+done
+EOF
+    chmod +x "$run_dir/tour-guide.sh"
+
+    cat >"$run_dir/demo-card-2.sh" <<EOF
+#!/usr/bin/env bash
+clear 2>/dev/null || true
+printf '\033[1;38;5;183m━━━ Karta Demo · Card 2 (Editor) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n\n'
+printf '  \033[38;5;111m// src/layout/karta/lane.cpp\033[0m\n'
+printf '  \033[38;5;115mauto\033[0m orientation = (workarea.w >= workarea.h)\n'
+printf '      ? LaneMode::Row   \033[38;5;245m// landscape -> horizontal scroll\033[0m\n'
+printf '      : LaneMode::Col;  \033[38;5;245m// portrait  -> vertical scroll\033[0m\n\n'
+printf '  \033[1;38;5;222mTry it:\033[0m Press \033[1;38;5;156m%s + %s\033[0m to merge this window into Stack 1!\n\n' \
+    $(shell_quote "$MOVE_LABEL") $(shell_quote "$NAV_LEFT")
+exec "\${SHELL:-bash}"
+EOF
+    chmod +x "$run_dir/demo-card-2.sh"
+
+    cat >"$run_dir/demo-card-3.sh" <<EOF
+#!/usr/bin/env bash
+clear 2>/dev/null || true
+printf '\033[1;38;5;115m━━━ Karta Demo · Card 3 (Build / Logs) ━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n\n'
+printf '  \033[38;5;115m[ok]\033[0m karta.so loaded in isolated Hyprland 0.57 sandbox\n'
+printf '  \033[38;5;115m[ok]\033[0m column_default_width = "2" (comfortable 50%% track width)\n'
+printf '  \033[38;5;111m[tip]\033[0m 3+ windows in one stack auto-fan into overlapping cards\n'
+printf '        (61.8%% active card + peeking title tabs)\n\n'
+printf '  \033[1;38;5;222mTry it:\033[0m Merge me left (\033[1;38;5;156m%s + %s\033[0m) after Card 2 to trigger\n' \
+    $(shell_quote "$MOVE_LABEL") $(shell_quote "$NAV_LEFT")
+printf '  a 3-window fanned Card Stack, then cycle with \033[1;38;5;156m%s + %s\033[0m!\n\n' \
+    $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_UD")
+exec "\${SHELL:-bash}"
+EOF
+    chmod +x "$run_dir/demo-card-3.sh"
+
+    cat >"$run_dir/demo-card-4.sh" <<EOF
+#!/usr/bin/env bash
+clear 2>/dev/null || true
+printf '\033[1;38;5;216m━━━ Karta Demo · Card 4 (Docs / Portrait Pane) ━━━━━━━━━━━━━━━━━━━\033[0m\n\n'
+printf '  \033[38;5;216m•\033[0m Landscape monitors scroll horizontally (\033[1mauto row\033[0m)\n'
+printf '  \033[38;5;216m•\033[0m Portrait monitors scroll vertically (\033[1mauto col\033[0m)\n'
+printf '  \033[38;5;216m•\033[0m Every 2D Karta switch slides ALL monitors together\n\n'
+printf '  \033[1;38;5;222mTry it:\033[0m Press \033[1;38;5;156m%s + .\033[0m to glide to a fresh 2D Karta,\n' \
+    $(shell_quote "$MOD_LABEL")
+printf '  or \033[1;38;5;156m%s + I\033[0m to open Interactive Overview + minimap!\n\n' \
+    $(shell_quote "$MOD_LABEL")
+exec "\${SHELL:-bash}"
+EOF
+    chmod +x "$run_dir/demo-card-4.sh"
+
+    local cmd_guide cmd_c2 cmd_c3 cmd_c4
+    cmd_guide="$(terminal_script_cmd "Karta Guided Tour" "$run_dir/tour-guide.sh" "$run_dir/kitty.conf")"
+    cmd_c2="$(terminal_script_cmd "Karta Demo · Card 2 (Editor)" "$run_dir/demo-card-2.sh" "$run_dir/kitty.conf")"
+    cmd_c3="$(terminal_script_cmd "Karta Demo · Card 3 (Logs)" "$run_dir/demo-card-3.sh" "$run_dir/kitty.conf")"
+    cmd_c4="$(terminal_script_cmd "Karta Demo · Card 4 (Docs)" "$run_dir/demo-card-4.sh" "$run_dir/kitty.conf")"
+
+    cat >"$run_dir/start-tour.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+sleep 0.4
+EOF
+
+    if [[ "$MONITORS" == "dual" ]]; then
+        cat >>"$run_dir/start-tour.sh" <<EOF
+hyprctl output create wayland >/dev/null 2>&1 || true
+sleep 0.4
+hyprctl eval "hl.monitor({ output = 'WAYLAND-1', mode = '${LANDSCAPE_W}x${LANDSCAPE_H}@60', position = '0x0', scale = 1 })" >/dev/null 2>&1 || true
+hyprctl eval "hl.monitor({ output = 'WAYLAND-2', mode = '${PORTRAIT_W}x${PORTRAIT_H}@60', position = '${LANDSCAPE_W}x0', scale = 1 })" >/dev/null 2>&1 || true
+hyprctl eval "hl.dispatch(hl.dsp.focus({ monitor = 'WAYLAND-1' }))" >/dev/null 2>&1 || true
+EOF
+    fi
+
+    if [[ "$NO_TOUR" -eq 0 ]]; then
+        cat >>"$run_dir/start-tour.sh" <<EOF
+$cmd_guide >/dev/null 2>&1 &
+sleep 0.25
+$cmd_c2 >/dev/null 2>&1 &
+sleep 0.25
+$cmd_c3 >/dev/null 2>&1 &
+sleep 0.25
+EOF
+        if [[ "$MONITORS" == "dual" ]]; then
+            cat >>"$run_dir/start-tour.sh" <<EOF
+hyprctl eval "hl.dispatch(hl.dsp.focus({ monitor = 'WAYLAND-2' }))" >/dev/null 2>&1 || true
+sleep 0.15
+$cmd_c4 >/dev/null 2>&1 &
+sleep 0.25
+hyprctl eval "hl.dispatch(hl.dsp.focus({ monitor = 'WAYLAND-1' }))" >/dev/null 2>&1 || true
+EOF
+        else
+            cat >>"$run_dir/start-tour.sh" <<EOF
+$cmd_c4 >/dev/null 2>&1 &
+sleep 0.25
+hyprctl eval "hl.plugin.karta.move_focus('l')" >/dev/null 2>&1 || true
+hyprctl eval "hl.plugin.karta.move_focus('l')" >/dev/null 2>&1 || true
+hyprctl eval "hl.plugin.karta.move_focus('l')" >/dev/null 2>&1 || true
+EOF
+        fi
+    fi
+
+    chmod +x "$run_dir/start-tour.sh"
+}
+
+arrange_outer_hyprland_windows() {
+    local config_path="$1"
+    [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || return 0
+    command -v hyprctl >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+
+    local expected=1
+    [[ "$MONITORS" == "dual" ]] && expected=2
+
+    local attempt
+    for (( attempt = 0; attempt < 60; ++attempt )); do
+        local matched=()
+        while IFS=$'\t' read -r addr pid title; do
+            [[ -n "$addr" && -n "$pid" ]] || continue
+            if [[ -r "/proc/$pid/cmdline" ]] && tr '\0' '\n' <"/proc/$pid/cmdline" | grep -Fxq "$config_path"; then
+                matched+=("${addr}|${title}")
+            fi
+        done < <(hyprctl clients -j 2>/dev/null | jq -r '.[] | select(.class == "aquamarine") | "\(.address)\t\(.pid)\t\(.title)"')
+
+        if (( ${#matched[@]} >= expected )); then
+            local outer_x=0 outer_y=0 outer_w=1920 outer_h=1080
+            read -r outer_x outer_y outer_w outer_h < <(
+                hyprctl monitors -j 2>/dev/null | jq -r '
+                    (map(select(.focused == true)) | .[0]) // .[0]
+                    | "\(.x // 0) \(.y // 0) \(.width // 1920) \(.height // 1080)"
+                ' 2>/dev/null || printf '0 0 1920 1080\n'
+            )
+            local pair_gap=20
+            local pair_w=$(( LANDSCAPE_W + pair_gap + PORTRAIT_W ))
+            local pair_x=$(( outer_x + (outer_w - pair_w) / 2 ))
+            (( pair_x < outer_x + 16 )) && pair_x=$(( outer_x + 16 ))
+            local land_y=$(( outer_y + (outer_h - LANDSCAPE_H) / 2 ))
+            (( land_y < outer_y + 16 )) && land_y=$(( outer_y + 16 ))
+            local port_y=$(( outer_y + (outer_h - PORTRAIT_H) / 2 ))
+            (( port_y < outer_y + 16 )) && port_y=$(( outer_y + 16 ))
+
+            local entry addr title
+            for entry in "${matched[@]}"; do
+                addr="${entry%%|*}"
+                title="${entry#*|}"
+                if [[ "$MONITORS" == "dual" ]]; then
+                    if [[ "$title" == *"WAYLAND-1"* ]]; then
+                        hyprctl eval "hl.dispatch(hl.dsp.window.float({ window = 'address:${addr}', action = 'set' })); hl.dispatch(hl.dsp.window.resize({ window = 'address:${addr}', x = ${LANDSCAPE_W}, y = ${LANDSCAPE_H}, relative = false })); hl.dispatch(hl.dsp.window.move({ window = 'address:${addr}', x = ${pair_x}, y = ${land_y}, relative = false }))" >/dev/null 2>&1 || true
+                    elif [[ "$title" == *"WAYLAND-2"* ]]; then
+                        hyprctl eval "hl.dispatch(hl.dsp.window.float({ window = 'address:${addr}', action = 'set' })); hl.dispatch(hl.dsp.window.resize({ window = 'address:${addr}', x = ${PORTRAIT_W}, y = ${PORTRAIT_H}, relative = false })); hl.dispatch(hl.dsp.window.move({ window = 'address:${addr}', x = $(( pair_x + LANDSCAPE_W + pair_gap )), y = ${port_y}, relative = false }))" >/dev/null 2>&1 || true
+                    fi
+                else
+                    hyprctl eval "hl.dispatch(hl.dsp.window.float({ window = 'address:${addr}', action = 'set' })); hl.dispatch(hl.dsp.window.resize({ window = 'address:${addr}', x = ${WIN_WIDTH}, y = ${WIN_HEIGHT}, relative = false })); hl.dispatch(hl.dsp.window.center())" >/dev/null 2>&1 || true
+                fi
+            done
+            return 0
+        fi
+        sleep 0.25
+    done
+}
+
+detect_terminal
+detect_preset
+detect_plugin
+
+if [[ "$DUMP_CONFIG" -eq 1 ]]; then
+    emit_hyprland_lua ""
+    exit 0
+fi
+
+# Live launch requirements
+LAUNCHER_BIN=""
+if command -v start-hyprland >/dev/null 2>&1; then
+    LAUNCHER_BIN="start-hyprland"
+elif command -v Hyprland >/dev/null 2>&1; then
+    LAUNCHER_BIN="Hyprland"
+else
+    die "neither 'start-hyprland' nor 'Hyprland' was found in PATH"
+fi
+
+RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/karta-try.XXXXXX")"
+CONFIG_PATH="$RUN_DIR/hyprland.lua"
+ARRANGER_PID=""
+HYPR_PID=""
+
+cleanup() {
+    if [[ -n "${ARRANGER_PID:-}" ]]; then
+        kill "$ARRANGER_PID" >/dev/null 2>&1 || true
+        wait "$ARRANGER_PID" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "${HYPR_PID:-}" ]]; then
+        kill "$HYPR_PID" >/dev/null 2>&1 || true
+        wait "$HYPR_PID" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "${RUN_DIR:-}" && -d "$RUN_DIR" ]]; then
+        rm -rf "$RUN_DIR"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+write_sandbox_assets "$RUN_DIR"
+emit_hyprland_lua "$RUN_DIR" >"$CONFIG_PATH"
+
+printf 'Karta nested sandbox ready (~/.config/hypr/ is untouched)\n'
+printf '  Plugin:   %s\n' "$PLUGIN_PATH"
+printf '  Monitors: %s' "$MONITORS"
+if [[ "$MONITORS" == "dual" ]]; then
+    printf ' (landscape %dx%d auto-row + portrait %dx%d auto-col)\n' \
+        "$LANDSCAPE_W" "$LANDSCAPE_H" "$PORTRAIT_W" "$PORTRAIT_H"
+else
+    printf ' (%dx%d)\n' "$WIN_WIDTH" "$WIN_HEIGHT"
+fi
+printf '  Nav:      %s (%s)\n' "$NAV" "$NAV_ALL"
+if [[ "$MOD_CHOICE" == "CTRL_ALT" ]]; then
+    printf '  Modifier: CTRL + ALT (default in nested sessions to avoid outer SUPER collisions; pass --mod SUPER to override)\n'
+else
+    printf '  Modifier: SUPER (note: outer Hyprland SUPER bindings may intercept chords; pass --mod CTRL_ALT to avoid collisions)\n'
+fi
+printf '  Terminal: %s | Exit: %s\n' "$RESOLVED_TERMINAL" "$EXIT_LABEL"
+
+arrange_outer_hyprland_windows "$CONFIG_PATH" &
+ARRANGER_PID=$!
+
+if [[ "$LAUNCHER_BIN" == "start-hyprland" ]]; then
+    env -u HYPRLAND_INSTANCE_SIGNATURE start-hyprland -- -c "$CONFIG_PATH" &
+else
+    env -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$CONFIG_PATH" &
+fi
+HYPR_PID=$!
+wait "$HYPR_PID"
