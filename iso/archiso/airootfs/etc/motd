@@ -1,0 +1,7 @@
+======================================================================
+  Karta Live Showcase — Hyprland 0.57 + Karta Plugin (RAM-only Live)
+======================================================================
+  This is a zero-install live test-drive environment (not an OS installer).
+  Live user: karta (passwordless sudo)  |  Start desktop: karta-live-session
+  Tour:      karta-live-tour            |  Docs: https://github.com/86kkd/Karta
+======================================================================

@@ -1,0 +1,92 @@
+/* Dark-Aurora Catppuccin-inspired Waybar stylesheet for Karta Live Showcase */
+
+* {
+  font-family: "JetBrainsMono Nerd Font", "Noto Sans", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  border: none;
+  border-radius: 0;
+  min-height: 0;
+}
+
+window#waybar {
+  background: rgba(13, 16, 27, 0.86);
+  color: #cdd6f4;
+  border: 1px solid rgba(137, 180, 250, 0.28);
+  border-radius: 12px;
+}
+
+#custom-karta-badge,
+#workspaces,
+#window,
+#custom-tour-hint,
+#network,
+#pulseaudio,
+#memory,
+#cpu,
+#clock {
+  padding: 0 11px;
+  margin: 4px 2px;
+  border-radius: 8px;
+  background: rgba(24, 29, 48, 0.85);
+}
+
+#custom-karta-badge {
+  background: linear-gradient(135deg, rgba(137, 180, 250, 0.25), rgba(203, 166, 247, 0.25));
+  border: 1px solid rgba(137, 180, 250, 0.55);
+  color: #89b4fa;
+  margin-left: 6px;
+}
+
+#workspaces {
+  padding: 0 4px;
+}
+
+#workspaces button {
+  padding: 0 8px;
+  margin: 2px 2px;
+  border-radius: 6px;
+  color: #9399b2;
+  background: transparent;
+}
+
+#workspaces button.active {
+  color: #11111b;
+  background: #89b4fa;
+}
+
+#workspaces button:hover {
+  color: #cdd6f4;
+  background: rgba(137, 180, 250, 0.22);
+}
+
+#window {
+  background: transparent;
+  color: #bac2de;
+}
+
+#custom-tour-hint {
+  color: #94e2d5;
+  border: 1px solid rgba(148, 226, 213, 0.30);
+}
+
+#network {
+  color: #a6e3a1;
+}
+
+#pulseaudio {
+  color: #cba6f7;
+}
+
+#memory {
+  color: #f9e2af;
+}
+
+#cpu {
+  color: #fab387;
+}
+
+#clock {
+  color: #89b4fa;
+  margin-right: 6px;
+}

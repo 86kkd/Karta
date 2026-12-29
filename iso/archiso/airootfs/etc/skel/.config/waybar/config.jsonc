@@ -1,0 +1,80 @@
+// Waybar configuration for Karta Live Showcase (Dark-Aurora theme)
+{
+  "layer": "top",
+  "position": "top",
+  "height": 34,
+  "spacing": 8,
+  "margin-top": 6,
+  "margin-left": 12,
+  "margin-right": 12,
+
+  "modules-left": [
+    "custom/karta-badge",
+    "hyprland/workspaces"
+  ],
+  "modules-center": [
+    "hyprland/window"
+  ],
+  "modules-right": [
+    "custom/tour-hint",
+    "network",
+    "pulseaudio",
+    "memory",
+    "cpu",
+    "clock"
+  ],
+
+  "custom/karta-badge": {
+    "format": "✦ Karta Live",
+    "tooltip": true,
+    "tooltip-format": "Karta Live Showcase — Hyprland 0.57 + Karta Plugin (RAM-only Live ISO)\nClick to open the interactive Guided Tour",
+    "on-click": "kitty --class karta-tour --title 'Karta Live Tour' /usr/local/bin/karta-live-tour"
+  },
+
+  "hyprland/workspaces": {
+    "format": "{name}",
+    "on-click": "activate",
+    "sort-by-number": true
+  },
+
+  "hyprland/window": {
+    "max-length": 48,
+    "separate-outputs": true
+  },
+
+  "custom/tour-hint": {
+    "format": "Super+T Tour · Super+I Overview · Super+D Apps",
+    "tooltip": true,
+    "tooltip-format": "Super+H/L Scroll · Super+Alt+H Card Stack · Super+./M 2D Karta · Super+Ctrl+S Save Session",
+    "on-click": "kitty --class karta-tour --title 'Karta Live Tour' /usr/local/bin/karta-live-tour"
+  },
+
+  "network": {
+    "format-wifi": "󰤨 {essid}",
+    "format-ethernet": "󰈀 {ifname}",
+    "format-disconnected": "󰤭 Offline",
+    "tooltip-format": "{ifname}: {ipaddr}/{cidr}"
+  },
+
+  "pulseaudio": {
+    "format": "󰕾 {volume}%",
+    "format-muted": "󰖁 Muted",
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+  },
+
+  "memory": {
+    "format": "󰍛 {percentage}%",
+    "tooltip-format": "{used:0.1f} GiB / {total:0.1f} GiB RAM"
+  },
+
+  "cpu": {
+    "format": "󰻠 {usage}%",
+    "interval": 2
+  },
+
+  "clock": {
+    "format": "{:%H:%M}",
+    "format-alt": "{:%Y-%m-%d %H:%M}",
+    "tooltip-format": "<tt>{calendar}</tt>"
+  }
+}

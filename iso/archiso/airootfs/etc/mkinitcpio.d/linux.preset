@@ -1,0 +1,8 @@
+# Build only the live archiso initramfs (skip redundant fallback image)
+ALL_kver="/boot/vmlinuz-linux"
+ALL_config="/etc/mkinitcpio.conf"
+ALL_microcode=(/boot/*-ucode.img)
+
+PRESETS=('archiso')
+
+archiso_image="/boot/initramfs-linux.img"

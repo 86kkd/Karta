@@ -1,0 +1,2 @@
+# Passwordless sudo for the live showcase user.
+karta ALL=(ALL:ALL) NOPASSWD: ALL

@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# Interactive colored terminal walkthrough for the Karta Live Showcase ISO.
+
+set -uo pipefail
+
+# Dark-Aurora / Catppuccin Mocha ANSI truecolor helpers
+RST=$'\033[0m'
+BOLD=$'\033[1m'
+DIM=$'\033[2m'
+BLUE=$'\033[38;2;137;180;250m'
+PURPLE=$'\033[38;2;203;166;247m'
+TEAL=$'\033[38;2;148;226;213m'
+GREEN=$'\033[38;2;166;227;161m'
+PEACH=$'\033[38;2;250;179;135m'
+GOLD=$'\033[38;2;249;226;175m'
+PINK=$'\033[38;2;245;194;231m'
+TEXT=$'\033[38;2;205;214;244m'
+MUTED=$'\033[38;2;148;163;184m'
+BG_BADGE=$'\033[48;2;137;180;250m\033[38;2;17;17;27m'
+BG_WARN=$'\033[48;2;249;226;175m\033[38;2;17;17;27m'
+
+STEP=1
+TOTAL_STEPS=5
+
+print_banner() {
+    clear
+    printf '%s%s  ✦ KARTA LIVE SHOWCASE  %s  %sHyprland 0.57 + Karta Plugin%s\n' \
+        "${BG_BADGE}" "${BOLD}" "${RST}" "${BLUE}${BOLD}" "${RST}"
+    printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "${BLUE}" "${RST}"
+    printf '%s%s LIVE SHOWCASE NOTICE %s %sRAM-only zero-install test drive (NOT a distro installer).%s\n' \
+        "${BG_WARN}" "${BOLD}" "${RST}" "${TEXT}" "${RST}"
+    printf '%sEverything resets on reboot. Press %sSuper + T%s anytime to reopen this tour.%s\n\n' \
+        "${MUTED}" "${TEAL}${BOLD}" "${MUTED}" "${RST}"
+}
+
+print_progress() {
+    local i
+    printf '  %sStep %d / %d:%s  ' "${GOLD}${BOLD}" "${STEP}" "${TOTAL_STEPS}" "${RST}"
+    for i in 1 2 3 4 5; do
+        if [[ "${i}" -eq "${STEP}" ]]; then
+            printf '%s●%s ' "${BLUE}${BOLD}" "${RST}"
+        elif [[ "${i}" -lt "${STEP}" ]]; then
+            printf '%s●%s ' "${GREEN}" "${RST}"
+        else
+            printf '%s○%s ' "${MUTED}" "${RST}"
+        fi
+    done
+    printf '\n\n'
+}
+
+show_step_1() {
+    printf '  %s%s1. Scrolling Lanes (Auto Row & Auto Column)%s\n\n' "${BLUE}" "${BOLD}" "${RST}"
+    printf '  %sThree windows are already open in this lane (Tour + Demo 2 + Demo 3).%s\n' "${TEXT}" "${RST}"
+    printf '  %sUnlike dwindle/master, new windows stay at a comfortable size and%s\n' "${TEXT}" "${RST}"
+    printf '  %sscroll smoothly along the track instead of shrinking into slivers.%s\n\n' "${TEXT}" "${RST}"
+
+    printf '  %sTry right now:%s\n' "${TEAL}${BOLD}" "${RST}"
+    printf '    • %sSuper + L%s  (or %sSuper + →%s)   Scroll right to Demo 2 & Demo 3\n' "${BLUE}${BOLD}" "${RST}" "${BLUE}${BOLD}" "${RST}"
+    printf '    • %sSuper + H%s  (or %sSuper + ←%s)   Scroll back left to this Tour\n' "${BLUE}${BOLD}" "${RST}" "${BLUE}${BOLD}" "${RST}"
+    printf '    • %sSuper + Alt + 1 / 2 / 3%s     Fit 1, 2, or 3 stacks on screen\n' "${PURPLE}${BOLD}" "${RST}"
+    printf '    • %sSuper + Return%s              Open another Kitty terminal\n\n' "${GREEN}${BOLD}" "${RST}"
+    printf '  %sDual-monitor tip: Landscape outputs auto-pick ROW; portrait outputs auto-pick COL!%s\n' "${MUTED}" "${RST}"
+}
+
+show_step_2() {
+    printf '  %s%s2. Forming a 3-Window Fanned Card Stack%s\n\n' "${PURPLE}" "${BOLD}" "${RST}"
+    printf '  %s1–2 windows in a stack split normally. The moment you merge a 3rd window,%s\n' "${TEXT}" "${RST}"
+    printf '  %sKarta automatically fans them into overlapping cards (61.8%% active window%s\n' "${TEXT}" "${RST}"
+    printf '  %swith peeking edge title labels for neighbors)!%s\n\n' "${TEXT}" "${RST}"
+
+    printf '  %sTry right now:%s\n' "${TEAL}${BOLD}" "${RST}"
+    printf '    1) Press %sSuper + L%s to focus %sDemo 2%s, then press %sSuper + Alt + H%s (2-way split).\n' \
+        "${BLUE}${BOLD}" "${RST}" "${TEAL}" "${RST}" "${PURPLE}${BOLD}" "${RST}"
+    printf '    2) Press %sSuper + L%s to focus %sDemo 3%s, then press %sSuper + Alt + H%s (3-card fan!).\n' \
+        "${BLUE}${BOLD}" "${RST}" "${PURPLE}" "${RST}" "${PURPLE}${BOLD}" "${RST}"
+    printf '    3) Press %sSuper + J / K%s (or %s↑ / ↓%s) to flip cards — active card pops forward!\n' \
+        "${GREEN}${BOLD}" "${RST}" "${GREEN}${BOLD}" "${RST}"
+    printf '    4) Press %sSuper + Shift + L%s to swap stacks, or %sSuper + F%s to expand/restore.\n' \
+        "${PEACH}${BOLD}" "${RST}" "${GOLD}${BOLD}" "${RST}"
+}
+
+show_step_3() {
+    printf '  %s%s3. 2D Multi-Monitor Karta Workspaces + Live Thumbnail HUD%s\n\n' "${TEAL}" "${BOLD}" "${RST}"
+    printf '  %sEach Karta groups one workspace per monitor into a single 2D desktop page.%s\n' "${TEXT}" "${RST}"
+    printf '  %sSwitching moves ALL monitors in lockstep and shows a live thumbnail HUD!%s\n\n' "${TEXT}" "${RST}"
+
+    printf '  %sTry right now:%s\n' "${TEAL}${BOLD}" "${RST}"
+    printf '    • %sSuper + .%s  (period)       Slide right to a new Karta page (Row 1)\n' "${GOLD}${BOLD}" "${RST}"
+    printf '    • %sSuper + M%s                 Slide down to a new 2D row (Row 2)\n' "${GOLD}${BOLD}" "${RST}"
+    printf '    • %sSuper + ,%s  /  %sSuper + N%s   Slide up / left back to Karta 1\n' "${GOLD}${BOLD}" "${RST}" "${GOLD}${BOLD}" "${RST}"
+    printf '    • %sSuper + Alt + . / M%s       Carry the focused window into another Karta\n' "${GREEN}${BOLD}" "${RST}"
+    printf '    • %sSuper + Ctrl + H / L%s      Jump focus across physical monitors (dual-monitor VM)\n\n' "${PURPLE}${BOLD}" "${RST}"
+    printf '  %sEmpty pages marked with * auto-recycle when you leave so desktops stay tidy.%s\n' "${MUTED}" "${RST}"
+}
+
+show_step_4() {
+    printf '  %s%s4. Interactive Overview + Compact Minimap%s\n\n' "${PINK}" "${BOLD}" "${RST}"
+    printf '  %sOverview previews every stack and 2D Karta live without resizing real%s\n' "${TEXT}" "${RST}"
+    printf '  %swindows. A compact minimap follows your focused monitor at the bottom.%s\n\n' "${TEXT}" "${RST}"
+
+    printf '  %sTry right now:%s\n' "${TEAL}${BOLD}" "${RST}"
+    printf '    • %sSuper + I%s                 Toggle Interactive Overview\n' "${PINK}${BOLD}" "${RST}"
+    printf '    • %sSuper + H / J / K / L%s     Glide selection across stacks & monitors\n' "${BLUE}${BOLD}" "${RST}"
+    printf '    • %sSuper + N / M / , / .%s     Preview other 2D Kartas (or click the minimap!)\n' "${GOLD}${BOLD}" "${RST}"
+    printf '    • %sSuper + I%s (or release Super)  Jump directly to the selected window\n' "${GREEN}${BOLD}" "${RST}"
+    printf '    • %sSuper + Escape%s            Cancel cleanly and restore previous focus\n' "${PEACH}${BOLD}" "${RST}"
+}
+
+show_step_5() {
+    printf '  %s%s5. Cross-Reboot Session Save & Restore (karta-session)%s\n\n' "${GREEN}" "${BOLD}" "${RST}"
+    printf '  %sRolling-release Arch upgrades require reboots. %skarta-session%s captures%s\n' \
+        "${TEXT}" "${GREEN}${BOLD}" "${TEXT}" "${RST}"
+    printf '  %syour 2D Kartas, card stack order, monitor connector names, terminal cwd,%s\n' "${TEXT}" "${RST}"
+    printf '  %sFirefox titles, and AI coding CLI sessions so reboots feel seamless.%s\n\n' "${TEXT}" "${RST}"
+
+    printf '  %sRun the live demo right inside this terminal:%s\n' "${TEAL}${BOLD}" "${RST}"
+    printf '    • Press %s[s]%s below to run:\n' "${GREEN}${BOLD}" "${RST}"
+    printf '        %s1) karta-session save%s\n' "${BLUE}" "${RST}"
+    printf '        %s2) karta-session inspect%s\n' "${BLUE}" "${RST}"
+    printf '        %s3) karta-session restore --dry-run%s\n\n' "${BLUE}" "${RST}"
+    printf '  %sShortcuts:%s  %sSuper + Ctrl + S%s (save)  ·  %sSuper + Ctrl + R%s (restore)\n' \
+        "${MUTED}" "${RST}" "${GREEN}${BOLD}" "${RST}" "${GREEN}${BOLD}" "${RST}"
+}
+
+run_session_demo() {
+    clear
+    printf '%s%s  ✦ LIVE DEMO: karta-session save / inspect / restore --dry-run  %s\n\n' \
+        "${BG_BADGE}" "${BOLD}" "${RST}"
+
+    if ! command -v karta-session >/dev/null 2>&1; then
+        printf '%skarta-session binary not found in PATH.%s\n' "${PEACH}" "${RST}"
+        read -r -n 1 -p "Press any key to return..."
+        return
+    fi
+
+    printf '%s$ karta-session save%s\n' "${GREEN}${BOLD}" "${RST}"
+    karta-session save || true
+    printf '\n%s$ karta-session inspect%s\n' "${BLUE}${BOLD}" "${RST}"
+    karta-session inspect || true
+    printf '\n%s$ karta-session restore --dry-run%s\n' "${PURPLE}${BOLD}" "${RST}"
+    karta-session restore --dry-run || true
+    printf '\n%sDone! Your real desktop was not modified (--dry-run preview).%s\n' "${TEAL}" "${RST}"
+    read -r -n 1 -p "Press any key to return to the tour..."
+}
+
+show_install_guide() {
+    clear
+    printf '%s%s  ✦ INSTALL KARTA ON YOUR REAL SYSTEM  %s\n\n' "${BG_BADGE}" "${BOLD}" "${RST}"
+    printf '%sKarta targets Hyprland 0.57+ (Lua config: ~/.config/hypr/hyprland.lua).%s\n\n' "${TEXT}" "${RST}"
+
+    printf '%s1. Zero-Config 30-Second Nested Tryout (existing Hyprland):%s\n' "${TEAL}${BOLD}" "${RST}"
+    printf '   %sgit clone https://github.com/86kkd/Karta && cd Karta && ./scripts/karta-try%s\n' "${BLUE}" "${RST}"
+    printf '   %s# or with Nix:  nix run github:86kkd/Karta#try%s\n\n' "${MUTED}" "${RST}"
+
+    printf '%s2. hyprpm (Official Hyprland Plugin Manager):%s\n' "${PURPLE}${BOLD}" "${RST}"
+    printf '   %shyprpm update && hyprpm add https://github.com/86kkd/karta.git && hyprpm enable karta%s\n\n' "${BLUE}" "${RST}"
+
+    printf '%s3. Arch Linux (AUR):%s\n' "${GREEN}${BOLD}" "${RST}"
+    printf '   %syay -S hyprland-karta-git%s\n\n' "${BLUE}" "${RST}"
+
+    printf '%s4. NixOS / Home Manager (Flake):%s\n' "${GOLD}${BOLD}" "${RST}"
+    printf '   %sinputs.karta.url = "github:86kkd/Karta";  # homeManagerModules.default%s\n\n' "${BLUE}" "${RST}"
+
+    printf '%s5. Clean 3-Line Hyprland 0.57 Lua Preset:%s\n' "${PINK}${BOLD}" "${RST}"
+    printf '   %sdofile("/usr/share/karta/lua/karta-preset.lua").setup({ nav = "hjkl" })%s\n\n' "${BLUE}" "${RST}"
+
+    printf '%sProject & Docs:%s  https://github.com/86kkd/Karta  |  https://86kkd.github.io/Karta/\n\n' "${BOLD}" "${RST}"
+    read -r -n 1 -p "Press any key to return to the tour..."
+}
+
+show_cheatsheet() {
+    clear
+    printf '%s%s  ✦ KARTA 4-RULE KEYBINDING CHEATSHEET  %s\n\n' "${BG_BADGE}" "${BOLD}" "${RST}"
+    printf '  %s%-28s%s  %s\n' "${BLUE}${BOLD}" "Super + H/J/K/L (or Arrows)" "${RST}" "Focus window / scroll lane"
+    printf '  %s%-28s%s  %s\n' "${TEAL}${BOLD}" "Super + Alt + H/J/K/L" "${RST}" "Carry window / merge into card stack (3+ = fan)"
+    printf '  %s%-28s%s  %s\n' "${PEACH}${BOLD}" "Super + Shift + H/J/K/L" "${RST}" "Swap active window in place with neighbor stack"
+    printf '  %s%-28s%s  %s\n' "${PURPLE}${BOLD}" "Super + Ctrl + H/J/K/L" "${RST}" "Focus monitor (+Alt moves window to monitor)"
+    printf '  %s%-28s%s  %s\n' "${GOLD}${BOLD}" "Super + N / M / , / ." "${RST}" "Switch 2D Karta workspace (all monitors sync)"
+    printf '  %s%-28s%s  %s\n' "${GREEN}${BOLD}" "Super + Alt + N/M/,/." "${RST}" "Carry focused window to adjacent 2D Karta"
+    printf '  %s%-28s%s  %s\n' "${PINK}${BOLD}" "Super + I  /  Super + Esc" "${RST}" "Open / accept or cancel Interactive Overview"
+    printf '  %s%-28s%s  %s\n' "${BLUE}${BOLD}" "Super + F" "${RST}" "Expand / restore focused stack"
+    printf '  %s%-28s%s  %s\n' "${GREEN}${BOLD}" "Super + Ctrl + S / R" "${RST}" "Save / restore session (karta-session)"
+    printf '  %s%-28s%s  %s\n' "${TEXT}${BOLD}" "Super + Return / D / Q / T" "${RST}" "Kitty / Fuzzel / Close Window / Reopen Tour"
+    printf '\n'
+    read -r -n 1 -p "Press any key to return to the tour..."
+}
+
+spawn_extra_demo() {
+    kitty --class karta-demo-notes --title "Demo 4 · 3-Layer Model" /usr/local/bin/karta-demo-panel notes >/dev/null 2>&1 &
+}
+
+while true; do
+    print_banner
+    print_progress
+    case "${STEP}" in
+        1) show_step_1 ;;
+        2) show_step_2 ;;
+        3) show_step_3 ;;
+        4) show_step_4 ;;
+        5) show_step_5 ;;
+    esac
+
+    printf '\n%s────────────────────────────────────────────────────────────────────%s\n' "${MUTED}" "${RST}"
+    printf '  %s[n]%s Next  %s[p]%s Prev  %s[1-5]%s Jump  %s[s]%s Live Session Demo  %s[w]%s +Window\n' \
+        "${BLUE}${BOLD}" "${RST}" "${BLUE}${BOLD}" "${RST}" "${GOLD}${BOLD}" "${RST}" \
+        "${GREEN}${BOLD}" "${RST}" "${PURPLE}${BOLD}" "${RST}"
+    printf '  %s[k]%s Keybinds  %s[i]%s Install on Arch/Nix/Hyprland  %s[q]%s Shell\n' \
+        "${TEAL}${BOLD}" "${RST}" "${PINK}${BOLD}" "${RST}" "${PEACH}${BOLD}" "${RST}"
+    printf '\n  %sChoose action:%s ' "${BOLD}" "${RST}"
+
+    IFS= read -r -n 1 choice || break
+    printf '\n'
+    case "${choice}" in
+        n|N|"")
+            STEP=$(( STEP < TOTAL_STEPS ? STEP + 1 : 1 ))
+            ;;
+        p|P)
+            STEP=$(( STEP > 1 ? STEP - 1 : TOTAL_STEPS ))
+            ;;
+        1|2|3|4|5)
+            STEP="${choice}"
+            ;;
+        s|S)
+            run_session_demo
+            ;;
+        w|W)
+            spawn_extra_demo
+            ;;
+        k|K)
+            show_cheatsheet
+            ;;
+        i|I)
+            show_install_guide
+            ;;
+        q|Q)
+            printf '\n%sDropping to bash shell. Type %stour%s to relaunch the walkthrough.%s\n\n' \
+                "${MUTED}" "${TEAL}${BOLD}" "${MUTED}" "${RST}"
+            exec "${SHELL:-/usr/bin/bash}"
+            ;;
+    esac
+done

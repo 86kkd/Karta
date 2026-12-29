@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Launch Hyprland 0.57 + Karta inside the Live Showcase environment with
+# automatic VM / software-GPU fallback (without hindering bare-metal or VirGL).
+
+set -uo pipefail
+
+LOG_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/karta-live"
+mkdir -p "${LOG_DIR}"
+LOG_FILE="${LOG_DIR}/session.log"
+
+log() {
+    printf '[karta-live-session] %s\n' "$*" | tee -a "${LOG_FILE}"
+}
+
+ensure_user_files() {
+    local cfg_dir="${HOME}/.config/karta"
+    if [[ ! -f "${cfg_dir}/session-rules.toml" && -f /usr/share/karta/session-rules.toml ]]; then
+        mkdir -p "${cfg_dir}"
+        cp /usr/share/karta/session-rules.toml "${cfg_dir}/session-rules.toml"
+    fi
+
+    if [[ ! -f /usr/share/karta/wallpapers/karta-aurora.png && ! -f "${HOME}/.cache/karta-aurora.png" ]]; then
+        if [[ -x /usr/local/bin/karta-generate-wallpaper ]]; then
+            mkdir -p "${HOME}/.cache"
+            /usr/local/bin/karta-generate-wallpaper \
+                --width 1920 \
+                --height 1080 \
+                --output "${HOME}/.cache/karta-aurora.png" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+detect_drm_driver() {
+    local card driver_link
+    for card in /sys/class/drm/card[0-9]*; do
+        [[ -e "${card}/device/driver" ]] || continue
+        driver_link="$(basename "$(readlink -f "${card}/device/driver")")"
+        if [[ -n "${driver_link}" ]]; then
+            printf '%s\n' "${driver_link}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+needs_software_fallback() {
+    # 1. Explicit boot parameter (GRUB / Syslinux "Safe Software GPU" entry)
+    if [[ -r /proc/cmdline ]] && grep -qw 'karta\.swrender=1' /proc/cmdline; then
+        log "Boot parameter karta.swrender=1 detected."
+        return 0
+    fi
+
+    # 2. No DRM render node available (e.g. simpledrm, bochs, cirrus, non-3D VM)
+    if ! compgen -G "/dev/dri/renderD*" >/dev/null 2>&1; then
+        log "No /dev/dri/renderD* device found; enabling software GPU fallback."
+        return 0
+    fi
+
+    # 3. Known software-only DRM drivers
+    local driver
+    driver="$(detect_drm_driver || true)"
+    case "${driver}" in
+        simpledrm|bochs-drm|cirrus|qxl|vboxvideo)
+            log "DRM driver '${driver}' has no 3D acceleration; enabling software GPU fallback."
+            return 0
+            ;;
+        virtio-pci|virtio_gpu)
+            # VirtIO without VirGL exposes a card node or software renderer; check if
+            # virgl capability is advertised when available, otherwise keep hardware GL
+            # when renderD* exists and let fast-fail retry catch non-GL guests.
+            log "VirtIO GPU detected with render node; using hardware GL (auto-fallback armed)."
+            return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+apply_software_env() {
+    export KARTA_LIVE_SWRENDER=1
+    export WLR_NO_HARDWARE_CURSORS=1
+    export WLR_RENDERER_ALLOW_SOFTWARE=1
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export GALLIUM_DRIVER=llvmpipe
+    export AQ_NO_MODIFIERS=1
+}
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Hyprland
+export XDG_SESSION_DESKTOP=Hyprland
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM=wayland
+export SDL_VIDEODRIVER=wayland
+export CLUTTER_BACKEND=wayland
+export ELECTRON_OZONE_PLATFORM_HINT=auto
+
+ensure_user_files
+
+if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then
+    VIRT_KIND="$(systemd-detect-virt 2>/dev/null || printf 'vm')"
+    log "Virtual machine detected (${VIRT_KIND}); disabling hardware cursors."
+    export KARTA_LIVE_IN_VM=1
+    export WLR_NO_HARDWARE_CURSORS=1
+fi
+
+if needs_software_fallback; then
+    apply_software_env
+fi
+
+LAUNCHER="start-hyprland"
+if ! command -v "${LAUNCHER}" >/dev/null 2>&1; then
+    LAUNCHER="Hyprland"
+fi
+
+log "Starting ${LAUNCHER} (in_vm=${KARTA_LIVE_IN_VM:-0}, swrender=${KARTA_LIVE_SWRENDER:-0})"
+START_TS="$(date +%s)"
+"${LAUNCHER}"
+EXIT_CODE=$?
+END_TS="$(date +%s)"
+ELAPSED=$((END_TS - START_TS))
+
+if [[ "${EXIT_CODE}" -ne 0 && "${ELAPSED}" -lt 8 && "${KARTA_LIVE_SWRENDER:-0}" != "1" ]]; then
+    log "${LAUNCHER} exited with code ${EXIT_CODE} after ${ELAPSED}s; retrying with software GPU fallback..."
+    apply_software_env
+    exec "${LAUNCHER}"
+fi
+
+exit "${EXIT_CODE}"

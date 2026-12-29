@@ -1,0 +1,59 @@
+# Core Arch Linux live system & bootloaders
+amd-ucode
+archlinux-keyring
+base
+dbus-broker-units
+dosfstools
+e2fsprogs
+efibootmgr
+grub
+intel-ucode
+linux
+linux-firmware
+mkinitcpio-archiso
+sudo
+syslinux
+
+# Graphics drivers (bare-metal, VirtIO-GL, and software llvmpipe fallback)
+mesa
+vulkan-intel
+vulkan-radeon
+vulkan-swrast
+vulkan-virtio
+
+# Hyprland 0.57 + Wayland desktop stack
+hyprland
+libnotify
+mako
+pipewire
+pipewire-pulse
+polkit
+seatd
+swaybg
+waybar
+wireplumber
+wl-clipboard
+xdg-desktop-portal-hyprland
+xdg-utils
+
+# Terminal, launcher & fonts (Latin + Nerd Icons + CJK)
+fuzzel
+kitty
+noto-fonts
+noto-fonts-cjk
+ttf-jetbrains-mono-nerd
+
+# Karta plugin & session-restore runtime + curated live utilities
+btop
+fastfetch
+git
+jq
+libdrm
+lua
+nano
+networkmanager
+openssh
+pixman
+python
+spdlog
+vim

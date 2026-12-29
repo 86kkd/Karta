@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# First-boot showcase workspace initializer.
+# Opens the interactive Karta Live Tour alongside 2 lightweight demo windows so
+# horizontal lane scrolling and 3-window card stacking can be felt immediately.
+
+set -uo pipefail
+
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/karta-live"
+STAMP_FILE="${STATE_DIR}/tour-launched"
+mkdir -p "${STATE_DIR}"
+
+if [[ -f "${STAMP_FILE}" ]]; then
+    exit 0
+fi
+touch "${STAMP_FILE}"
+
+# Wait briefly for Hyprland IPC & plugin layout to settle.
+for _ in $(seq 1 25); do
+    if command -v hyprctl >/dev/null 2>&1 && hyprctl monitors -j >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.2
+done
+
+# Window 1: Guided interactive walkthrough (leftmost stack)
+kitty --class karta-tour --title "Karta Live Tour" /usr/local/bin/karta-live-tour &
+sleep 0.45
+
+# Window 2: Live telemetry demo card (fills the right half of the initial 2-stack viewport)
+kitty --class karta-demo-metrics --title "Demo 2 · Live Telemetry" /usr/local/bin/karta-demo-panel metrics &
+sleep 0.35
+
+# Window 3: 4-Rule Keybinding Algebra card (sits right off-screen to show scrolling + 3-card fan!)
+kitty --class karta-demo-ref --title "Demo 3 · Keybinding Reference" /usr/local/bin/karta-demo-panel reference &
+sleep 0.45
+
+# Return focus to the Guided Tour window on the left.
+if command -v hyprctl >/dev/null 2>&1; then
+    hyprctl eval 'hl.dispatch(hl.dsp.focus({ window = "class:karta-tour" }))' >/dev/null 2>&1 || true
+fi

@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Lightweight ANSI terminal demo panels opened alongside Karta Live Tour.
+
+Provides 2-3 instant visual windows on first boot so visitors can immediately
+feel horizontal lane scrolling (Super + H/L) and form a 3-window fanned card
+stack (Super + Alt + H) without hunting for apps to open first.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import signal
+import sys
+import time
+
+ESC = "\033["
+RESET = ESC + "0m"
+BOLD = ESC + "1m"
+DIM = ESC + "2m"
+
+
+def fg(r: int, g: int, b: int) -> str:
+    return f"\033[38;2;{r};{g};{b}m"
+
+
+def bg(r: int, g: int, b: int) -> str:
+    return f"\033[48;2;{r};{g};{b}m"
+
+
+def trunc(text: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    return text if len(text) <= width else text[: max(1, width - 1)] + "…"
+
+
+def header(cols: int, rgb: tuple[int, int, int], badge: str, title: str, right: str) -> list[str]:
+    r, g, b = rgb
+    max_t = max(6, cols - len(badge) - len(right) - 4)
+    t = trunc(title, max_t)
+    pad = max(1, cols - len(badge) - len(t) - len(right) - 2)
+    h1 = (
+        f"{bg(r, g, b)}{fg(17, 17, 27)}{BOLD}{badge}{RESET} "
+        f"{fg(r, g, b)}{BOLD}{t}{RESET}{' ' * pad}"
+        f"{DIM}{fg(186, 194, 222)}{right}{RESET}"
+    )
+    h2 = f"{fg(r, g, b)}{'━' * cols}{RESET}"
+    return [h1, h2]
+
+
+def render_metrics(cols: int, rows: int, tick: float) -> list[str]:
+    out = header(cols, (148, 226, 213), " DEMO 2 ", "Live Telemetry · Try Stacking Me!", "CARD 2")
+    out.append("")
+    bar_w = max(8, min(28, cols - 24))
+
+    def bar(label: str, val: float, col: tuple[int, int, int]) -> str:
+        val = max(0.05, min(0.98, val))
+        filled = int(bar_w * val)
+        r, g, b = col
+        bstr = f"{fg(r, g, b)}{'█' * filled}{fg(69, 71, 90)}{'░' * (bar_w - filled)}{RESET}"
+        return f"  {fg(186, 194, 222)}{label:<11}{RESET} {bstr} {fg(r, g, b)}{BOLD}{int(val * 100):3d}%{RESET}"
+
+    out.append(f"  {fg(148, 226, 213)}{BOLD}KARTA LIVE SHOWCASE · STACK ME WITH SUPER+ALT+H{RESET}")
+    out.append("")
+    out.append(bar("Lane Flow", 0.42 + 0.12 * math.sin(tick * 0.7), (137, 180, 250)))
+    out.append(bar("Card Fan", 0.62 + 0.05 * math.cos(tick * 0.5), (203, 166, 247)))
+    out.append(bar("2D Spine", 0.51 + 0.10 * math.sin(tick * 0.9 + 1.0), (148, 226, 213)))
+    out.append(bar("Session", 0.88, (166, 227, 161)))
+    out.append("")
+    tips = [
+        ("Try 1", "Press Super + Alt + H to merge this window into Stack 1"),
+        ("Try 2", "Press Super + L to focus Demo 3, then Super + Alt + H again"),
+        ("Result", "3+ windows auto-fan into overlapping cards (61.8% active)!"),
+        ("Cycle", "Press Super + J / K (or Up/Down) to flip through cards"),
+        ("Expand", "Press Super + F to expand the stack, Super + F to restore"),
+    ]
+    for label, text in tips:
+        out.append(
+            f"  {fg(249, 226, 175)}{BOLD}{label:<7}{RESET} "
+            f"{fg(205, 214, 244)}{trunc(text, max(8, cols - 12))}{RESET}"
+        )
+    out.append("")
+    out.append(f"  {DIM}{fg(148, 163, 184)}Press Ctrl+C or Super+Q to close this demo card.{RESET}")
+    return out[:rows]
+
+
+def render_reference(cols: int, rows: int, _tick: float) -> list[str]:
+    out = header(cols, (203, 166, 247), " DEMO 3 ", "4-Rule Keybinding Algebra", "CARD 3")
+    out.append("")
+    out.append(f"  {fg(203, 166, 247)}{BOLD}ONE MODIFIER PATTERN — ZERO MEMORIZATION{RESET}")
+    out.append("")
+    rows_tbl = [
+        ("Super + H/J/K/L (or Arrows)", "Move focus / scroll lane", (137, 180, 250)),
+        ("Super + Alt + H/J/K/L",       "Carry window / merge into card stack", (148, 226, 213)),
+        ("Super + Shift + H/J/K/L",     "Swap active window across stacks", (250, 179, 135)),
+        ("Super + Ctrl + H/J/K/L",      "Jump to another monitor (+Alt moves win)", (203, 166, 247)),
+        ("Super + N / M / , / .",       "Switch 2D Karta workspace (all monitors)", (249, 226, 175)),
+        ("Super + Alt + N/M/,/.",       "Carry window to adjacent 2D Karta", (166, 227, 161)),
+        ("Super + I  /  Super + Esc",   "Open / accept or cancel Overview + Map", (245, 194, 231)),
+        ("Super + F",                   "Expand / restore focused stack", (137, 180, 250)),
+        ("Super + Ctrl + S / R",        "Save / restore Karta session snapshot", (166, 227, 161)),
+        ("Super + T / Return / D",      "Guided Tour / New Kitty / Fuzzel Apps", (186, 194, 222)),
+    ]
+    for keys, desc, col in rows_tbl:
+        r, g, b = col
+        out.append(
+            f"  {fg(r, g, b)}{BOLD}{keys:<28}{RESET} "
+            f"{fg(205, 214, 244)}{trunc(desc, max(8, cols - 32))}{RESET}"
+        )
+    out.append("")
+    out.append(
+        f"  {fg(166, 227, 161)}{BOLD}TIP:{RESET} "
+        f"{fg(205, 214, 244)}Press Super + Alt + H right now to join the 3-card stack!{RESET}"
+    )
+    return out[:rows]
+
+
+def render_notes(cols: int, rows: int, _tick: float) -> list[str]:
+    out = header(cols, (137, 180, 250), " DEMO 4 ", "Karta 3-Layer Mental Model", "EXTRA")
+    out.append("")
+    diagram = [
+        "  Layer 3: 2D Karta Workspaces  (all monitors sync in lockstep)",
+        "     Row 1:  [ Karta 1 ] <---> [ Karta 2 ] <---> [ + New ]",
+        "                 ^",
+        "                 v",
+        "     Row 2:  [ Karta 3 ] <---> [ + New ]",
+        "",
+        "  Layer 2: Scrolling Lane       (auto ROW on landscape, COL on portrait)",
+        "  Layer 1: Window Stack         (1-2 split, 3+ auto-fanned card deck)",
+        "",
+        "  Bonus:   Cross-Reboot Session Restore (karta-session save / restore)",
+    ]
+    for line in diagram:
+        out.append(f"{fg(205, 214, 244)}{trunc(line, cols - 1)}{RESET}")
+    return out[:rows]
+
+
+def main() -> None:
+    kind = sys.argv[1] if len(sys.argv) > 1 else "metrics"
+    renderers = {
+        "metrics": render_metrics,
+        "reference": render_reference,
+        "notes": render_notes,
+    }
+    renderer = renderers.get(kind, render_metrics)
+
+    resized = False
+
+    def on_winch(_signum: int, _frame: object) -> None:
+        nonlocal resized
+        resized = True
+
+    signal.signal(signal.SIGWINCH, on_winch)
+
+    tick = 0.0
+    try:
+        while True:
+            resized = False
+            try:
+                sz = os.get_terminal_size()
+                cols, rows = max(24, sz.columns), max(10, sz.lines)
+            except OSError:
+                cols, rows = 80, 24
+
+            lines = renderer(cols, rows, tick)
+            sys.stdout.write("\033[?25l\033[H\033[2J" + "\r\n".join(lines))
+            sys.stdout.flush()
+
+            deadline = time.monotonic() + (0.9 if kind == "metrics" else 2.5)
+            while time.monotonic() < deadline and not resized:
+                time.sleep(0.1)
+            if not resized:
+                tick += 1.0
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.stdout.write("\033[?25h" + RESET + "\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,126 @@
+name: Build Karta Live Showcase ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_version:
+        description: "ISO version suffix (leave empty for YYYY.MM.DD)"
+        required: false
+        default: ""
+        type: string
+      upload_artifact:
+        description: "Upload built ISO & SHA256SUMS as a GitHub Actions artifact"
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "iso-*"
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-live-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-profile:
+    name: Validate Archiso Profile & Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install validation tools
+        run: sudo apt-get update && sudo apt-get install -y lua5.4 python3-yaml
+
+      - name: Run ISO profile unit tests
+        run: python3 tests/test_iso_profile.py -v
+
+  build-live-iso:
+    name: Build Archiso Live Showcase (x86_64)
+    needs: validate-profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free GitHub runner disk space for Archiso
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Resolve ISO version
+        id: meta
+        shell: bash
+        run: |
+          if [[ -n "${{ inputs.iso_version }}" ]]; then
+            VER="${{ inputs.iso_version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER="${TAG#iso-}"
+          else
+            VER="$(date -u +%Y.%m.%d)"
+          fi
+          # Keep filename-safe characters only
+          VER="$(printf '%s' "${VER}" | tr -cd 'A-Za-z0-9._-')"
+          echo "iso_version=${VER}" >> "${GITHUB_OUTPUT}"
+          echo "iso_filename=karta-live-showcase-${VER}-x86_64.iso" >> "${GITHUB_OUTPUT}"
+
+      - name: Build Karta Live Showcase ISO in Arch Linux container
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/iso-out"
+          docker run --rm --privileged \
+            -e "KARTA_ISO_VERSION=${{ steps.meta.outputs.iso_version }}" \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            archlinux:latest \
+            bash -euxo pipefail -c '
+              pacman-key --init
+              pacman-key --populate archlinux
+              pacman -Sy --noconfirm archlinux-keyring
+              pacman -Syu --noconfirm --needed \
+                archiso grub base-devel cmake pkgconf \
+                hyprland spdlog lua pixman libdrm python
+              /work/iso/scripts/build-iso.sh \
+                --version "${KARTA_ISO_VERSION}" \
+                --out-dir /work/iso-out \
+                --work-dir /tmp/archiso-work
+              chmod 0644 /work/iso-out/*
+            '
+
+      - name: Verify ISO artifact and SHA256SUMS
+        run: |
+          cd "${GITHUB_WORKSPACE}/iso-out"
+          ls -lh
+          test -f "${{ steps.meta.outputs.iso_filename }}"
+          test -f SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Upload Live ISO and SHA256SUMS artifact
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.upload_artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: karta-live-showcase-${{ steps.meta.outputs.iso_version }}-x86_64
+          path: |
+            iso-out/${{ steps.meta.outputs.iso_filename }}
+            iso-out/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Attach Live ISO and SHA256SUMS to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            iso-out/${{ steps.meta.outputs.iso_filename }}
+            iso-out/SHA256SUMS
+          generate_release_notes: true

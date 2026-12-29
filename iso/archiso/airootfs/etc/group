@@ -1,0 +1,9 @@
+root:x:0:root
+tty:x:5:
+wheel:x:998:karta
+audio:x:996:karta
+input:x:994:karta
+render:x:989:karta
+video:x:985:karta
+seat:x:971:karta
+karta:x:1000:
