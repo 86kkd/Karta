@@ -1,0 +1,111 @@
+# Maintainer: 86kkd <https://github.com/86kkd>
+pkgname=hyprland-karta-git
+pkgver=0.r346.g3267c4e
+pkgrel=1
+pkgdesc='Scrolling, card-stacking, 2D multi-monitor workspace layout plugin for Hyprland (0.57+ Lua)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/86kkd/Karta'
+license=('MIT')
+depends=(
+    'hyprland'
+    'lua'
+    'pixman'
+    'libdrm'
+    'python'
+)
+makedepends=(
+    'git'
+    'cmake'
+    'pkgconf'
+    'spdlog'
+)
+optdepends=(
+    'libnotify: desktop notifications and interactive login restore prompt for karta-session'
+    'rofi: dmenu-style session restore prompt for karta-session'
+    'fuzzel: Wayland launcher prompt for karta-session'
+    'yad: GUI dialog prompt for karta-session'
+    'kitty: default terminal for karta-try sandbox and restored terminal sessions'
+    'alacritty: alternative terminal for karta-try sandbox'
+    'foot: lightweight Wayland terminal for karta-try sandbox'
+    'ghostty: alternative terminal for karta-try sandbox'
+    'jq: Hyprland instance discovery for hsctl fish completions'
+    'fish: shell completion support for hsctl'
+)
+provides=('hyprland-karta')
+conflicts=('hyprland-karta')
+options=('!lto')
+install=hyprland-karta-git.install
+source=("${pkgname}::git+https://github.com/86kkd/Karta.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$srcdir/$pkgname"
+    if git describe --long --tags --abbrev=7 >/dev/null 2>&1; then
+        git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+    else
+        printf '0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+    fi
+}
+
+build() {
+    cmake -B "$srcdir/$pkgname/build" -S "$srcdir/$pkgname" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBUILD_TESTING=OFF \
+        -Wno-dev
+    cmake --build "$srcdir/$pkgname/build" --target karta
+}
+
+check() {
+    # Configure logic tests in a separate build directory so build() keeps
+    # -DBUILD_TESTING=OFF and makepkg --nocheck skips building test binaries.
+    cmake -B "$srcdir/$pkgname/build-test" -S "$srcdir/$pkgname" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_TESTING=ON \
+        -Wno-dev
+    cmake --build "$srcdir/$pkgname/build-test" --target karta_logic_tests
+    ctest --test-dir "$srcdir/$pkgname/build-test" --output-on-failure
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+
+    # Hyprland plugin shared library
+    install -Dm755 build/karta.so "$pkgdir/usr/lib/hyprland/plugins/karta.so"
+
+    # Companion CLIs
+    install -Dm755 scripts/karta-session "$pkgdir/usr/bin/karta-session"
+    if [[ -f scripts/karta-try ]]; then
+        install -Dm755 scripts/karta-try "$pkgdir/usr/bin/karta-try"
+    fi
+
+    # Lua preset and example modules
+    if [[ -f examples/karta-preset.lua ]]; then
+        install -Dm644 examples/karta-preset.lua "$pkgdir/usr/share/karta/lua/karta-preset.lua"
+    fi
+    install -Dm644 examples/karta-layout.lua "$pkgdir/usr/share/karta/lua/karta-layout.lua"
+    install -Dm644 examples/session/karta-session.lua "$pkgdir/usr/share/karta/lua/karta-session.lua"
+    sed -i 's|os\.getenv("HOME") \.\. "/\.local/bin/karta-session"|"/usr/bin/karta-session"|g' \
+        "$pkgdir/usr/share/karta/lua/karta-session.lua"
+
+    # Session rules configuration template
+    install -Dm644 examples/session/session-rules.toml "$pkgdir/usr/share/karta/session-rules.toml"
+
+    # Systemd user units (rewrite user-local binary path to /usr/bin/karta-session)
+    install -Dm644 examples/session/karta-session-autosave.service \
+        "$pkgdir/usr/lib/systemd/user/karta-session-autosave.service"
+    install -Dm644 examples/session/karta-session-autosave.timer \
+        "$pkgdir/usr/lib/systemd/user/karta-session-autosave.timer"
+    install -Dm644 examples/session/karta-session-pre-shutdown.service \
+        "$pkgdir/usr/lib/systemd/user/karta-session-pre-shutdown.service"
+    sed -i 's|%h/\.local/bin/karta-session|/usr/bin/karta-session|g' \
+        "$pkgdir/usr/lib/systemd/user/karta-session-autosave.service" \
+        "$pkgdir/usr/lib/systemd/user/karta-session-pre-shutdown.service"
+
+    # Shell completions
+    install -Dm644 scripts/completions/hsctl.fish \
+        "$pkgdir/usr/share/fish/vendor_completions.d/hsctl.fish"
+
+    # License
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

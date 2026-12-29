@@ -1,0 +1,44 @@
+post_install() {
+    cat <<'EOF'
+==> Karta Hyprland plugin installed to /usr/lib/hyprland/plugins/karta.so
+
+==> 1. Load Karta in ~/.config/hypr/hyprland.lua (Hyprland 0.57+ Lua):
+    hl.plugin.load("/usr/lib/hyprland/plugins/karta.so")
+    dofile("/usr/share/karta/lua/karta-preset.lua").setup({
+        nav = "hjkl", -- or "arrows"
+    })
+
+    To load immediately into a running Hyprland session without restarting:
+    hyprctl plugin load /usr/lib/hyprland/plugins/karta.so
+    (or from Lua: hl.exec_cmd("hyprctl plugin load /usr/lib/hyprland/plugins/karta.so"))
+
+==> 2. Try Karta in an isolated nested sandbox without touching ~/.config/hypr/:
+    karta-try --plugin /usr/lib/hyprland/plugins/karta.so
+
+==> 3. Optional cross-reboot session save & restore (karta-session):
+    systemctl --user daemon-reload
+    systemctl --user enable --now karta-session-autosave.timer
+    systemctl --user enable --now karta-session-pre-shutdown.service
+
+    Copy /usr/share/karta/session-rules.toml to ~/.config/karta/session-rules.toml
+    to customize rules, or load /usr/share/karta/lua/karta-session.lua in hyprland.lua.
+
+==> IMPORTANT: Hyprland plugins bind against internal compositor ABI.
+    Rebuild hyprland-karta-git after every Arch `hyprland` package upgrade!
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> Karta has been upgraded.
+==> Reload the plugin in your running Hyprland session or restart Hyprland:
+    hyprctl plugin unload /usr/lib/hyprland/plugins/karta.so
+    hyprctl plugin load /usr/lib/hyprland/plugins/karta.so
+
+==> If systemd user units are enabled, reload the user daemon:
+    systemctl --user daemon-reload
+
+==> Reminder: Always rebuild hyprland-karta-git whenever the Arch `hyprland`
+    package upgrades to keep compositor plugin ABI in sync.
+EOF
+}

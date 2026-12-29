@@ -1,0 +1,75 @@
+name: Hyprland ABI Watch
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hyprland-abi-watch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arch-hyprland-abi-check:
+    name: Arch Linux latest Hyprland ABI, PKGBUILD & script checks
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --cap-add=SYS_PTRACE
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install latest Hyprland, build tools, Lua 5.4, and Python
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git cmake pkgconf mesa hyprland spdlog lua lua54 pixman libdrm python
+
+      - name: Record upstream package versions
+        run: |
+          echo "## Upstream Arch Package Versions" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          pacman -Q hyprland lua lua54 spdlog pixman libdrm cmake pkgconf python | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'pkg-config hyprland: %s\n' "$(pkg-config --modversion hyprland)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Release plugin and verify exported plugin symbols
+        run: |
+          cmake -S . -B ./abi-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build ./abi-release --target karta -j"$(nproc)"
+          test -f ./abi-release/karta.so
+          nm -D ./abi-release/karta.so | grep -q ' T pluginAPIVersion$'
+          nm -D ./abi-release/karta.so | grep -q ' T pluginInit$'
+          nm -D ./abi-release/karta.so | grep -q ' T pluginExit$'
+
+      - name: Build Debug + ASan/UBSan and run C++ logic tests
+        run: |
+          cmake -S . -B ./abi-debug -DCMAKE_BUILD_TYPE=Debug -DKARTA_ENABLE_SANITIZERS=ON -DBUILD_TESTING=ON
+          cmake --build ./abi-debug -j"$(nproc)"
+          ctest --test-dir ./abi-debug --output-on-failure
+
+      - name: Validate AUR PKGBUILD and install script syntax
+        run: |
+          bash -n packaging/aur/PKGBUILD packaging/aur/hyprland-karta-git.install
+          test -s packaging/aur/.SRCINFO
+          grep -q '^pkgname = hyprland-karta-git$' packaging/aur/.SRCINFO
+          if [ -f scripts/karta-try ]; then
+            bash -n scripts/karta-try
+          fi
+
+      - name: Run Lua 5.4 tests
+        run: |
+          lua5.4 tests/karta_keybinds_tests.lua
+          if [ -f tests/karta_preset_tests.lua ]; then
+            lua5.4 tests/karta_preset_tests.lua
+          fi
+
+      - name: Run Python syntax and CLI tests
+        run: |
+          python3 -m py_compile scripts/karta-session scripts/*.py
+          python3 tests/test_karta_session_cli.py -v
+          if [ -f tests/test_karta_try.py ]; then
+            python3 tests/test_karta_try.py -v
+          fi
