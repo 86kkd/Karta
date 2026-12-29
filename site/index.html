@@ -1,0 +1,830 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Karta — Scrolling Lanes, Fanned Card Stacks &amp; 2D Multi-Monitor Workspaces for Hyprland</title>
+  <meta name="description" content="Karta is a Hyprland 0.57+ Lua layout plugin with auto row/col scrolling lanes, 3+ window fanned card stacks (61.8%), 2D synced multi-monitor workspaces + Overview minimap, and cross-reboot session restore.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://86kkd.github.io/Karta/">
+  <meta property="og:title" content="Karta — 2D Scrolling, Card-Stacking &amp; Session-Restoring Layout for Hyprland">
+  <meta property="og:description" content="Auto landscape/portrait scrolling lanes, 3+ window fanned card stacks, synced multi-monitor 2D Karta workspaces with live minimap, and cross-reboot session restore.">
+  <meta property="og:image" content="https://86kkd.github.io/Karta/videos/karta-showcase.gif">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#0b0e17">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b0e17'/%3E%3Crect x='10' y='12' width='22' height='18' rx='4' fill='%2389b4fa'/%3E%3Crect x='36' y='12' width='18' height='18' rx='4' fill='%23cba6f7' opacity='.9'/%3E%3Crect x='10' y='34' width='22' height='18' rx='4' fill='%2394e2d5' opacity='.9'/%3E%3Crect x='36' y='34' width='18' height='18' rx='4' fill='none' stroke='%23f9e2af' stroke-width='2.5' stroke-dasharray='4 3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content" data-i18n="a11y.skip">Skip to main content</a>
+
+  <div class="aurora-bg" aria-hidden="true">
+    <div class="aurora-blob aurora-blob-1"></div>
+    <div class="aurora-blob aurora-blob-2"></div>
+    <div class="aurora-blob aurora-blob-3"></div>
+  </div>
+  <div class="dot-grid" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#top" aria-label="Karta home">
+        <svg class="brand-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="#13192b" stroke="rgba(137,180,250,0.42)" stroke-width="1.5"/>
+          <rect x="7" y="8" width="13" height="10" rx="2.5" fill="#89b4fa"/>
+          <rect x="23" y="8" width="10" height="10" rx="2.5" fill="#cba6f7" opacity="0.9"/>
+          <rect x="7" y="21" width="13" height="11" rx="2.5" fill="#94e2d5" opacity="0.9"/>
+          <rect x="23" y="21" width="10" height="11" rx="2.5" stroke="#f9e2af" stroke-width="1.6" stroke-dasharray="3 2"/>
+        </svg>
+        <span>Karta</span>
+        <span class="brand-version">Hyprland 0.57+ Lua</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#showcase" data-i18n="nav.showcase">Showcase</a>
+        <a href="#pillars" data-i18n="nav.pillars">4 Pillars</a>
+        <a href="#install" data-i18n="nav.install">Try &amp; Install</a>
+        <a href="#keybinds" data-i18n="nav.keybinds">Keybinds</a>
+        <a href="#pillar-session" data-i18n="nav.session">Session Restore</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language switcher">
+          <button type="button" class="lang-btn is-active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-lang="zh" aria-pressed="false">中文</button>
+        </div>
+        <a class="nav-gh" href="https://github.com/86kkd/Karta" target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.05 1.53 1.05.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- HERO -->
+    <section id="top" class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="hero-eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span data-i18n="hero.eyebrow">HYPRLAND 0.57+ LUA LAYOUT PLUGIN · MIT OPEN SOURCE</span>
+          </div>
+
+          <h1>
+            <span data-i18n="hero.titleStart">Scrolling lanes, fanned cards &amp; 2D multi-monitor workspaces</span>
+            <span class="hero-gradient" data-i18n="hero.titleAccent"> — that survive reboots.</span>
+          </h1>
+
+          <p class="hero-sub" data-i18n="hero.sub">
+            Line up readable windows along auto-oriented landscape/portrait tracks, fan 3+ stacked windows into golden-ratio overlapping cards, switch every monitor in lockstep on a 2D map with a live Overview minimap, and restore your entire desktop after an Arch kernel reboot.
+          </p>
+
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="#install" data-select-tab="try">
+              <span data-i18n="hero.ctaTry">Try in 30s Without Touching Config</span>
+            </a>
+            <a class="btn btn-secondary" href="#install" data-select-tab="iso">
+              <span data-i18n="hero.ctaIso">Download Live ISO</span>
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/86kkd/Karta" target="_blank" rel="noopener noreferrer">
+              <span data-i18n="hero.ctaGithub">View on GitHub</span>
+            </a>
+          </div>
+
+          <div class="proof-strip" aria-label="Core capabilities summary">
+            <div class="proof-item">
+              <div class="proof-value"><span class="dot" style="background: var(--blue);"></span><span>auto row / col</span></div>
+              <div class="proof-label" data-i18n="proof.lanes">Landscape scrolls ← →, portrait scrolls ↑ ↓</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-value"><span class="dot" style="background: var(--purple);"></span><span>61.8% / 19.1%</span></div>
+              <div class="proof-label" data-i18n="proof.cards">3+ windows auto-fan into golden card stacks</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-value"><span class="dot" style="background: var(--teal);"></span><span>2D Sync + HUD</span></div>
+              <div class="proof-label" data-i18n="proof.map">All monitors move together + live Overview</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-value"><span class="dot" style="background: var(--green);"></span><span>karta-session</span></div>
+              <div class="proof-label" data-i18n="proof.session">Connector remap, Firefox re-home &amp; AI CLI resume</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SHOWCASE STUDIO PLAYER -->
+        <div id="showcase" class="showcase-shell">
+          <div class="showcase-bar">
+            <div class="showcase-dots">
+              <span class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span class="showcase-title" data-i18n="showcase.chrome">DUAL-MONITOR WALKTHROUGH · LANDSCAPE (AUTO ROW) + PORTRAIT (AUTO COL)</span>
+            </div>
+            <div class="media-toggle" role="group" aria-label="Showcase media format">
+              <button type="button" id="media-btn-mp4" class="is-active" aria-pressed="true" data-i18n="showcase.mp4">HD 1080p60 MP4</button>
+              <button type="button" id="media-btn-gif" aria-pressed="false" data-i18n="showcase.gif">Preview GIF</button>
+            </div>
+          </div>
+
+          <div class="showcase-stage">
+            <video id="showcase-video" controls playsinline preload="metadata" poster="./videos/karta-showcase.gif">
+              <source src="./videos/karta-showcase.mp4" type="video/mp4">
+            </video>
+            <img id="showcase-gif" class="is-hidden" src="./videos/karta-showcase.gif" alt="Karta dual-monitor showcase walkthrough">
+            <div id="showcase-fallback" class="showcase-fallback-note is-hidden">
+              <strong data-i18n="showcase.missingTitle">Local preview mode — media attaches automatically on GitHub Pages</strong>
+              <span class="mono" style="color: var(--text-2); font-size: 0.82rem;">./videos/karta-showcase.mp4 · ./videos/karta-showcase.gif</span>
+              <a class="btn btn-ghost" href="https://github.com/86kkd/Karta/blob/main/videos/karta-showcase.mp4" target="_blank" rel="noopener noreferrer" data-i18n="showcase.watchGithub">Watch 1080p60 Video on GitHub</a>
+            </div>
+          </div>
+
+          <div class="showcase-foot">
+            <span data-i18n="showcase.caption">6-step dual-monitor recording: auto row/col lanes, 3+ window card stacks, in-place swap &amp; expand, cross-monitor transfer, 2D Karta HUD, and Overview minimap.</span>
+            <div class="showcase-foot-links">
+              <a href="./videos/karta-showcase.mp4" target="_blank" rel="noopener noreferrer">karta-showcase.mp4</a>
+              <a href="./videos/karta-showcase.gif" target="_blank" rel="noopener noreferrer">karta-showcase.gif</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 KILLER PILLARS INTERACTIVE PLAYGROUND -->
+    <section id="pillars" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag tag-blue" data-i18n="pillars.tag">INTERACTIVE PLAYGROUND · 4 KILLER PILLARS</span>
+          <h2 data-i18n="pillars.heading">Feel how Karta works before installing a single line</h2>
+          <p data-i18n="pillars.sub">Click windows, stack cards, glide across 2D multi-monitor workspaces, or step through a live Arch kernel-upgrade reboot recovery right here in your browser.</p>
+        </div>
+
+        <div class="pillars-stack">
+          <!-- PILLAR 1: AUTO LANDSCAPE / PORTRAIT SCROLLING LANES -->
+          <article id="pillar-lanes" class="pillar-card" data-accent="blue">
+            <div class="pillar-copy">
+              <span class="section-tag tag-blue" data-i18n="p1.tag">01 · SCROLLING LANES</span>
+              <h3 data-i18n="p1.title">Auto Landscape / Portrait Scrolling Lanes</h3>
+              <p data-i18n="p1.desc">Stop letting traditional binary-split tiling crush windows into unreadable slivers. New windows open at a comfortable fraction (default: 2 stacks per screen) and scroll smoothly along the lane.</p>
+              <ul class="pillar-bullets">
+                <li data-i18n="p1.b1">Landscape monitors automatically run horizontal <code>row</code> scrolling (<code>Super + H / L</code>).</li>
+                <li data-i18n="p1.b2">Portrait monitors automatically switch to vertical <code>col</code> scrolling (<code>Super + J / K</code>).</li>
+                <li data-i18n="p1.b3"><code>Super + F</code> expands a stack to fill the monitor while staying inside your scrolling lane.</li>
+              </ul>
+            </div>
+
+            <div class="pillar-stage" aria-label="Interactive scrolling lanes playground">
+              <div class="stage-toolbar">
+                <div class="stage-controls">
+                  <button type="button" class="ctrl-btn" id="lane-prev-row">← <span class="kbd kbd-super">H</span></button>
+                  <button type="button" class="ctrl-btn" id="lane-next-row"><span class="kbd kbd-super">L</span> →</button>
+                  <button type="button" class="ctrl-btn" id="lane-prev-col">↑ <span class="kbd kbd-super">K</span></button>
+                  <button type="button" class="ctrl-btn" id="lane-next-col"><span class="kbd kbd-super">J</span> ↓</button>
+                </div>
+                <button type="button" class="ctrl-btn" id="lane-expand-btn">
+                  <span class="kbd kbd-super">F</span> <span data-i18n="p1.expand">Expand Stack</span>
+                </button>
+              </div>
+
+              <div class="dual-mon-rig">
+                <div class="mon-bezel is-focused-blue" id="mon-landscape">
+                  <div class="mon-header">
+                    <span class="mon-badge" style="color: var(--blue);"><span class="dot" style="background: var(--blue);"></span>DP-2 · LANDSCAPE</span>
+                    <span data-i18n="p1.rowMode">AUTO ROW ← →</span>
+                  </div>
+                  <div class="lane-viewport lane-viewport-row">
+                    <div class="lane-track-row" id="lane-track-row">
+                      <button type="button" class="lane-win is-active" data-row-idx="0">
+                        <span class="win-chip" style="background: var(--blue);">CODE</span>
+                        <div class="win-title">core.cpp</div>
+                        <div class="win-lines"><span style="width: 88%;"></span><span style="width: 64%;"></span><span style="width: 78%;"></span></div>
+                      </button>
+                      <button type="button" class="lane-win" data-row-idx="1">
+                        <span class="win-chip" style="background: var(--teal);">METRICS</span>
+                        <div class="win-title">btop · 60Hz</div>
+                        <div class="win-lines"><span style="width: 74%;"></span><span style="width: 92%;"></span><span style="width: 55%;"></span></div>
+                      </button>
+                      <button type="button" class="lane-win" data-row-idx="2">
+                        <span class="win-chip" style="background: var(--purple);">SHELL</span>
+                        <div class="win-title">fish · karta</div>
+                        <div class="win-lines"><span style="width: 68%;"></span><span style="width: 84%;"></span><span style="width: 48%;"></span></div>
+                      </button>
+                      <button type="button" class="lane-win" data-row-idx="3">
+                        <span class="win-chip" style="background: var(--peach);">GIT</span>
+                        <div class="win-title">git log main</div>
+                        <div class="win-lines"><span style="width: 90%;"></span><span style="width: 72%;"></span><span style="width: 60%;"></span></div>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mon-bezel" id="mon-portrait">
+                  <div class="mon-header">
+                    <span class="mon-badge" style="color: var(--purple);"><span class="dot" style="background: var(--purple);"></span>DP-3 · PORTRAIT</span>
+                    <span data-i18n="p1.colMode">AUTO COL ↑ ↓</span>
+                  </div>
+                  <div class="lane-viewport lane-viewport-col">
+                    <div class="lane-track-col" id="lane-track-col">
+                      <button type="button" class="lane-win-col is-active" data-col-idx="0">
+                        <span class="win-chip" style="background: var(--pink);">DOCS</span>
+                        <div class="win-title">user-guide.md</div>
+                      </button>
+                      <button type="button" class="lane-win-col" data-col-idx="1">
+                        <span class="win-chip" style="background: var(--blue);">EVENTS</span>
+                        <div class="win-title">hyprctl stream</div>
+                      </button>
+                      <button type="button" class="lane-win-col" data-col-idx="2">
+                        <span class="win-chip" style="background: var(--green);">TESTS</span>
+                        <div class="win-title">ctest · PASS</div>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="stage-telemetry">
+                <span id="lane-status">Focused: DP-2 Landscape (auto row) · Stack 1/4 · width: 2/screen</span>
+                <span data-i18n="p1.hint">Click any window or use H/L &amp; J/K buttons</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- PILLAR 2: 3+ WINDOW FANNED CARD STACKS -->
+          <article id="pillar-cards" class="pillar-card" data-accent="purple">
+            <div class="pillar-copy">
+              <span class="section-tag tag-purple" data-i18n="p2.tag">02 · FANNED CARD STACKS</span>
+              <h3 data-i18n="p2.title">3+ Window Automatic Fanned Card Stacks</h3>
+              <p data-i18n="p2.desc">Group related windows into one stack with <code>Super + Alt + H</code>. With 1–2 windows, Karta splits cleanly. The moment a 3rd window joins, the stack transforms into a golden-ratio fanned deck.</p>
+              <ul class="pillar-bullets">
+                <li data-i18n="p2.b1">Focused card claims <strong>61.8%</strong> height at full width; previous focused card keeps <strong>19.1%</strong> at 95% width.</li>
+                <li data-i18n="p2.b2">Remaining background cards share <strong>19.1%</strong> with progressive cross-axis fanning and visible title tabs.</li>
+                <li data-i18n="p2.b3">Cycle cards with <code>Super + J / K</code> or click any peeking card directly — try pressing <code>J</code>/<code>K</code> when focused on the deck!</li>
+              </ul>
+            </div>
+
+            <div class="pillar-stage" aria-label="Interactive card stack fan playground">
+              <div class="stage-toolbar">
+                <div class="stage-controls">
+                  <button type="button" class="ctrl-btn" id="deck-remove-btn">− <span data-i18n="p2.pop">Pop</span></button>
+                  <button type="button" class="ctrl-btn is-purple" id="deck-add-btn">+ <span data-i18n="p2.merge">Merge Window</span></button>
+                  <button type="button" class="ctrl-btn" id="deck-prev-btn">↑ <span class="kbd kbd-super">K</span></button>
+                  <button type="button" class="ctrl-btn" id="deck-next-btn"><span class="kbd kbd-super">J</span> ↓</button>
+                </div>
+                <span class="mono" style="font-size: 0.76rem; color: var(--purple);" id="deck-count-pill">4 windows</span>
+              </div>
+
+              <div class="deck-layout">
+                <div class="deck-stage" id="deck-stage" tabindex="0" role="region" aria-label="Interactive card stack. Use Up/Down or J/K keys to cycle cards."></div>
+
+                <div class="deck-sidebar">
+                  <div class="deck-mode-badge is-fan" id="deck-mode-badge">3+ Fanned Card Deck</div>
+                  <div class="ratio-box">
+                    <div class="ratio-title" data-i18n="p2.ratiosTitle">Exact Stack Geometry</div>
+                    <div class="ratio-row">
+                      <div class="ratio-row-head"><span data-i18n="p2.ratioActive">Active card</span><strong id="ratio-active-val" style="color: var(--purple);">61.8%</strong></div>
+                      <div class="ratio-bar"><span id="ratio-active-bar" style="width: 61.8%; background: var(--purple);"></span></div>
+                    </div>
+                    <div class="ratio-row">
+                      <div class="ratio-row-head"><span data-i18n="p2.ratioPrev">Prev focused</span><strong id="ratio-prev-val" style="color: var(--blue);">19.1%</strong></div>
+                      <div class="ratio-bar"><span id="ratio-prev-bar" style="width: 19.1%; background: var(--blue);"></span></div>
+                    </div>
+                    <div class="ratio-row">
+                      <div class="ratio-row-head"><span data-i18n="p2.ratioOthers">Peeking cards</span><strong id="ratio-others-val" style="color: var(--teal);">19.1%</strong></div>
+                      <div class="ratio-bar"><span id="ratio-others-bar" style="width: 19.1%; background: var(--teal);"></span></div>
+                    </div>
+                  </div>
+                  <div class="ratio-box" style="font-size: 0.74rem; color: var(--text-2);" id="deck-tip" data-i18n="p2.tip">
+                    Try popping down to 2 windows to compare even split vs 3+ fanned deck.
+                  </div>
+                </div>
+              </div>
+
+              <div class="stage-telemetry">
+                <span id="deck-status">Mode: Card Deck · Active: #2 System Metrics (61.8%) · Secondary: #1 core.cpp (19.1%)</span>
+                <span data-i18n="p2.kbHint">Click any card or press J / K</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- PILLAR 3: 2D MULTI-MONITOR KARTA WORKSPACES + HUD & OVERVIEW -->
+          <article id="pillar-karta2d" class="pillar-card" data-accent="teal">
+            <div class="pillar-copy">
+              <span class="section-tag tag-teal" data-i18n="p3.tag">03 · 2D KARTA WORKSPACES</span>
+              <h3 data-i18n="p3.title">2D Multi-Monitor Sync + Live HUD &amp; Overview Minimap</h3>
+              <p data-i18n="p3.desc">A <strong>karta</strong> binds one workspace per physical monitor into a single desktop page arranged in 2D rows. Move left/right inside a row or up/down between rows — every monitor glides together.</p>
+              <ul class="pillar-bullets">
+                <li data-i18n="p3.b1">Centered <strong>live-thumbnail Karta Map HUD</strong> flashes on switch with vertical active-spine alignment.</li>
+                <li data-i18n="p3.b2">Empty temporary kartas (<code>*</code>) recycle automatically when left empty, keeping your map clean.</li>
+                <li data-i18n="p3.b3"><code>Super + I</code> opens read-only <strong>Overview</strong> with a compact minimap following your focused monitor.</li>
+              </ul>
+            </div>
+
+            <div class="pillar-stage" aria-label="Interactive 2D Karta workspace and Overview playground">
+              <div class="stage-toolbar">
+                <div class="stage-controls">
+                  <button type="button" class="ctrl-btn" data-karta-dir="l">← <span class="kbd kbd-super">N</span></button>
+                  <button type="button" class="ctrl-btn" data-karta-dir="d">↓ <span class="kbd kbd-super">M</span></button>
+                  <button type="button" class="ctrl-btn" data-karta-dir="u">↑ <span class="kbd kbd-super">,</span></button>
+                  <button type="button" class="ctrl-btn" data-karta-dir="r"><span class="kbd kbd-super">.</span> →</button>
+                </div>
+                <div class="stage-controls">
+                  <button type="button" class="ctrl-btn is-teal" id="karta-overview-btn">
+                    <span class="kbd kbd-super">I</span> <span data-i18n="p3.overview">Overview</span>
+                  </button>
+                  <button type="button" class="ctrl-btn is-hidden" id="karta-cancel-btn">
+                    <span class="kbd">Esc</span> <span data-i18n="p3.cancel">Cancel</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="karta2d-wrap">
+                <div class="karta-monitors-preview" id="karta-monitors-preview">
+                  <div class="karta-mini-screen is-mon-focus" id="karta-screen-l">
+                    <div class="karta-screen-bar">
+                      <span style="color: var(--blue);">DP-2 · LANDSCAPE</span>
+                      <span id="karta-l-ws">K1 · Code</span>
+                    </div>
+                    <div class="karta-screen-tiles is-row" id="karta-tiles-l"></div>
+                  </div>
+                  <div class="karta-mini-screen" id="karta-screen-p">
+                    <div class="karta-screen-bar">
+                      <span style="color: var(--purple);">DP-3 · PORTRAIT</span>
+                      <span id="karta-p-ws">K1 · Docs</span>
+                    </div>
+                    <div class="karta-screen-tiles is-col" id="karta-tiles-p"></div>
+                  </div>
+                  <div class="karta-hud-toast" id="karta-hud-toast" aria-live="polite">
+                    <div class="karta-hud-toast-title" id="karta-hud-title">LIVE KARTA MAP HUD</div>
+                    <div class="karta-hud-toast-sub" id="karta-hud-sub">Row 1 · K1 Code (DP-2 + DP-3 synced)</div>
+                  </div>
+                </div>
+
+                <div class="overview-minimap-bar is-hidden" id="overview-bar">
+                  <span id="overview-bar-text">OVERVIEW PREVIEW · Click any karta or press Super+I to accept, Esc to cancel untouched</span>
+                  <button type="button" class="ctrl-btn" id="overview-hop-mon" data-i18n="p3.hopMon">Follow Other Monitor</button>
+                </div>
+
+                <div class="karta-grid-board" id="karta-grid-board" role="grid" aria-label="2D Karta Workspace Grid"></div>
+              </div>
+
+              <div class="stage-telemetry">
+                <span id="karta-status">Active: Row 1, Col 1 (K1 · Code) · Both monitors synced</span>
+                <span data-i18n="p3.hint">Click cells or navigate with N / M / , / .</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- PILLAR 4: CROSS-REBOOT SESSION RESTORE -->
+          <article id="pillar-session" class="pillar-card" data-accent="green">
+            <div class="pillar-copy">
+              <span class="section-tag tag-green" data-i18n="p4.tag">04 · CROSS-REBOOT SESSION RESTORE</span>
+              <h3 data-i18n="p4.title">Survive Arch Kernel Reboots with <code>karta-session</code></h3>
+              <p data-i18n="p4.desc">Rolling-release kernel upgrades break Linux hibernation (<code>swsusp</code>/CRIU). Karta combines C++ layout placeholders with a zero-dependency Python <code>/proc</code> companion so your 2D workspace tree returns after reboot.</p>
+              <ul class="pillar-bullets">
+                <li data-i18n="p4.b1">Remaps monitors by <strong>connector name</strong> (<code>DP-2</code>, <code>DP-3</code>) — immune to DRM ID swaps across kernels.</li>
+                <li data-i18n="p4.b2">Rebuilds 2D kartas, 3+ card stacks, fullsize flags, marks, and pauses empty-karta auto-recycle during restore.</li>
+                <li data-i18n="p4.b3">Matches terminals via <code>KARTA_RESTORE_TOKEN</code> (with real <code>cwd</code> + <code>agy</code>/<code>codex</code>/<code>claude</code>/<code>pi</code> resume) and dynamically re-homes multi-window Firefox once page titles settle.</li>
+              </ul>
+            </div>
+
+            <div class="pillar-stage" aria-label="Interactive cross-reboot session restore timeline">
+              <div class="stage-toolbar">
+                <div class="stage-controls">
+                  <button type="button" class="ctrl-btn is-green" id="session-play-btn" data-i18n="p4.play">▶ Play Reboot Simulation</button>
+                  <button type="button" class="ctrl-btn" id="session-next-btn" data-i18n="p4.next">Next Step →</button>
+                </div>
+                <span class="mono" style="font-size: 0.74rem; color: var(--green);" id="session-step-counter">Step 1 / 5</span>
+              </div>
+
+              <div class="session-steps-nav" id="session-steps-nav" role="tablist" aria-label="Session restore stages">
+                <button type="button" class="session-step-btn is-active" data-step="0" role="tab" aria-selected="true">
+                  <span class="session-step-num">01</span>
+                  <span class="session-step-name" data-i18n="p4.s1Short">Snapshot &amp; Reboot</span>
+                </button>
+                <button type="button" class="session-step-btn" data-step="1" role="tab" aria-selected="false">
+                  <span class="session-step-num">02</span>
+                  <span class="session-step-name" data-i18n="p4.s2Short">Kernel Swap IDs</span>
+                </button>
+                <button type="button" class="session-step-btn" data-step="2" role="tab" aria-selected="false">
+                  <span class="session-step-num">03</span>
+                  <span class="session-step-name" data-i18n="p4.s3Short">Connector Remap</span>
+                </button>
+                <button type="button" class="session-step-btn" data-step="3" role="tab" aria-selected="false">
+                  <span class="session-step-num">04</span>
+                  <span class="session-step-name" data-i18n="p4.s4Short">Token &amp; Firefox</span>
+                </button>
+                <button type="button" class="session-step-btn" data-step="4" role="tab" aria-selected="false">
+                  <span class="session-step-num">05</span>
+                  <span class="session-step-name" data-i18n="p4.s5Short">Resumed &amp; Verified</span>
+                </button>
+              </div>
+
+              <div class="session-visual">
+                <div class="session-diagram">
+                  <div>
+                    <div class="session-stage-badge" id="session-stage-badge">STAGE 01 · SNAPSHOT BEFORE REBOOT</div>
+                    <p class="session-stage-desc" id="session-stage-desc"></p>
+                  </div>
+                  <div class="session-slots" id="session-slots"></div>
+                </div>
+                <pre class="session-terminal" id="session-terminal"></pre>
+              </div>
+
+              <div class="session-note" data-i18n="p4.honestNote">
+                <strong>Honest technical scope:</strong> Linux cannot hibernate GPU/Wayland handles across kernel versions. Karta restores layout topology, card stacks, browser titles, shell cwds, and AI CLI sessions cleanly — and logs any unseen app to <code>~/.local/state/karta/restore-failures.log</code> with native <code>hyprctl notify</code> alerts.
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- QUICK INSTALL & TRYOUT TABS -->
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag tag-green" data-i18n="install.tag">TRY IN 30 SECONDS · ZERO RISK</span>
+          <h2 data-i18n="install.heading">Try without touching your config, or install your way</h2>
+          <p data-i18n="install.sub">Launch an isolated nested Hyprland sandbox in 30 seconds, boot the zero-install Live Showcase ISO in QEMU or Ventoy USB, or install permanently via hyprpm, AUR, or Nix Flakes.</p>
+        </div>
+
+        <div class="install-card">
+          <div class="install-tabs" role="tablist" aria-label="Installation and tryout methods">
+            <button type="button" class="install-tab is-active" id="tab-try" role="tab" aria-selected="true" aria-controls="panel-try" data-tab="try">
+              <span data-i18n="install.tabTry">30s Sandbox (karta-try)</span>
+              <span class="tab-badge" data-i18n="install.recommended">Zero Config</span>
+            </button>
+            <button type="button" class="install-tab" id="tab-iso" role="tab" aria-selected="false" aria-controls="panel-iso" data-tab="iso">
+              <span data-i18n="install.tabIso">Live Showcase ISO</span>
+            </button>
+            <button type="button" class="install-tab" id="tab-hyprpm" role="tab" aria-selected="false" aria-controls="panel-hyprpm" data-tab="hyprpm">
+              <span>hyprpm</span>
+            </button>
+            <button type="button" class="install-tab" id="tab-aur" role="tab" aria-selected="false" aria-controls="panel-aur" data-tab="aur">
+              <span data-i18n="install.tabAur">AUR (Arch)</span>
+            </button>
+            <button type="button" class="install-tab" id="tab-nix" role="tab" aria-selected="false" aria-controls="panel-nix" data-tab="nix">
+              <span data-i18n="install.tabNix">Nix Flake</span>
+            </button>
+          </div>
+
+          <!-- TAB 1: 30s SANDBOX -->
+          <div id="panel-try" class="install-panel" role="tabpanel" aria-labelledby="tab-try">
+            <div class="install-panel-head">
+              <div>
+                <h3 data-i18n="install.tryTitle">Isolated Nested Hyprland Sandbox — ~/.config/hypr Untouched</h3>
+                <p data-i18n="install.tryDesc">Spins up a temporary Hyprland 0.57 session with dark-aurora defaults, interactive walkthrough terminals, and optional dual-monitor (landscape + portrait) virtual outputs. Defaults to Ctrl+Alt inside nested sessions so it never fights your outer Super key.</p>
+              </div>
+            </div>
+
+            <div class="code-grid">
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.tryShellLabel">From source (single or dual monitor)</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-try-src" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-try-src">git clone https://github.com/86kkd/Karta.git &amp;&amp; cd Karta
+./scripts/karta-try --build
+
+# Or test Landscape (auto row) + Portrait (auto col) together:
+./scripts/karta-try --monitors dual</pre>
+              </div>
+
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.tryNixLabel">One-line Nix Flake tryout (no clone needed)</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-try-nix" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-try-nix">nix run github:86kkd/Karta#try
+
+# Pass flags through directly:
+nix run github:86kkd/Karta#try -- --monitors dual --nav arrows</pre>
+              </div>
+            </div>
+
+            <div class="install-meta">
+              <span data-i18n="install.tryNote">Supports <code>--monitors single|dual</code>, <code>--nav hjkl|arrows</code>, <code>--mod CTRL_ALT|SUPER</code>, and <code>--dump-config</code>.</span>
+            </div>
+          </div>
+
+          <!-- TAB 2: LIVE SHOWCASE ISO -->
+          <div id="panel-iso" class="install-panel is-hidden" role="tabpanel" aria-labelledby="tab-iso">
+            <div class="install-panel-head">
+              <div>
+                <h3 data-i18n="install.isoTitle">Bootable Archiso Live Showcase — Try Without Hyprland Installed</h3>
+                <p data-i18n="install.isoDesc">Not on Hyprland yet? Boot <code>karta-live-showcase-*-x86_64.iso</code> in QEMU/KVM, VirtualBox, VMware, or Ventoy USB. Ships with a matching ABI-built <code>karta.so</code>, dark-aurora Waybar/Kitty theme, and an auto-launched guided tour including a live <code>karta-session</code> demo.</p>
+              </div>
+              <a class="btn btn-secondary" href="https://github.com/86kkd/Karta/releases" target="_blank" rel="noopener noreferrer" data-i18n="install.isoReleases">Open GitHub Releases</a>
+            </div>
+
+            <div class="code-grid">
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.isoQemuLabel">Boot in QEMU/KVM (supports dual virtual monitors!)</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-iso-qemu" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-iso-qemu"># Download karta-live-showcase-*-x86_64.iso + SHA256SUMS from Releases
+sha256sum -c SHA256SUMS
+
+# Launch with dual VirtIO displays to test 2D multi-monitor Karta:
+./iso/scripts/test-iso-qemu.sh --iso karta-live-showcase-*-x86_64.iso --dual-monitor</pre>
+              </div>
+
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.isoBuildLabel">Or build via GitHub Actions / local Archiso</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-iso-build" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-iso-build"># Triggered via .github/workflows/build-live-iso.yml (or tags iso-* / v*)
+# Local Arch Linux build:
+sudo ./iso/scripts/build-iso.sh</pre>
+              </div>
+            </div>
+
+            <div class="install-meta">
+              <span data-i18n="install.isoNote">Zero-install live showcase environment (UEFI &amp; BIOS compatible) — does not modify host disks.</span>
+              <div class="install-links">
+                <a href="https://github.com/86kkd/Karta/blob/main/iso/README.md" target="_blank" rel="noopener noreferrer">iso/README.md</a>
+                <a href="https://github.com/86kkd/Karta/blob/main/.github/workflows/build-live-iso.yml" target="_blank" rel="noopener noreferrer">build-live-iso.yml</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: HYPRPM -->
+          <div id="panel-hyprpm" class="install-panel is-hidden" role="tabpanel" aria-labelledby="tab-hyprpm">
+            <div class="install-panel-head">
+              <div>
+                <h3 data-i18n="install.hyprpmTitle">Official Hyprland Plugin Manager + Clean 3-Line Lua Preset</h3>
+                <p data-i18n="install.hyprpmDesc">Install directly inside Hyprland 0.57+, enable Karta, and load the portable <code>examples/karta-preset.lua</code> module in your <code>~/.config/hypr/hyprland.lua</code>.</p>
+              </div>
+            </div>
+
+            <div class="code-grid">
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.hyprpmStep1">1. Install &amp; enable via hyprpm</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-hyprpm-sh" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-hyprpm-sh">hyprpm update
+hyprpm add https://github.com/86kkd/karta.git
+hyprpm enable karta
+
+# Optional: install cross-reboot session autosave &amp; shutdown hooks
+./examples/session/install-session-hooks.sh</pre>
+              </div>
+
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.hyprpmStep2">2. ~/.config/hypr/hyprland.lua (Hyprland 0.57+)</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-hyprpm-lua" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-hyprpm-lua">hl.permission("/usr/(bin|local/bin)/hyprpm", "plugin", "allow")
+hl.on("hyprland.start", function() hl.exec_cmd("hyprpm reload -n") end)
+
+-- Copy examples/karta-preset.lua to ~/.config/hypr/lua/karta-preset.lua
+dofile(os.getenv("HOME") .. "/.config/hypr/lua/karta-preset.lua").setup({
+  nav = "hjkl", -- or "arrows"
+  enable_session_binds = true,
+})</pre>
+              </div>
+            </div>
+
+            <div class="install-meta">
+              <span data-i18n="install.hyprpmNote">After Hyprland upgrades, run <code>hyprpm update</code> to rebuild against the new compositor ABI.</span>
+              <div class="install-links">
+                <a href="https://github.com/86kkd/Karta/blob/main/examples/karta-preset.lua" target="_blank" rel="noopener noreferrer">examples/karta-preset.lua</a>
+                <a href="https://github.com/86kkd/Karta/blob/main/docs/user-guide.md" target="_blank" rel="noopener noreferrer" data-i18n="links.userGuide">User Guide</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: AUR -->
+          <div id="panel-aur" class="install-panel is-hidden" role="tabpanel" aria-labelledby="tab-aur">
+            <div class="install-panel-head">
+              <div>
+                <h3 data-i18n="install.aurTitle">Arch Linux AUR Package (<code>hyprland-karta-git</code>)</h3>
+                <p data-i18n="install.aurDesc">Installs <code>karta.so</code>, <code>karta-session</code>, <code>karta-try</code>, portable Lua presets under <code>/usr/share/karta/lua/</code>, and ready-to-enable systemd user units for automatic session snapshots.</p>
+              </div>
+            </div>
+
+            <div class="code-grid">
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.aurCmdLabel">Install package &amp; enable session hooks</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-aur-sh" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-aur-sh">paru -S hyprland-karta-git
+# or: yay -S hyprland-karta-git
+
+# Enable 5-minute autosave + pre-shutdown snapshot hooks:
+systemctl --user enable --now \
+  karta-session-autosave.timer \
+  karta-session-pre-shutdown.service</pre>
+              </div>
+
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.aurLuaLabel">~/.config/hypr/hyprland.lua</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-aur-lua" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-aur-lua">hl.plugin.load("/usr/lib/hyprland/plugins/karta.so")
+
+dofile("/usr/share/karta/lua/karta-preset.lua").setup({
+  nav = "hjkl",
+  enable_session_binds = true,
+})</pre>
+              </div>
+            </div>
+
+            <div class="install-meta">
+              <span data-i18n="install.aurNote">Rebuild <code>hyprland-karta-git</code> whenever Arch upgrades the <code>hyprland</code> package.</span>
+              <div class="install-links">
+                <a href="https://github.com/86kkd/Karta/blob/main/packaging/aur/PKGBUILD" target="_blank" rel="noopener noreferrer">PKGBUILD</a>
+                <a href="https://github.com/86kkd/Karta/blob/main/packaging/README.md" target="_blank" rel="noopener noreferrer">packaging/README.md</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: NIX FLAKE -->
+          <div id="panel-nix" class="install-panel is-hidden" role="tabpanel" aria-labelledby="tab-nix">
+            <div class="install-panel-head">
+              <div>
+                <h3 data-i18n="install.nixTitle">Nix Flake &amp; Home Manager Module (<code>github:86kkd/Karta</code>)</h3>
+                <p data-i18n="install.nixDesc">Exposes <code>packages.&lt;system&gt;.karta</code>, <code>apps.&lt;system&gt;.try</code>, and <code>homeManagerModules.default</code> with declarative Lua preset generation and optional <code>karta-session</code> systemd timers.</p>
+              </div>
+            </div>
+
+            <div class="code-grid">
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.nixFlakeLabel">flake.nix input &amp; Home Manager</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-nix-hm" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-nix-hm"># flake.nix
+inputs.karta.url = "github:86kkd/Karta";
+
+# home.nix
+imports = [ inputs.karta.homeManagerModules.default ];
+
+programs.karta = {
+  enable = true;
+  sessionRestore.enable = true;
+};</pre>
+              </div>
+
+              <div class="code-block">
+                <div class="code-block-head">
+                  <span data-i18n="install.nixDirectLabel">Direct package or instant sandbox</span>
+                  <button type="button" class="copy-btn" data-copy-target="code-nix-cmd" data-i18n="common.copy">Copy</button>
+                </div>
+                <pre id="code-nix-cmd"># Try immediately in an isolated nested Hyprland session:
+nix run github:86kkd/Karta#try
+
+# Or reference the plugin derivation directly:
+# inputs.karta.packages.${pkgs.system}.karta</pre>
+              </div>
+            </div>
+
+            <div class="install-meta">
+              <span data-i18n="install.nixNote">Tracks upstream Hyprland flake inputs so plugin ABI stays locked to your compositor revision.</span>
+              <div class="install-links">
+                <a href="https://github.com/86kkd/Karta/blob/main/flake.nix" target="_blank" rel="noopener noreferrer">flake.nix</a>
+                <a href="https://github.com/86kkd/Karta/blob/main/packaging/README.md" target="_blank" rel="noopener noreferrer">packaging/README.md</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4-RULE KEYBINDING ALGEBRA -->
+    <section id="keybinds" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag tag-peach" data-i18n="keys.tag">ERGONOMICS · ZERO MEMORIZATION</span>
+          <h2 data-i18n="keys.heading">4-Rule Keybinding Algebra</h2>
+          <p data-i18n="keys.sub">Instead of dozens of unrelated chords, Karta pairs four consistent modifiers with two adjacent right-hand home rows: upper row stays inside the current karta, lower row glides across 2D kartas.</p>
+        </div>
+
+        <div class="keymap-shell">
+          <div class="keymap-top">
+            <div class="keymap-visual-rows">
+              <div class="key-cluster">
+                <span class="key-cluster-label" data-i18n="keys.upperLabel">Inside Karta:</span>
+                <span class="key-row-caps" id="upper-row-caps">
+                  <span class="kbd kbd-super">H</span>
+                  <span class="kbd kbd-super">J</span>
+                  <span class="kbd kbd-super">K</span>
+                  <span class="kbd kbd-super">L</span>
+                </span>
+              </div>
+              <div class="key-cluster">
+                <span class="key-cluster-label" data-i18n="keys.lowerLabel">Across 2D Kartas:</span>
+                <span class="key-row-caps">
+                  <span class="kbd kbd-gold">N</span>
+                  <span class="kbd kbd-gold">M</span>
+                  <span class="kbd kbd-gold">,</span>
+                  <span class="kbd kbd-gold">.</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="media-toggle" role="group" aria-label="Navigation key layout">
+              <button type="button" id="nav-style-hjkl" class="is-active" aria-pressed="true">H / J / K / L</button>
+              <button type="button" id="nav-style-arrows" aria-pressed="false" data-i18n="keys.arrows">Arrow Keys</button>
+            </div>
+          </div>
+
+          <div class="keymap-table-wrap">
+            <table class="keymap-table">
+              <thead>
+                <tr>
+                  <th data-i18n="keys.colMod">Modifier</th>
+                  <th data-i18n="keys.colRule">Rule</th>
+                  <th id="th-upper" data-i18n="keys.colUpper">Upper Row · H / J / K / L (Inside Karta)</th>
+                  <th data-i18n="keys.colLower">Lower Row · N / M / , / . (Across 2D Kartas)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="kbd kbd-super">Super</span></td>
+                  <td><strong data-i18n="keys.r1Rule">Navigate</strong></td>
+                  <td data-i18n="keys.r1Upper">Focus window or cycle fanned cards (← ↓ ↑ →)</td>
+                  <td data-i18n="keys.r1Lower">Switch 2D karta workspace across all monitors (← ↓ ↑ →)</td>
+                </tr>
+                <tr>
+                  <td><span class="kbd kbd-super">Super</span> + <span class="kbd kbd-alt">Alt</span></td>
+                  <td><strong data-i18n="keys.r2Rule">Carry window</strong></td>
+                  <td data-i18n="keys.r2Upper">Move, merge into 3+ card stack, or split out</td>
+                  <td data-i18n="keys.r2Lower">Carry active window into adjacent 2D karta</td>
+                </tr>
+                <tr>
+                  <td><span class="kbd kbd-super">Super</span> + <span class="kbd kbd-ctrl">Ctrl</span></td>
+                  <td><strong data-i18n="keys.r3Rule">Physical monitor</strong></td>
+                  <td data-i18n="keys.r3Upper">Focus monitor (+ Alt sends window directly across screens)</td>
+                  <td style="color: var(--text-2);">—</td>
+                </tr>
+                <tr>
+                  <td><span class="kbd kbd-super">Super</span> + <span class="kbd kbd-shift">Shift</span></td>
+                  <td><strong data-i18n="keys.r4Rule">Swap in place</strong></td>
+                  <td data-i18n="keys.r4Upper">Swap active window with neighboring stack in place</td>
+                  <td style="color: var(--text-2);">—</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="keymap-extras">
+            <div class="extra-bind">
+              <div><span class="kbd kbd-super">Super</span> + <span class="kbd kbd-gold">I</span></div>
+              <span data-i18n="keys.exOverview">Toggle interactive Overview &amp; minimap</span>
+            </div>
+            <div class="extra-bind">
+              <div><span class="kbd kbd-super">Super</span> + <span class="kbd">F</span></div>
+              <span data-i18n="keys.exExpand">Expand / restore current stack width</span>
+            </div>
+            <div class="extra-bind">
+              <div><span class="kbd kbd-super">Super</span> + <span class="kbd">Esc</span></div>
+              <span data-i18n="keys.exCancel">Cancel Overview &amp; return untouched</span>
+            </div>
+            <div class="extra-bind">
+              <div><span class="kbd kbd-super">Super</span> + <span class="kbd kbd-ctrl">Ctrl</span> + <span class="kbd">S</span> / <span class="kbd">R</span></div>
+              <span data-i18n="keys.exSession">Save / restore session (optional hook)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- COMPATIBILITY CALLOUT -->
+        <div class="compat-banner">
+          <div>
+            <h3 data-i18n="compat.title">Built exclusively for Hyprland 0.57+ Lua configuration</h3>
+            <p data-i18n="compat.desc">Uses native Lua callbacks under <code>hl.plugin.karta.*</code> inside <code>hyprland.lua</code> (no legacy string dispatchers or <code>.conf</code> hacks). Forked from hyprscroller, inspired by PaperWM, MIT licensed.</p>
+          </div>
+          <div class="hero-ctas" style="margin-top: 0;">
+            <a class="btn btn-primary" href="https://github.com/86kkd/Karta" target="_blank" rel="noopener noreferrer" data-i18n="compat.star">Star on GitHub</a>
+            <a class="btn btn-ghost" href="https://github.com/86kkd/Karta/blob/main/docs/session-restore.md" target="_blank" rel="noopener noreferrer" data-i18n="compat.sessionDoc">Session Restore Docs</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong style="color: var(--text-0);">Karta</strong>
+        <span data-i18n="footer.credit"> · MIT License · Forked from hyprscroller, inspired by PaperWM.</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/86kkd/Karta" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/86kkd/Karta/blob/main/README.md" target="_blank" rel="noopener noreferrer">README (EN)</a>
+        <a href="https://github.com/86kkd/Karta/blob/main/README-cn.md" target="_blank" rel="noopener noreferrer">中文文档</a>
+        <a href="https://github.com/86kkd/Karta/blob/main/docs/user-guide.md" target="_blank" rel="noopener noreferrer" data-i18n="links.userGuide">User Guide</a>
+        <a href="https://github.com/86kkd/Karta/blob/main/iso/README.md" target="_blank" rel="noopener noreferrer" data-i18n="links.isoGuide">Live ISO</a>
+        <a href="https://github.com/86kkd/Karta/blob/main/docs/promo-video-script.md" target="_blank" rel="noopener noreferrer" data-i18n="links.promoKit">Promo Playbook</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

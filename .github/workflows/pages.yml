@@ -1,0 +1,71 @@
+name: Deploy Showcase Website to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'videos/karta-showcase.mp4'
+      - 'videos/karta-showcase.gif'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Stage static site and showcase media
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Assemble _site artifact with showcase media
+        run: |
+          rm -rf _site
+          mkdir -p _site/videos
+          cp -R site/. _site/
+          touch _site/.nojekyll
+
+          if [ -f videos/karta-showcase.mp4 ]; then
+            cp videos/karta-showcase.mp4 _site/videos/karta-showcase.mp4
+          fi
+
+          if [ -f videos/karta-showcase.gif ]; then
+            cp videos/karta-showcase.gif _site/videos/karta-showcase.gif
+          fi
+
+          test -f _site/index.html
+          test -f _site/styles.css
+          test -f _site/app.js
+          ls -lh _site _site/videos
+
+      - name: Validate site JavaScript syntax
+        run: node --check _site/app.js
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
