@@ -26,17 +26,17 @@
 
 | 适用人群 | 体验方式 | 实际效果 |
 | --- | --- | --- |
-| **已在用 Hyprland 0.57+** | `./scripts/karta-try` | 在独立临时目录中启动隔离的嵌套 Hyprland 沙盒（退出自动清理），自带演示窗口与交互式速查卡片。 |
+| **已在用 Hyprland 0.57+** | `./scripts/karta-try` | 在独立临时目录中启动隔离的嵌套 Hyprland 沙盒（退出自动清理），自带**零快捷键冲突的交互命令台**（`1`–`5` / `h j k l` / `:` 命令）与 `./scripts/karta-try ctl <cmd>` 远程控制。 |
 | **Nix / NixOS 用户** | `nix run github:86kkd/Karta#try` | 直接通过 Flake 运行同一套零侵入嵌套沙盒，已预装绑定好 `karta.so`。 |
 | **暂未安装 Hyprland / 虚拟机 / U 盘** | **Karta Live Showcase ISO** | 从 [GitHub Releases](https://github.com/86kkd/Karta/releases) 下载 `karta-live-showcase-*-x86_64.iso`，直接在 QEMU/KVM、VirtualBox/VMware 或 Ventoy 启动盘中开机即玩（不写硬盘）。 |
 
-**常用 `karta-try` 参数**（嵌套会话默认使用 `Ctrl + Alt` 作为修饰键，避免与宿主机 `Super` 快捷键冲突）：
+**零快捷键冲突体验与常用 `karta-try` 参数**（终端交互命令台全部使用无修饰键单键与 `:` 命令，彻底避开宿主机快捷键拦截；嵌套窗口内的 `Ctrl + Alt` 快捷键也保留为可选兜底）：
 
 ```sh
-./scripts/karta-try                    # 单屏隔离沙盒
+./scripts/karta-try                    # 交互命令台（1-5 一键演示 / a 自动播放 / h j k l 自由试玩 / : 命令）
 ./scripts/karta-try --monitors dual    # 横屏（auto row）+ 竖屏（auto col）双屏沙盒
-./scripts/karta-try --nav arrows       # 使用方向键代替 H/J/K/L
-./scripts/karta-try --help             # 查看全部选项（--mod / --size / --plugin / --build）
+./scripts/karta-try --no-cli           # 经典嵌套窗口焦点模式（可配 --mod ALT / --nav arrows）
+./scripts/karta-try ctl step 2         # 在任意终端用命令驱动运行中的沙盒（ctl help / status / focus / quit）
 ```
 
 虚拟机与 Ventoy U 盘启动指南（含双屏 QEMU 测试命令）见 [`iso/README.md`](iso/README.md)。如果只想在浏览器里先看看交互演示，请访问 **[https://86kkd.github.io/Karta/](https://86kkd.github.io/Karta/)**。
@@ -293,7 +293,7 @@ hyprctl getoption general:layout
 
 ## 上手前 2 分钟演练
 
-装好之后（或直接在 `./scripts/karta-try` 沙盒中 —— 默认用 `Ctrl + Alt` 代替 `Super`，传入 `--mod SUPER` 除外），按顺序试一下这 6 个动作，立刻建立完整手感：
+装好之后（或直接运行 `./scripts/karta-try` —— 在启动终端的交互命令台里按单键 `1`–`5`、`a` 或 `h/j/k/l` 即可零冲突控制，也可在任意终端执行 `./scripts/karta-try ctl <cmd>`），按顺序试一下这 6 个动作，立刻建立完整手感：
 
 1. **打开 3–4 个窗口并滚动：** 连续开几个终端，按 `Super + H / L`（竖屏按 `Super + J / K`）。窗口始终保持舒适宽度并沿轨道平滑滚动。
 2. **叠出你的第一副卡片栈：** 切到第 2 个窗口按 `Super + Alt + H`，它会并入第 1 个栈形成上下平分；再切到下一个窗口按 `Super + Alt + H` —— **第 3 个窗口加入后，整个栈自动变成折扇式重叠卡片**！按 `Super + J / K` 在卡片间切换。
@@ -323,8 +323,8 @@ hyprctl getoption general:layout
 
 - **为什么我新建的空白工作区切走之后不见了？**
   这是刻意设计的防杂乱机制：新建的空白 Karta 初始为临时页（地图上显示虚线与 `*`），只要在里面打开或移入任意窗口就会转正保留；如果保持空白就切走（或后续关闭了其中最后一个窗口并离开），Karta 会自动回收空页并紧凑排列剩余页面。
-- **为什么 `./scripts/karta-try` 默认用 `Ctrl + Alt` 而不是 `Super`？**
-  在嵌套 Hyprland 窗口里，外层宿主机仍会拦截 `Super`。`karta-try` 默认使用 `Ctrl + Alt`（并始终同时绑定方向键，避免宿主机 `Ctrl + Alt + L` 锁屏冲突）；如需切换修饰键，传入 `--mod ALT` 或 `--mod SUPER` 即可。
+- **嵌套试玩时宿主机快捷键拦截怎么办？`./scripts/karta-try` 如何做到零冲突？**
+  在嵌套 Hyprland 窗口中，外层桌面可能会抢占 `Super` 或 `Ctrl + Alt` 组合键。`./scripts/karta-try` 默认在启动终端提供**无修饰键的交互命令台**（单键 `1`–`5`、`a`、`h/j/k/l` 及 `:` 命令），也支持在任意 shell 运行 `./scripts/karta-try ctl <cmd>`；嵌套窗口内的 `Ctrl + Alt` 快捷键保留为可选兜底（可按需传 `--no-cli`、`--mod ALT` 或 `--mod SUPER`）。
 - **如何让 Firefox 多个窗口在重启后精准回到各自的 Karta？**
   在 Firefox 的 **Settings → General → Startup** 勾选 **「Open previous windows and tabs / 打开先前的窗口和标签页」**（`browser.startup.page = 3`）。重启后 Firefox 会自动还原全部窗口和标签页，`karta-session` 则在页面标题加载完成后将它们自动重排归位。
 - **为什么旧教程里的 `karta:movefocus` 不生效？**

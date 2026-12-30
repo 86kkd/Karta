@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Zero-intrusion nested Hyprland 0.57 sandbox launcher for Karta.
-# Try scrolling lanes, 3+ window fanned card stacks, 2D multi-monitor workspaces,
-# and Interactive Overview in 30 seconds without touching ~/.config/hypr/.
+# Zero-intrusion nested Hyprland 0.57 sandbox launcher & command deck for Karta.
+# Play with scrolling lanes, 3+ window fanned card stacks, 2D multi-monitor workspaces,
+# and Interactive Overview via zero-conflict terminal commands or `karta-try ctl` —
+# without touching ~/.config/hypr/.
 
 set -euo pipefail
 
@@ -10,12 +11,21 @@ die() {
     exit 1
 }
 
+ctl_err() {
+    printf 'karta-try ctl: error: %s\n' "$*" >&2
+    return 1
+}
+
 usage() {
     cat <<'EOF'
-Usage: karta-try [options]
+Usage:
+  karta-try [options]
+  karta-try ctl [--instance SIG] <command> [args...]
 
-Launch an isolated nested Hyprland 0.57 session running Karta with a guided
-interactive walkthrough — without touching ~/.config/hypr/.
+Launch an isolated nested Hyprland 0.57 session running Karta — without touching
+~/.config/hypr/. When launched from a terminal, karta-try opens a zero-hotkey-
+collision Interactive Command Deck (plain keys 1-5, h/j/k/l, :commands) so outer
+desktop shortcuts never block your walkthrough. Nested hotkeys also remain active.
 
 Options:
   --plugin PATH          Path to karta.so (auto-detects ./Release/karta.so,
@@ -26,20 +36,66 @@ Options:
                          virtual outputs to showcase synced 2D Karta workspaces
   --nav STYLE            hjkl | arrows (default: hjkl; arrows also work as aliases)
   --mod KEY              CTRL_ALT | ALT | SUPER (default: CTRL_ALT)
-                         Defaults to CTRL + ALT inside nested sessions so chords
-                         do not collide with your outer desktop's SUPER bindings
-                         (use ALT if your outer desktop grabs Ctrl+Alt+L to lock)
+                         Fallback modifier inside the nested Hyprland window
   --terminal APP         auto | kitty | alacritty | foot | ghostty (default: auto)
   --size WxH             Nested window canvas size (default: 1440x900)
   --no-tour              Skip auto-opening the walkthrough and demo windows
+  --no-cli               Disable Interactive Command Deck; focus nested window directly
   --dump-config          Print generated nested hyprland.lua to stdout and exit 0
   -h, --help             Show this help text and exit
 
+Subcommands:
+  ctl help               Show standalone remote-control commands for a running sandbox
+  ctl <cmd> [args...]    Drive a running karta-try sandbox from any shell
+
 Examples:
   ./scripts/karta-try
-  ./scripts/karta-try --monitors dual --nav arrows
-  ./scripts/karta-try --build --mod SUPER
-  ./scripts/karta-try --dump-config --monitors dual --nav arrows
+  ./scripts/karta-try --monitors dual
+  ./scripts/karta-try --no-cli --mod ALT --nav arrows
+  ./scripts/karta-try ctl status
+  ./scripts/karta-try ctl step 2
+  ./scripts/karta-try ctl focus r
+  ./scripts/karta-try ctl quit
+EOF
+}
+
+ctl_usage() {
+    cat <<'EOF'
+Usage: karta-try ctl [--instance SIG | -i SIG] <command> [args...]
+
+Drive a running karta-try nested Hyprland sandbox from any shell with zero
+hotkey collisions. Automatically targets the active sandbox recorded in
+${XDG_RUNTIME_DIR:-/tmp}/karta-try-active.env unless --instance is given.
+
+Options:
+  -i, --instance SIG        Target a specific nested Hyprland instance signature
+  -h, --help                Show this help text and exit
+
+Commands:
+  help                      Show this help text
+  status                    Show live nested state (monitors, active window, clients, workspace, plugin)
+  focus <l|r|u|d|b|e>       Focus window in lane/stack (or step stacks in Overview)
+  move <l|r|u|d|b|e>        Move / merge / split active window
+  swap <l|r|u|d>            Swap active window in place with neighbor stack
+  expand                    Expand active stack full width (or restore)
+  karta <l|r|u|d|1..10>     Switch 2D Karta workspace (or preview Karta in Overview)
+  carry <l|r|u|d>           Carry focused window to adjacent 2D Karta
+  monitor <l|r|u|d>         Focus adjacent monitor (or preview Karta in Overview)
+  move-monitor <l|r|u|d>    Move focused window directly to adjacent monitor
+  overview [accept|cancel]  Toggle Overview (or explicitly accept / cancel)
+  cancel                    Cancel Overview without accepting
+  size <1..8>               Set visible stack count along the lane (1..8)
+  mode <row|col>            Switch active workspace orientation (row or col)
+  new                       Spawn another demo terminal inside the nested sandbox
+  step <1|2|3|4|5>          Run guided demo step:
+                              1 = Scroll lane      2 = 3-window fanned Card Stack
+                              3 = Expand & swap    4 = 2D Karta + live HUD
+                              5 = Interactive Overview + minimap
+  auto                      Auto-play guided steps 1 -> 5 with live captions
+  eval "<lua>"              Evaluate raw Lua in the nested Hyprland instance
+  quit                      Cleanly exit the nested sandbox and clean up temp files
+
+Directions also accept left/right/up/down/dn (focus/move also accept begin/end).
 EOF
 }
 
@@ -49,6 +105,7 @@ lua_quote() {
     s="${s//\"/\\\"}"
     s="${s//$'\n'/\\n}"
     s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
     printf '"%s"' "$s"
 }
 
@@ -65,6 +122,986 @@ abs_path() {
         printf '%s/%s' "$PWD" "${target#./}"
     fi
 }
+
+state_file_path() {
+    printf '%s' "${KARTA_TRY_STATE_FILE:-${XDG_RUNTIME_DIR:-/tmp}/karta-try-active.env}"
+}
+
+demo_delay() {
+    local factor="${1:-1}"
+    local base="${KARTA_TRY_DEMO_DELAY:-0.45}"
+    if [[ "$base" == "0" || "$base" == "0.0" ]]; then
+        return 0
+    fi
+    if [[ "$factor" == "1" ]]; then
+        sleep "$base"
+        return 0
+    fi
+    local dur
+    dur="$(awk -v b="$base" -v f="$factor" 'BEGIN { printf "%.3f", b * f }')"
+    sleep "$dur"
+}
+
+# Safe parser for key='value' state file written by karta-try.
+STATE_INSTANCE=""
+STATE_RUN_DIR=""
+STATE_PID=""
+STATE_HYPR_PID=""
+STATE_MONITORS=""
+STATE_TERMINAL=""
+
+read_state_file() {
+    local sf="$1"
+    STATE_INSTANCE=""
+    STATE_RUN_DIR=""
+    STATE_PID=""
+    STATE_HYPR_PID=""
+    STATE_MONITORS=""
+    STATE_TERMINAL=""
+    [[ -f "$sf" ]] || return 1
+
+    local line key val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" == *=* ]] || continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        # Strip outer single quotes produced by shell_quote (unescape '\'' -> ').
+        if [[ "$val" == \'*\' ]]; then
+            val="${val#\'}"
+            val="${val%\'}"
+            val="${val//\'\\\'\'/\'}"
+        fi
+        case "$key" in
+            KARTA_TRY_INSTANCE) STATE_INSTANCE="$val" ;;
+            KARTA_TRY_RUN_DIR)  STATE_RUN_DIR="$val" ;;
+            KARTA_TRY_PID)      STATE_PID="$val" ;;
+            KARTA_TRY_HYPR_PID) STATE_HYPR_PID="$val" ;;
+            KARTA_TRY_MONITORS) STATE_MONITORS="$val" ;;
+            KARTA_TRY_TERMINAL) STATE_TERMINAL="$val" ;;
+        esac
+    done <"$sf"
+    [[ -n "$STATE_INSTANCE" ]]
+}
+
+write_state_file() {
+    local sf="$1"
+    local sig="$2"
+    local run_dir="$3"
+    local self_pid="$4"
+    local hypr_pid="$5"
+    local monitors="$6"
+    local term_app="$7"
+
+    local sf_dir tmp_sf
+    sf_dir="$(dirname "$sf")"
+    mkdir -p "$sf_dir" 2>/dev/null || return 1
+    tmp_sf="${sf}.tmp.$$"
+    {
+        printf 'KARTA_TRY_INSTANCE=%s\n' "$(shell_quote "$sig")"
+        printf 'KARTA_TRY_RUN_DIR=%s\n' "$(shell_quote "$run_dir")"
+        printf 'KARTA_TRY_PID=%s\n' "$(shell_quote "$self_pid")"
+        printf 'KARTA_TRY_HYPR_PID=%s\n' "$(shell_quote "$hypr_pid")"
+        printf 'KARTA_TRY_MONITORS=%s\n' "$(shell_quote "$monitors")"
+        printf 'KARTA_TRY_TERMINAL=%s\n' "$(shell_quote "$term_app")"
+    } >"$tmp_sf"
+    mv -f "$tmp_sf" "$sf"
+}
+
+remove_owned_state_file() {
+    local sf="$1"
+    local self_pid="$2"
+    local self_sig="${3:-}"
+    [[ -f "$sf" ]] || return 0
+    if read_state_file "$sf"; then
+        if [[ "$STATE_PID" == "$self_pid" ]] || [[ -n "$self_sig" && "$STATE_INSTANCE" == "$self_sig" ]]; then
+            rm -f "$sf"
+        fi
+    fi
+}
+
+pid_is_live() {
+    local pid="$1"
+    [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    # Treat zombie processes as already exited so we don't spin waiting on unreaped children.
+    if [[ -r "/proc/$pid/stat" ]]; then
+        local st
+        st="$(sed -n 's/^[^)]*) \([^ ]*\).*/\1/p' "/proc/$pid/stat" 2>/dev/null || true)"
+        [[ "$st" != "Z" ]] || return 1
+    fi
+    return 0
+}
+
+# Parse `hyprctl instances -j` into lines of `<instance>\t<pid>\t<time>`.
+list_hypr_instances_tsv() {
+    command -v hyprctl >/dev/null 2>&1 || return 1
+    local raw
+    raw="$(hyprctl instances -j 2>/dev/null || true)"
+    [[ -n "$raw" ]] || return 1
+
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$raw" | jq -r '.[] | "\(.instance // "")\t\(.pid // 0)\t\(.time // 0)"' 2>/dev/null || return 1
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import json, sys
+data = json.loads(sys.stdin.read() or "[]")
+if isinstance(data, list):
+    for item in data:
+        print(item.get("instance", ""), item.get("pid", 0), item.get("time", 0), sep="\t")
+' <<<"$raw" 2>/dev/null || return 1
+    else
+        return 1
+    fi
+}
+
+instance_is_live() {
+    local target="$1"
+    local inst _pid _t
+    while IFS=$'\t' read -r inst _pid _t; do
+        [[ "$inst" == "$target" ]] && return 0
+    done < <(list_hypr_instances_tsv || true)
+    return 1
+}
+
+get_outer_active_window_addr() {
+    local outer_sig="${1:-}"
+    command -v hyprctl >/dev/null 2>&1 || return 1
+    local raw
+    if [[ -n "$outer_sig" ]]; then
+        raw="$(hyprctl -i "$outer_sig" activewindow -j 2>/dev/null || true)"
+    else
+        raw="$(hyprctl activewindow -j 2>/dev/null || true)"
+    fi
+    [[ -n "$raw" ]] || return 1
+
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$raw" | jq -r '.address // empty' 2>/dev/null || true
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import json, sys; d = json.loads(sys.stdin.read() or "{}"); print(d.get("address", "") if isinstance(d, dict) else "")' <<<"$raw" 2>/dev/null || true
+    fi
+}
+
+# ── Shared Control Engine (used by both `karta-try ctl` and Interactive Deck) ──
+
+normalize_cardinal_dir() {
+    local raw="${1,,}"
+    case "$raw" in
+        l|left)    printf 'l' ;;
+        r|right)   printf 'r' ;;
+        u|up)      printf 'u' ;;
+        d|down|dn) printf 'd' ;;
+        *)         return 1 ;;
+    esac
+}
+
+normalize_nav_dir() {
+    local raw="${1,,}"
+    case "$raw" in
+        l|left)            printf 'l' ;;
+        r|right)           printf 'r' ;;
+        u|up)              printf 'u' ;;
+        d|down|dn)         printf 'd' ;;
+        b|begin|beginning) printf 'b' ;;
+        e|end)             printf 'e' ;;
+        *)                 return 1 ;;
+    esac
+}
+
+normalize_karta_target() {
+    local raw="${1,,}"
+    case "$raw" in
+        l|left)    printf 'l' ;;
+        r|right)   printf 'r' ;;
+        u|up)      printf 'u' ;;
+        d|down|dn) printf 'd' ;;
+        [1-9]|10)  printf '%s' "$raw" ;;
+        *)         return 1 ;;
+    esac
+}
+
+nested_hyprctl() {
+    local sig="$1"
+    shift
+    hyprctl -i "$sig" "$@"
+}
+
+nested_eval() {
+    local sig="$1"
+    local expr="$2"
+    local out rc=0
+    out="$(hyprctl -i "$sig" eval "$expr" 2>&1)" || rc=$?
+    if (( rc != 0 )); then
+        printf 'karta-try: hyprctl eval failed (rc=%d): %s\n' "$rc" "$out" >&2
+        return "$rc"
+    fi
+    case "${out,,}" in
+        error*|*"couldn't connect"*|*"instance not found"*|*"invalid"*)
+            printf 'karta-try: hyprctl eval error: %s\n' "$out" >&2
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+nested_karta_call() {
+    local sig="$1"
+    local fn="$2"
+    shift 2
+    if [[ $# -eq 0 ]]; then
+        nested_eval "$sig" "hl.plugin.karta.${fn}()"
+    else
+        nested_eval "$sig" "hl.plugin.karta.${fn}($(lua_quote "$1"))"
+    fi
+}
+
+# Detect lane/stack axes for the focused monitor (row = landscape, col = portrait).
+detect_active_axes() {
+    local sig="$1"
+    LANE_PREV="l"
+    LANE_NEXT="r"
+    STACK_PREV="u"
+    STACK_NEXT="d"
+
+    local mons
+    mons="$(nested_hyprctl "$sig" monitors -j 2>/dev/null || true)"
+    [[ -n "$mons" ]] || return 0
+
+    local orient=""
+    if command -v jq >/dev/null 2>&1; then
+        orient="$(printf '%s' "$mons" | jq -r '
+            ((map(select(.focused == true)) | .[0]) // .[0]) as $m
+            | if $m == null then "row"
+              elif (($m.width // 1440) >= ($m.height // 900)) then "row"
+              else "col" end
+        ' 2>/dev/null || true)"
+    elif command -v python3 >/dev/null 2>&1; then
+        orient="$(python3 -c '
+import json, sys
+ms = json.loads(sys.stdin.read() or "[]")
+m = next((x for x in ms if x.get("focused")), ms[0] if ms else None)
+print("col" if m and m.get("height", 900) > m.get("width", 1440) else "row")
+' <<<"$mons" 2>/dev/null || true)"
+    fi
+
+    if [[ "$orient" == "col" ]]; then
+        LANE_PREV="u"
+        LANE_NEXT="d"
+        STACK_PREV="l"
+        STACK_NEXT="r"
+    fi
+}
+
+# Count windows currently stacked in the leading stack on the active workspace.
+leading_stack_count() {
+    local sig="$1"
+    local axis="${2:-row}"
+    local aw_json clients_json
+    aw_json="$(nested_hyprctl "$sig" activeworkspace -j 2>/dev/null || true)"
+    clients_json="$(nested_hyprctl "$sig" clients -j 2>/dev/null || true)"
+    [[ -n "$aw_json" && -n "$clients_json" ]] || { printf '0'; return 0; }
+
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$axis" "$aw_json" "$clients_json" <<'PY' 2>/dev/null || printf '0'
+import json, sys
+axis, aw_s, cl_s = sys.argv[1], sys.argv[2], sys.argv[3]
+aw = json.loads(aw_s or "{}")
+clients = json.loads(cl_s or "[]")
+ws_id = aw.get("id")
+tiled = [
+    c for c in clients
+    if not c.get("floating", False)
+    and (ws_id is None or (c.get("workspace") or {}).get("id") == ws_id)
+]
+if not tiled:
+    print(0)
+    raise SystemExit
+coord_idx = 0 if axis == "row" else 1
+centers = sorted(
+    (c.get("at") or [0, 0])[coord_idx] + ((c.get("size") or [0, 0])[coord_idx] / 2.0)
+    for c in tiled
+)
+first = centers[0]
+print(sum(1 for v in centers if abs(v - first) <= 48.0))
+PY
+    elif command -v jq >/dev/null 2>&1; then
+        local ws_id
+        ws_id="$(printf '%s' "$aw_json" | jq -r '.id // empty' 2>/dev/null || true)"
+        printf '%s' "$clients_json" | jq -r --arg axis "$axis" --arg ws "$ws_id" '
+            [ .[]
+              | select((.floating // false) == false)
+              | select($ws == "" or ((.workspace.id // "") | tostring) == $ws)
+              | (if $axis == "row" then ((.at[0] // 0) + ((.size[0] // 0) / 2)) else ((.at[1] // 0) + ((.size[1] // 0) / 2)) end)
+            ] | sort
+            | if length == 0 then 0
+              else .[0] as $first | map(select((. - $first) | fabs <= 48)) | length
+              end
+        ' 2>/dev/null || printf '0'
+    else
+        printf '0'
+    fi
+}
+
+# Pick direction toward the next monitor in cyclic order (for single-key `o` / `O`).
+pick_next_monitor_dir() {
+    local sig="$1"
+    local mons
+    mons="$(nested_hyprctl "$sig" monitors -j 2>/dev/null || true)"
+    [[ -n "$mons" ]] || { printf 'r'; return 0; }
+
+    local result=""
+    if command -v python3 >/dev/null 2>&1; then
+        result="$(python3 -c '
+import json, sys
+ms = json.loads(sys.stdin.read() or "[]")
+if not isinstance(ms, list) or len(ms) < 2:
+    print("single")
+    raise SystemExit
+cur = next((m for m in ms if m.get("focused")), ms[0])
+cx, cy = cur.get("x", 0), cur.get("y", 0)
+others = [m for m in ms if m.get("id") != cur.get("id")]
+for pred, d in [
+    (lambda m: m.get("x", 0) > cx, "r"),
+    (lambda m: m.get("y", 0) > cy, "d"),
+    (lambda m: m.get("x", 0) < cx, "l"),
+    (lambda m: m.get("y", 0) < cy, "u"),
+]:
+    if any(pred(m) for m in others):
+        print(d)
+        raise SystemExit
+print("r")
+' <<<"$mons" 2>/dev/null || true)"
+    elif command -v jq >/dev/null 2>&1; then
+        result="$(printf '%s' "$mons" | jq -r '
+            if length < 2 then "single"
+            else
+              ((map(select(.focused == true)) | .[0]) // .[0]) as $cur
+              | [ .[] | select(.id != $cur.id) ] as $others
+              | if ($others | any(.x > $cur.x)) then "r"
+                elif ($others | any(.y > $cur.y)) then "d"
+                elif ($others | any(.x < $cur.x)) then "l"
+                elif ($others | any(.y < $cur.y)) then "u"
+                else "r" end
+            end
+        ' 2>/dev/null || true)"
+    fi
+    printf '%s' "${result:-r}"
+}
+
+cmd_status() {
+    local sig="$1"
+    local mons_json aw_json win_json clients_json plugins_txt
+    mons_json="$(nested_hyprctl "$sig" monitors -j 2>/dev/null || printf '[]')"
+    aw_json="$(nested_hyprctl "$sig" activeworkspace -j 2>/dev/null || printf '{}')"
+    win_json="$(nested_hyprctl "$sig" activewindow -j 2>/dev/null || printf '{}')"
+    clients_json="$(nested_hyprctl "$sig" clients -j 2>/dev/null || printf '[]')"
+    plugins_txt="$(nested_hyprctl "$sig" plugin list 2>/dev/null || true)"
+
+    local plugin_status="not loaded"
+    if printf '%s' "$plugins_txt" | grep -qi 'Plugin karta'; then
+        plugin_status="loaded (karta)"
+    fi
+
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$sig" "$plugin_status" "$mons_json" "$aw_json" "$win_json" "$clients_json" <<'PY'
+import json, sys
+
+sig, plugin_status, mons_s, aw_s, win_s, clients_s = sys.argv[1:7]
+def safe_load(raw, fallback):
+    try:
+        val = json.loads(raw)
+        return val if val is not None else fallback
+    except Exception:
+        return fallback
+
+mons = safe_load(mons_s, [])
+aw = safe_load(aw_s, {})
+win = safe_load(win_s, {})
+clients = safe_load(clients_s, [])
+
+print(f"Instance:   {sig}")
+print(f"Plugin:     {plugin_status}")
+if isinstance(mons, list) and mons:
+    parts = []
+    for m in mons:
+        w, h = m.get("width", 0), m.get("height", 0)
+        mode = "row" if w >= h else "col"
+        ws = (m.get("activeWorkspace") or {}).get("id", "?")
+        star = "*" if m.get("focused") else ""
+        parts.append(f"{star}{m.get('name', '?')} {w}x{h} ({mode}, ws {ws})")
+    print(f"Monitors:   {len(mons)} — " + " | ".join(parts))
+else:
+    print("Monitors:   (none)")
+
+ws_id = aw.get("id", "?") if isinstance(aw, dict) else "?"
+ws_name = aw.get("name", "") if isinstance(aw, dict) else ""
+ws_wins = aw.get("windows", 0) if isinstance(aw, dict) else 0
+print(f"Workspace:  id={ws_id}" + (f" ({ws_name})" if ws_name and str(ws_name) != str(ws_id) else "") + f" · {ws_wins} window(s)")
+
+if isinstance(win, dict) and win.get("address"):
+    title = win.get("title") or "(untitled)"
+    cls = win.get("class") or ""
+    at = win.get("at") or [0, 0]
+    sz = win.get("size") or [0, 0]
+    print(f"Active:     {title} [{cls}] @ {at[0]},{at[1]} ({sz[0]}x{sz[1]})")
+else:
+    print("Active:     (none)")
+
+client_count = len(clients) if isinstance(clients, list) else 0
+print(f"Clients:    {client_count}")
+if isinstance(clients, list) and clients:
+    for c in clients[:8]:
+        ws = (c.get("workspace") or {}).get("id", "?")
+        at = c.get("at") or [0, 0]
+        sz = c.get("size") or [0, 0]
+        mark = "▸" if isinstance(win, dict) and c.get("address") == win.get("address") else " "
+        print(f"  {mark} ws {ws:<3} {at[0]:>5},{at[1]:<5} {sz[0]:>4}x{sz[1]:<4}  {c.get('title') or c.get('class') or '(window)'}")
+    if len(clients) > 8:
+        print(f"  ... and {len(clients) - 8} more")
+PY
+    elif command -v jq >/dev/null 2>&1; then
+        printf 'Instance:   %s\n' "$sig"
+        printf 'Plugin:     %s\n' "$plugin_status"
+        printf 'Monitors:   %s\n' "$(printf '%s' "$mons_json" | jq -r 'map("\(.name) \(.width)x\(.height) ws=\(.activeWorkspace.id)") | join(" | ")' 2>/dev/null || printf 'unknown')"
+        printf 'Workspace:  id=%s\n' "$(printf '%s' "$aw_json" | jq -r '.id // "?"' 2>/dev/null || printf '?')"
+        printf 'Active:     %s\n' "$(printf '%s' "$win_json" | jq -r 'if .address then "\(.title // "(untitled)") [\(.class // "")]" else "(none)" end' 2>/dev/null || printf '(none)')"
+        printf 'Clients:    %s\n' "$(printf '%s' "$clients_json" | jq -r 'length' 2>/dev/null || printf '0')"
+    else
+        printf 'Instance:   %s\n' "$sig"
+        printf 'Plugin:     %s\n' "$plugin_status"
+    fi
+}
+
+resolve_spawn_terminal_cmd() {
+    local run_dir="${1:-}"
+    local term_pref="${2:-}"
+    local title="${3:-Karta Demo · Extra Terminal}"
+
+    local term="$term_pref"
+    if [[ -z "$term" || "$term" == "auto" ]]; then
+        local c
+        for c in kitty alacritty foot ghostty; do
+            if command -v "$c" >/dev/null 2>&1; then
+                term="$c"
+                break
+            fi
+        done
+    fi
+    [[ -n "$term" ]] || term="kitty"
+
+    local kitty_conf=""
+    if [[ -n "$run_dir" && -f "$run_dir/kitty.conf" ]]; then
+        kitty_conf="$run_dir/kitty.conf"
+    fi
+
+    case "$term" in
+        kitty)
+            if [[ -n "$kitty_conf" ]]; then
+                printf 'kitty --config %s --title %s' \
+                    "$(shell_quote "$kitty_conf")" "$(shell_quote "$title")"
+            else
+                printf 'kitty -o remember_window_size=no --title %s' "$(shell_quote "$title")"
+            fi
+            ;;
+        alacritty)
+            printf 'alacritty --title %s' "$(shell_quote "$title")"
+            ;;
+        foot)
+            printf 'foot --title %s' "$(shell_quote "$title")"
+            ;;
+        ghostty)
+            printf 'ghostty --title=%s' "$(shell_quote "$title")"
+            ;;
+        *)
+            printf '%s' "$term"
+            ;;
+    esac
+}
+
+cmd_new_terminal() {
+    local sig="$1"
+    local run_dir="${2:-}"
+    local term_pref="${3:-}"
+
+    local count=1
+    local clients_json
+    clients_json="$(nested_hyprctl "$sig" clients -j 2>/dev/null || true)"
+    if [[ -n "$clients_json" ]]; then
+        if command -v jq >/dev/null 2>&1; then
+            count="$(( $(printf '%s' "$clients_json" | jq -r 'length' 2>/dev/null || printf '0') + 1 ))"
+        elif command -v python3 >/dev/null 2>&1; then
+            count="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read() or "[]"); print((len(d) if isinstance(d,list) else 0)+1)' <<<"$clients_json" 2>/dev/null || printf '1')"
+        fi
+    fi
+
+    local launch_cmd
+    launch_cmd="$(resolve_spawn_terminal_cmd "$run_dir" "$term_pref" "Karta Demo · Card ${count}")"
+    nested_eval "$sig" "hl.dispatch(hl.dsp.exec_cmd($(lua_quote "$launch_cmd")))"
+}
+
+run_guided_step() {
+    local sig="$1"
+    local step_num="$2"
+    local auto_close_overview="${3:-0}"
+
+    detect_active_axes "$sig"
+    local axis="row"
+    [[ "$LANE_NEXT" == "d" ]] && axis="col"
+
+    case "$step_num" in
+        1)
+            printf '  ▸ [Step 1/5] Scroll the Lane — gliding across windows without shrinking them\n'
+            nested_karta_call "$sig" cancel_overview || true
+            nested_karta_call "$sig" move_focus b || return 1
+            demo_delay 0.8
+            nested_karta_call "$sig" move_focus "$LANE_NEXT" || return 1
+            demo_delay 1
+            nested_karta_call "$sig" move_focus "$LANE_NEXT" || return 1
+            demo_delay 1
+            nested_karta_call "$sig" move_focus "$LANE_PREV" || return 1
+            demo_delay 0.8
+            nested_karta_call "$sig" move_focus "$LANE_PREV" || return 1
+            ;;
+        2)
+            printf '  ▸ [Step 2/5] Card Stack — merging 3 windows into Stack 1 (61.8%% fanned deck)\n'
+            nested_karta_call "$sig" cancel_overview || true
+            nested_karta_call "$sig" move_focus b || return 1
+            demo_delay 0.7
+
+            local stacked
+            stacked="$(leading_stack_count "$sig" "$axis")"
+            if (( stacked < 2 )); then
+                nested_karta_call "$sig" move_focus "$LANE_NEXT" || return 1
+                demo_delay 0.8
+                nested_karta_call "$sig" move_window "$LANE_PREV" || return 1
+                demo_delay 1.1
+                stacked="$(leading_stack_count "$sig" "$axis")"
+            fi
+            if (( stacked < 3 )); then
+                nested_karta_call "$sig" move_focus b || return 1
+                demo_delay 0.4
+                nested_karta_call "$sig" move_focus "$LANE_NEXT" || return 1
+                demo_delay 0.8
+                nested_karta_call "$sig" move_window "$LANE_PREV" || return 1
+                demo_delay 1.2
+            fi
+            # Cycle through the fanned cards in Stack 1!
+            nested_karta_call "$sig" move_focus "$STACK_PREV" || return 1
+            demo_delay 1
+            nested_karta_call "$sig" move_focus "$STACK_PREV" || return 1
+            demo_delay 1
+            nested_karta_call "$sig" move_focus "$STACK_NEXT" || return 1
+            ;;
+        3)
+            printf '  ▸ [Step 3/5] Expand & Swap — full-width stack expansion + in-place swap\n'
+            nested_karta_call "$sig" cancel_overview || true
+            nested_karta_call "$sig" toggle_fullscreen || return 1
+            demo_delay 1.5
+            nested_karta_call "$sig" toggle_fullscreen || return 1
+            demo_delay 1
+            nested_karta_call "$sig" swap_window "$LANE_NEXT" || return 1
+            demo_delay 1.1
+            nested_karta_call "$sig" swap_window "$LANE_PREV" || return 1
+            ;;
+        4)
+            printf '  ▸ [Step 4/5] 2D Karta + Live HUD — switching right & down across 2D pages\n'
+            nested_karta_call "$sig" cancel_overview || true
+            nested_karta_call "$sig" switch_workspace r || return 1
+            demo_delay 2.2
+            nested_karta_call "$sig" switch_workspace l || return 1
+            demo_delay 1
+            nested_karta_call "$sig" switch_workspace d || return 1
+            demo_delay 2.2
+            nested_karta_call "$sig" switch_workspace u || return 1
+            ;;
+        5)
+            printf '  ▸ [Step 5/5] Interactive Overview + Minimap — stepping stacks & 2D kartas\n'
+            nested_karta_call "$sig" cancel_overview || true
+            nested_karta_call "$sig" toggle_overview || return 1
+            demo_delay 1.2
+            nested_karta_call "$sig" move_focus "$LANE_NEXT" || return 1
+            demo_delay 1
+            nested_karta_call "$sig" move_focus "$LANE_PREV" || return 1
+            demo_delay 1
+            nested_karta_call "$sig" switch_workspace r || return 1
+            demo_delay 1.3
+            nested_karta_call "$sig" switch_workspace l || return 1
+            if [[ "$auto_close_overview" -eq 1 ]]; then
+                demo_delay 1.5
+                nested_karta_call "$sig" cancel_overview || return 1
+            else
+                printf '    Overview is live! Navigate with h/j/k/l & n/m/,/.; press [i]/[Enter] to jump or [c]/[Esc] to cancel.\n'
+            fi
+            ;;
+        *)
+            ctl_err "invalid step '$step_num' (expected 1, 2, 3, 4, or 5)"
+            return 1
+            ;;
+    esac
+}
+
+run_auto_demo() {
+    local sig="$1"
+    printf '  ▸ Starting full guided tour (Steps 1 → 5)...\n'
+    local s
+    for s in 1 2 3 4; do
+        run_guided_step "$sig" "$s" 0 || return 1
+        demo_delay 1.2
+    done
+    run_guided_step "$sig" 5 1 || return 1
+    printf '  ▸ Guided tour complete! Press any free-play key or [?] for legend.\n'
+}
+
+# Validate a control command's syntax BEFORE needing an active Hyprland connection.
+# Sets CMD_NORM_ACTION and CMD_NORM_ARG for fast, consistent dispatch.
+CMD_NORM_ACTION=""
+CMD_NORM_ARG=""
+
+validate_control_command() {
+    CMD_NORM_ACTION=""
+    CMD_NORM_ARG=""
+    [[ $# -ge 1 ]] || { ctl_err "missing command (try: karta-try ctl help)"; return 1; }
+
+    local cmd="${1,,}"
+    shift
+
+    case "$cmd" in
+        help|-h|--help)
+            CMD_NORM_ACTION="help"
+            ;;
+        status)
+            [[ $# -eq 0 ]] || { ctl_err "status takes no arguments"; return 1; }
+            CMD_NORM_ACTION="status"
+            ;;
+        focus)
+            [[ $# -eq 1 ]] || { ctl_err "focus requires one direction: l|r|u|d|b|e"; return 1; }
+            CMD_NORM_ARG="$(normalize_nav_dir "$1")" || { ctl_err "invalid focus direction '$1' (expected l|r|u|d|b|e)"; return 1; }
+            CMD_NORM_ACTION="focus"
+            ;;
+        move)
+            [[ $# -eq 1 ]] || { ctl_err "move requires one direction: l|r|u|d|b|e"; return 1; }
+            CMD_NORM_ARG="$(normalize_nav_dir "$1")" || { ctl_err "invalid move direction '$1' (expected l|r|u|d|b|e)"; return 1; }
+            CMD_NORM_ACTION="move"
+            ;;
+        swap)
+            [[ $# -eq 1 ]] || { ctl_err "swap requires one direction: l|r|u|d"; return 1; }
+            CMD_NORM_ARG="$(normalize_cardinal_dir "$1")" || { ctl_err "invalid swap direction '$1' (expected l|r|u|d)"; return 1; }
+            CMD_NORM_ACTION="swap"
+            ;;
+        expand|fullscreen|fs)
+            [[ $# -eq 0 ]] || { ctl_err "expand takes no arguments"; return 1; }
+            CMD_NORM_ACTION="expand"
+            ;;
+        karta|workspace|ws)
+            [[ $# -eq 1 ]] || { ctl_err "karta requires a direction (l|r|u|d) or number (1..10)"; return 1; }
+            CMD_NORM_ARG="$(normalize_karta_target "$1")" || { ctl_err "invalid karta target '$1' (expected l|r|u|d or 1..10)"; return 1; }
+            CMD_NORM_ACTION="karta"
+            ;;
+        carry|move-workspace)
+            [[ $# -eq 1 ]] || { ctl_err "carry requires one direction: l|r|u|d"; return 1; }
+            CMD_NORM_ARG="$(normalize_cardinal_dir "$1")" || { ctl_err "invalid carry direction '$1' (expected l|r|u|d)"; return 1; }
+            CMD_NORM_ACTION="carry"
+            ;;
+        monitor|mon|focusmonitor)
+            [[ $# -eq 1 ]] || { ctl_err "monitor requires one direction: l|r|u|d"; return 1; }
+            CMD_NORM_ARG="$(normalize_cardinal_dir "$1")" || { ctl_err "invalid monitor direction '$1' (expected l|r|u|d)"; return 1; }
+            CMD_NORM_ACTION="monitor"
+            ;;
+        move-monitor|carry-monitor)
+            [[ $# -eq 1 ]] || { ctl_err "move-monitor requires one direction: l|r|u|d"; return 1; }
+            CMD_NORM_ARG="$(normalize_cardinal_dir "$1")" || { ctl_err "invalid move-monitor direction '$1' (expected l|r|u|d)"; return 1; }
+            CMD_NORM_ACTION="move-monitor"
+            ;;
+        overview|ov)
+            [[ $# -le 1 ]] || { ctl_err "overview takes at most one argument (accept or cancel)"; return 1; }
+            case "${1:-}" in
+                "")                    CMD_NORM_ARG="" ;;
+                accept|confirm|enter)  CMD_NORM_ARG="accept" ;;
+                cancel|abort|close)    CMD_NORM_ARG="cancel" ;;
+                *)                     ctl_err "invalid overview action '$1' (expected accept or cancel)"; return 1 ;;
+            esac
+            CMD_NORM_ACTION="overview"
+            ;;
+        cancel)
+            [[ $# -eq 0 ]] || { ctl_err "cancel takes no arguments"; return 1; }
+            CMD_NORM_ACTION="cancel"
+            ;;
+        size)
+            [[ $# -eq 1 ]] || { ctl_err "size requires an integer 1..8"; return 1; }
+            [[ "$1" =~ ^[1-8]$ ]] || { ctl_err "invalid size '$1' (expected integer 1..8)"; return 1; }
+            CMD_NORM_ARG="$1"
+            CMD_NORM_ACTION="size"
+            ;;
+        mode)
+            [[ $# -eq 1 ]] || { ctl_err "mode requires row or col"; return 1; }
+            case "${1,,}" in
+                row|col) CMD_NORM_ARG="${1,,}" ;;
+                *)       ctl_err "invalid mode '$1' (expected row or col)"; return 1 ;;
+            esac
+            CMD_NORM_ACTION="mode"
+            ;;
+        new|term|terminal)
+            [[ $# -eq 0 ]] || { ctl_err "new takes no arguments"; return 1; }
+            CMD_NORM_ACTION="new"
+            ;;
+        step)
+            [[ $# -eq 1 ]] || { ctl_err "step requires 1, 2, 3, 4, or 5"; return 1; }
+            [[ "$1" =~ ^[1-5]$ ]] || { ctl_err "invalid step '$1' (expected 1..5)"; return 1; }
+            CMD_NORM_ARG="$1"
+            CMD_NORM_ACTION="step"
+            ;;
+        auto)
+            [[ $# -eq 0 ]] || { ctl_err "auto takes no arguments"; return 1; }
+            CMD_NORM_ACTION="auto"
+            ;;
+        eval)
+            [[ $# -ge 1 ]] || { ctl_err "eval requires a Lua expression"; return 1; }
+            CMD_NORM_ARG="$*"
+            CMD_NORM_ACTION="eval"
+            ;;
+        quit|exit)
+            [[ $# -eq 0 ]] || { ctl_err "quit takes no arguments"; return 1; }
+            CMD_NORM_ACTION="quit"
+            ;;
+        *)
+            ctl_err "unknown command '$cmd' (try: karta-try ctl help)"
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+execute_validated_control_command() {
+    local sig="$1"
+    local run_dir="${2:-}"
+    local term_pref="${3:-}"
+
+    case "$CMD_NORM_ACTION" in
+        help)
+            ctl_usage
+            ;;
+        status)
+            cmd_status "$sig"
+            ;;
+        focus)
+            nested_karta_call "$sig" move_focus "$CMD_NORM_ARG"
+            ;;
+        move)
+            nested_karta_call "$sig" move_window "$CMD_NORM_ARG"
+            ;;
+        swap)
+            nested_karta_call "$sig" swap_window "$CMD_NORM_ARG"
+            ;;
+        expand)
+            nested_karta_call "$sig" toggle_fullscreen
+            ;;
+        karta)
+            nested_karta_call "$sig" switch_workspace "$CMD_NORM_ARG"
+            ;;
+        carry)
+            nested_karta_call "$sig" move_window_to_workspace "$CMD_NORM_ARG"
+            ;;
+        monitor)
+            nested_karta_call "$sig" focus_monitor "$CMD_NORM_ARG"
+            ;;
+        move-monitor)
+            nested_karta_call "$sig" move_window_to_monitor "$CMD_NORM_ARG"
+            ;;
+        overview)
+            if [[ -z "$CMD_NORM_ARG" ]]; then
+                nested_karta_call "$sig" toggle_overview
+            elif [[ "$CMD_NORM_ARG" == "cancel" ]]; then
+                nested_karta_call "$sig" cancel_overview
+            else
+                nested_karta_call "$sig" toggle_overview "$CMD_NORM_ARG"
+            fi
+            ;;
+        cancel)
+            nested_karta_call "$sig" cancel_overview
+            ;;
+        size)
+            nested_eval "$sig" "hl.plugin.karta.set_window_size(${CMD_NORM_ARG})"
+            ;;
+        mode)
+            nested_karta_call "$sig" set_mode "$CMD_NORM_ARG"
+            ;;
+        new)
+            cmd_new_terminal "$sig" "$run_dir" "$term_pref"
+            ;;
+        step)
+            run_guided_step "$sig" "$CMD_NORM_ARG" 0
+            ;;
+        auto)
+            run_auto_demo "$sig"
+            ;;
+        eval)
+            nested_eval "$sig" "$CMD_NORM_ARG"
+            ;;
+        quit)
+            nested_eval "$sig" 'hl.dispatch(hl.dsp.exit())'
+            ;;
+    esac
+}
+
+# Resolve target nested instance for standalone `karta-try ctl`.
+# NEVER selects the user's outer desktop ($HYPRLAND_INSTANCE_SIGNATURE).
+RESOLVED_CTL_INSTANCE=""
+RESOLVED_CTL_RUN_DIR=""
+RESOLVED_CTL_TERMINAL=""
+RESOLVED_CTL_LAUNCHER_PID=""
+
+resolve_ctl_target() {
+    local explicit_sig="${1:-}"
+    RESOLVED_CTL_INSTANCE=""
+    RESOLVED_CTL_RUN_DIR=""
+    RESOLVED_CTL_TERMINAL=""
+    RESOLVED_CTL_LAUNCHER_PID=""
+
+    local sf
+    sf="$(state_file_path)"
+    local have_state=0
+    if read_state_file "$sf"; then
+        have_state=1
+    fi
+
+    if [[ -n "$explicit_sig" ]]; then
+        RESOLVED_CTL_INSTANCE="$explicit_sig"
+        if (( have_state )) && [[ "$STATE_INSTANCE" == "$explicit_sig" ]]; then
+            RESOLVED_CTL_RUN_DIR="$STATE_RUN_DIR"
+            RESOLVED_CTL_TERMINAL="$STATE_TERMINAL"
+            RESOLVED_CTL_LAUNCHER_PID="$STATE_PID"
+        fi
+        return 0
+    fi
+
+    if [[ -n "${KARTA_TRY_INSTANCE:-}" ]]; then
+        RESOLVED_CTL_INSTANCE="$KARTA_TRY_INSTANCE"
+        RESOLVED_CTL_RUN_DIR="${KARTA_TRY_RUN_DIR:-}"
+        RESOLVED_CTL_TERMINAL="${KARTA_TRY_TERMINAL:-}"
+        if (( have_state )) && [[ "$STATE_INSTANCE" == "$RESOLVED_CTL_INSTANCE" ]]; then
+            RESOLVED_CTL_RUN_DIR="${RESOLVED_CTL_RUN_DIR:-$STATE_RUN_DIR}"
+            RESOLVED_CTL_TERMINAL="${RESOLVED_CTL_TERMINAL:-$STATE_TERMINAL}"
+            RESOLVED_CTL_LAUNCHER_PID="$STATE_PID"
+        fi
+        return 0
+    fi
+
+    if (( have_state )); then
+        # Verify state file isn't stale: either instance is live OR launcher PID is still live.
+        if instance_is_live "$STATE_INSTANCE" || pid_is_live "$STATE_PID"; then
+            RESOLVED_CTL_INSTANCE="$STATE_INSTANCE"
+            RESOLVED_CTL_RUN_DIR="$STATE_RUN_DIR"
+            RESOLVED_CTL_TERMINAL="$STATE_TERMINAL"
+            RESOLVED_CTL_LAUNCHER_PID="$STATE_PID"
+            return 0
+        fi
+    fi
+
+    # Fallback: newest nested Hyprland instance strictly distinct from outer session.
+    local outer="${HYPRLAND_INSTANCE_SIGNATURE:-}"
+    local best_inst="" best_time=-1 inst _pid t
+    while IFS=$'\t' read -r inst _pid t; do
+        [[ -n "$inst" ]] || continue
+        [[ -n "$outer" && "$inst" == "$outer" ]] && continue
+        [[ "$t" =~ ^[0-9]+$ ]] || t=0
+        if (( t >= best_time )); then
+            best_time="$t"
+            best_inst="$inst"
+        fi
+    done < <(list_hypr_instances_tsv || true)
+
+    if [[ -n "$best_inst" ]]; then
+        RESOLVED_CTL_INSTANCE="$best_inst"
+        return 0
+    fi
+
+    ctl_err "no active karta-try sandbox found (start ./scripts/karta-try first, or pass --instance SIG)"
+    return 1
+}
+
+run_ctl_subcommand() {
+    local explicit_sig=""
+    local positional=()
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -i|--instance)
+                [[ $# -ge 2 ]] || { ctl_err "$1 requires an instance signature"; exit 1; }
+                explicit_sig="$2"
+                shift 2
+                ;;
+            --instance=*)
+                explicit_sig="${1#*=}"
+                [[ -n "$explicit_sig" ]] || { ctl_err "--instance requires an instance signature"; exit 1; }
+                shift
+                ;;
+            -h|--help)
+                ctl_usage
+                exit 0
+                ;;
+            --)
+                shift
+                while [[ $# -gt 0 ]]; do
+                    positional+=("$1")
+                    shift
+                done
+                ;;
+            -*)
+                if [[ ${#positional[@]} -eq 0 ]]; then
+                    ctl_err "unknown option: $1 (try: karta-try ctl help)"
+                    exit 1
+                fi
+                positional+=("$1")
+                shift
+                ;;
+            *)
+                positional+=("$1")
+                shift
+                ;;
+        esac
+    done
+
+    if [[ ${#positional[@]} -eq 0 ]]; then
+        ctl_usage
+        exit 0
+    fi
+
+    validate_control_command "${positional[@]}" || exit 1
+    if [[ "$CMD_NORM_ACTION" == "help" ]]; then
+        ctl_usage
+        exit 0
+    fi
+
+    command -v hyprctl >/dev/null 2>&1 || { ctl_err "'hyprctl' was not found in PATH"; exit 1; }
+    resolve_ctl_target "$explicit_sig" || exit 1
+
+    execute_validated_control_command \
+        "$RESOLVED_CTL_INSTANCE" \
+        "$RESOLVED_CTL_RUN_DIR" \
+        "$RESOLVED_CTL_TERMINAL" || exit 1
+
+    # On `ctl quit`, wait briefly for the launcher's EXIT trap to finish removing
+    # the temp dir & active state file so callers observe clean teardown immediately.
+    if [[ "$CMD_NORM_ACTION" == "quit" && -n "$RESOLVED_CTL_LAUNCHER_PID" ]]; then
+        local sf i
+        sf="$(state_file_path)"
+        for i in $(seq 1 50); do
+            if ! pid_is_live "$RESOLVED_CTL_LAUNCHER_PID"; then
+                break
+            fi
+            if [[ -n "$RESOLVED_CTL_RUN_DIR" && ! -d "$RESOLVED_CTL_RUN_DIR" ]] && [[ ! -f "$sf" ]]; then
+                break
+            fi
+            sleep 0.1
+        done
+    fi
+    exit 0
+}
+
+# Fast-path dispatch for `./scripts/karta-try ctl ...` BEFORE sandbox option/plugin/terminal checks.
+if [[ $# -gt 0 && "$1" == "ctl" ]]; then
+    shift
+    run_ctl_subcommand "$@"
+fi
 
 # Locate script directory and optional repository root.
 SCRIPT_PATH="${BASH_SOURCE[0]}"
@@ -88,6 +1125,7 @@ MOD_CHOICE="CTRL_ALT"
 TERMINAL="auto"
 SIZE="1440x900"
 NO_TOUR=0
+NO_CLI=0
 DUMP_CONFIG=0
 
 while [[ $# -gt 0 ]]; do
@@ -153,6 +1191,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-tour)
             NO_TOUR=1
+            shift
+            ;;
+        --no-cli)
+            NO_CLI=1
             shift
             ;;
         --dump-config)
@@ -265,53 +1307,6 @@ else
     NAV_ALL="Left / Down / Up / Right"
 fi
 
-detect_terminal() {
-    if [[ "$TERMINAL" != "auto" ]]; then
-        if [[ "$DUMP_CONFIG" -eq 0 ]] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
-            die "requested terminal '$TERMINAL' was not found in PATH"
-        fi
-        RESOLVED_TERMINAL="$TERMINAL"
-        return
-    fi
-
-    local candidate
-    for candidate in kitty alacritty foot ghostty; do
-        if command -v "$candidate" >/dev/null 2>&1; then
-            RESOLVED_TERMINAL="$candidate"
-            return
-        fi
-    done
-
-    if [[ "$DUMP_CONFIG" -eq 1 ]]; then
-        RESOLVED_TERMINAL="kitty"
-        return
-    fi
-    die "no supported terminal found in PATH (install kitty, alacritty, foot, or ghostty)"
-}
-
-detect_preset() {
-    local candidate
-    local candidates=()
-    if [[ -n "${KARTA_PRESET:-}" ]]; then
-        candidates+=("$KARTA_PRESET")
-    fi
-    if [[ -n "$REPO_ROOT" ]]; then
-        candidates+=("$REPO_ROOT/examples/karta-preset.lua")
-    fi
-    candidates+=(
-        "$PWD/examples/karta-preset.lua"
-        "$SCRIPT_DIR/../share/karta/lua/karta-preset.lua"
-        "/usr/share/karta/lua/karta-preset.lua"
-    )
-    PRESET_PATH=""
-    for candidate in "${candidates[@]}"; do
-        if [[ -f "$candidate" ]]; then
-            PRESET_PATH="$(abs_path "$candidate")"
-            return
-        fi
-    done
-}
-
 detect_plugin() {
     if [[ -n "$PLUGIN_PATH" ]]; then
         PLUGIN_PATH="$(abs_path "$PLUGIN_PATH")"
@@ -381,6 +1376,53 @@ Try one of:
   3. Install via AUR (hyprland-karta-git), Nix flake, or hyprpm
 EOF
     exit 1
+}
+
+detect_preset() {
+    local candidate
+    local candidates=()
+    if [[ -n "${KARTA_PRESET:-}" ]]; then
+        candidates+=("$KARTA_PRESET")
+    fi
+    if [[ -n "$REPO_ROOT" ]]; then
+        candidates+=("$REPO_ROOT/examples/karta-preset.lua")
+    fi
+    candidates+=(
+        "$PWD/examples/karta-preset.lua"
+        "$SCRIPT_DIR/../share/karta/lua/karta-preset.lua"
+        "/usr/share/karta/lua/karta-preset.lua"
+    )
+    PRESET_PATH=""
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            PRESET_PATH="$(abs_path "$candidate")"
+            return
+        fi
+    done
+}
+
+detect_terminal() {
+    if [[ "$TERMINAL" != "auto" ]]; then
+        if [[ "$DUMP_CONFIG" -eq 0 ]] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
+            die "requested terminal '$TERMINAL' was not found in PATH"
+        fi
+        RESOLVED_TERMINAL="$TERMINAL"
+        return
+    fi
+
+    local candidate
+    for candidate in kitty alacritty foot ghostty; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            RESOLVED_TERMINAL="$candidate"
+            return
+        fi
+    done
+
+    if [[ "$DUMP_CONFIG" -eq 1 ]]; then
+        RESOLVED_TERMINAL="kitty"
+        return
+    fi
+    die "no supported terminal found in PATH (install kitty, alacritty, foot, or ghostty)"
 }
 
 terminal_open_cmd() {
@@ -690,9 +1732,9 @@ EOF
             fi
             if [[ "$NO_TOUR" -eq 0 ]]; then
                 local guide_body card2_body card3_body card4_body
-                guide_body="printf '\\033[1;36mKarta Guided Walkthrough\\033[0m\\n1. Scroll: ${MOD_LABEL}+${NAV_LR}\\n2. Stack 3 cards: ${MOVE_LABEL}+${NAV_LEFT}\\n3. Expand/Swap: ${MOD_LABEL}+F / ${SWAP_LABEL}+${NAV_LR}\\n4. 2D Karta: ${MOD_LABEL}+. or ${MOD_LABEL}+M\\n5. Overview: ${MOD_LABEL}+I (Esc cancels)\\nExit: ${EXIT_LABEL}\\n'; exec \${SHELL:-sh}"
-                card2_body="printf '\\033[1;35mKarta Demo · Card 2 (Editor)\\033[0m\\nPress ${MOVE_LABEL}+${NAV_LEFT} to merge into Stack 1.\\n'; exec \${SHELL:-sh}"
-                card3_body="printf '\\033[1;32mKarta Demo · Card 3 (Logs)\\033[0m\\nMerge as 3rd window to see fanned Card Stack!\\n'; exec \${SHELL:-sh}"
+                guide_body="printf '\\033[1;36mKarta Guided Walkthrough\\033[0m\\nControl directly from your launcher terminal (1-5 / h j k l) or ./scripts/karta-try ctl <cmd>!\\n1. Scroll: [1] or ${MOD_LABEL}+${NAV_LR}\\n2. Stack 3 cards: [2] or ${MOVE_LABEL}+${NAV_LEFT}\\n3. Expand/Swap: [3] or ${MOD_LABEL}+F / ${SWAP_LABEL}+${NAV_LR}\\n4. 2D Karta: [4] or ${MOD_LABEL}+. / ${MOD_LABEL}+M\\n5. Overview: [5] or ${MOD_LABEL}+I (Esc cancels)\\nExit: [q] or ${EXIT_LABEL}\\n'; exec \${SHELL:-sh}"
+                card2_body="printf '\\033[1;35mKarta Demo · Card 2 (Editor)\\033[0m\\nPress [2] or [H] in launcher terminal (or ${MOVE_LABEL}+${NAV_LEFT}) to merge into Stack 1.\\n'; exec \${SHELL:-sh}"
+                card3_body="printf '\\033[1;32mKarta Demo · Card 3 (Logs)\\033[0m\\nMerge as 3rd window to see the 61.8%% fanned Card Stack!\\n'; exec \${SHELL:-sh}"
                 card4_body="printf '\\033[1;33mKarta Demo · Card 4 (Docs)\\033[0m\\nLandscape = auto row | Portrait = auto col.\\n'; exec \${SHELL:-sh}"
                 printf '  hl.exec_cmd(%s)\n' "$(lua_quote "$(terminal_inline_cmd "Karta Guided Tour" "$guide_body")")"
                 printf '  hl.exec_cmd(%s)\n' "$(lua_quote "$(terminal_inline_cmd "Karta Demo · Card 2 (Editor)" "$card2_body")")"
@@ -734,56 +1776,43 @@ render_guide() {
     printf '\033[1;38;5;111m╔══════════════════════════════════════════════════════════════════╗\033[0m\n'
     printf '\033[1;38;5;111m║\033[0m  \033[1;38;5;183mKARTA · 30-Second Interactive Sandbox\033[0m  \033[38;5;115m(Zero Config Changes)\033[0m   \033[1;38;5;111m║\033[0m\n'
     printf '\033[1;38;5;111m╚══════════════════════════════════════════════════════════════════╝\033[0m\n\n'
-    printf '  \033[38;5;249mMonitors:\033[0m \033[1;38;5;117m%s\033[0m   \033[38;5;249mMod:\033[0m \033[1;38;5;222m%s\033[0m   \033[38;5;249mNav:\033[0m \033[1;38;5;156m%s\033[0m\n' \
+    printf '  \033[1;38;5;156m▶ Control directly from your launcher terminal (zero hotkey conflicts!)\033[0m\n'
+    printf '    \033[38;5;252mor run \033[1;38;5;222m./scripts/karta-try ctl <cmd>\033[0m \033[38;5;252mfrom any shell!\033[0m\n\n'
+    printf '  \033[38;5;249mMonitors:\033[0m \033[1;38;5;117m%s\033[0m   \033[38;5;249mFallback Mod:\033[0m \033[1;38;5;222m%s\033[0m   \033[38;5;249mNav:\033[0m \033[1;38;5;156m%s\033[0m\n' \
         $(shell_quote "$MONITORS") $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_ALL")
     printf '  \033[38;5;245mYour ~/.config/hypr/ is untouched. Temp sandbox cleans up on exit.\033[0m\n\n'
 
-    printf '\033[1;38;5;117m  TRY THESE 5 QUICK ACTIONS:\033[0m\n\n'
+    printf '\033[1;38;5;117m  TRY THESE 5 QUICK ACTIONS (1 KEY IN LAUNCHER TERMINAL):\033[0m\n\n'
 
     printf '  \033[1;38;5;111m[1] Scroll the Lane\033[0m\n'
-    printf '      \033[1;38;5;222m%s + %s\033[0m  → glide between windows without shrinking them\n' \
+    printf '      Deck: \033[1;38;5;156m1\033[0m (demo) or \033[1;38;5;156mh / l\033[0m   │   Nested hotkey: \033[1;38;5;222m%s + %s\033[0m\n\n' \
         $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_LR")
-    if [[ $(shell_quote "$NAV") == "hjkl" ]]; then
-        printf '      \033[38;5;245m(Arrow keys also work — handy if your outer desktop grabs Ctrl+Alt+L to lock)\033[0m\n'
-    fi
-    printf '\n'
 
-    printf '  \033[1;38;5;183m[2] Stack 3 Windows into Fanned Cards\033[0m\n'
-    printf '      Focus Card 2, press \033[1;38;5;222m%s + %s\033[0m (joins Stack 1).\n' \
+    printf '  \033[1;38;5;183m[2] Stack 3 Windows into Fanned Cards (61.8%%)\033[0m\n'
+    printf '      Deck: \033[1;38;5;156m2\033[0m (demo) or \033[1;38;5;156mH / J / K / L\033[0m   │   Nested: \033[1;38;5;222m%s + %s\033[0m\n' \
         $(shell_quote "$MOVE_LABEL") $(shell_quote "$NAV_LEFT")
-    printf '      Focus Card 3, press \033[1;38;5;222m%s + %s\033[0m → \033[1;38;5;115m3+ windows auto-fan into cards!\033[0m\n' \
-        $(shell_quote "$MOVE_LABEL") $(shell_quote "$NAV_LEFT")
-    printf '      Cycle stacked cards with \033[1;38;5;222m%s + %s\033[0m.\n\n' \
-        $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_UD")
+    printf '      \033[38;5;245m3+ windows in Stack 1 auto-fan into overlapping cards with peeking titles!\033[0m\n\n'
 
     printf '  \033[1;38;5;115m[3] Expand Stack & Swap in Place\033[0m\n'
-    printf '      \033[1;38;5;222m%s + F\033[0m      → expand active stack to full width (press again to restore)\n' \
-        $(shell_quote "$MOD_LABEL")
-    printf '      \033[1;38;5;222m%s + %s\033[0m → swap window in place with neighbor stack\n\n' \
-        $(shell_quote "$SWAP_LABEL") $(shell_quote "$NAV_LR")
+    printf '      Deck: \033[1;38;5;156m3\033[0m (demo) · \033[1;38;5;156mf\033[0m expand · \033[1;38;5;156mw/W\033[0m swap   │   Nested: \033[1;38;5;222m%s+F\033[0m / \033[1;38;5;222m%s+%s\033[0m\n\n' \
+        $(shell_quote "$MOD_LABEL") $(shell_quote "$SWAP_LABEL") $(shell_quote "$NAV_LR")
 
     printf '  \033[1;38;5;216m[4] 2D Multi-Monitor Karta Workspaces + Live HUD\033[0m\n'
-    printf '      \033[1;38;5;222m%s + .\033[0m (right) or \033[1;38;5;222m%s + M\033[0m (down) → switch 2D Karta page\n' \
-        $(shell_quote "$MOD_LABEL") $(shell_quote "$MOD_LABEL")
-    printf '      \033[1;38;5;222m%s + N / ,\033[0m → slide left / up (watch the centered thumbnail HUD!)\n' \
+    printf '      Deck: \033[1;38;5;156m4\033[0m (demo) or \033[1;38;5;156mn / m / , / .\033[0m   │   Nested: \033[1;38;5;222m%s + . / M\033[0m\n' \
         $(shell_quote "$MOD_LABEL")
-    printf '      \033[1;38;5;222m%s + N/M/,/.\033[0m → carry focused window to neighbor Karta\n\n' \
-        $(shell_quote "$MOVE_LABEL")
+    printf '      \033[38;5;245mWatch the centered live-thumbnail Karta Map HUD! (N/M/</> carries window)\033[0m\n\n'
 
     printf '  \033[1;38;5;218m[5] Interactive Overview + Minimap\033[0m\n'
-    printf '      \033[1;38;5;222m%s + I\033[0m      → open/confirm Overview (click minimap or use %s)\n' \
-        $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_ALL")
-    printf '      \033[1;38;5;222m%s + Esc\033[0m    → cancel Overview cleanly\n\n' \
+    printf '      Deck: \033[1;38;5;156m5\033[0m (demo) · \033[1;38;5;156mi\033[0m toggle · \033[1;38;5;156mc/Esc\033[0m cancel   │   Nested: \033[1;38;5;222m%s + I / Esc\033[0m\n\n' \
         $(shell_quote "$MOD_LABEL")
 
     printf '\033[38;5;245m  ──────────────────────────────────────────────────────────────────\033[0m\n'
-    printf '  \033[1;38;5;156m%s\033[0m New Terminal   │   \033[1;38;5;210m%s\033[0m Exit Sandbox\n' \
-        $(shell_quote "$TERM_LABEL") $(shell_quote "$EXIT_LABEL")
+    printf '  \033[1;38;5;156ma\033[0m Auto-play 1→5   │   \033[1;38;5;156mt\033[0m New Terminal   │   \033[1;38;5;210mq\033[0m / \033[1;38;5;210m%s\033[0m Exit\n' \
+        $(shell_quote "$EXIT_LABEL")
     if [[ $(shell_quote "$MONITORS") == "dual" ]]; then
-        printf '  \033[1;38;5;117m%s + %s\033[0m Focus other monitor (Landscape auto-row ↔ Portrait auto-col)\n' \
-            $(shell_quote "$MON_LABEL") $(shell_quote "$NAV_LR")
+        printf '  \033[1;38;5;117mo / O\033[0m Next monitor / move window (Landscape auto-row ↔ Portrait auto-col)\n'
     fi
-    printf '  \033[38;5;245mPress [r] redraw · [s] shell · [q] close guide\033[0m\n'
+    printf '  \033[38;5;245mInside guide window: [r] redraw · [s] shell · [q] close guide\033[0m\n'
 }
 
 render_guide
@@ -805,7 +1834,8 @@ printf '  \033[38;5;111m// src/layout/karta/lane.cpp\033[0m\n'
 printf '  \033[38;5;115mauto\033[0m orientation = (workarea.w >= workarea.h)\n'
 printf '      ? LaneMode::Row   \033[38;5;245m// landscape -> horizontal scroll\033[0m\n'
 printf '      : LaneMode::Col;  \033[38;5;245m// portrait  -> vertical scroll\033[0m\n\n'
-printf '  \033[1;38;5;222mTry it:\033[0m Press \033[1;38;5;156m%s + %s\033[0m to merge this window into Stack 1!\n\n' \
+printf '  \033[1;38;5;222mTry it:\033[0m Press \033[1;38;5;156m2\033[0m (demo) or \033[1;38;5;156mH\033[0m in the launcher terminal\n'
+printf '  (or \033[1;38;5;156m%s + %s\033[0m inside nested window) to merge into Stack 1!\n\n' \
     $(shell_quote "$MOVE_LABEL") $(shell_quote "$NAV_LEFT")
 exec "\${SHELL:-bash}"
 EOF
@@ -819,9 +1849,8 @@ printf '  \033[38;5;115m[ok]\033[0m karta.so loaded in isolated Hyprland 0.57 sa
 printf '  \033[38;5;115m[ok]\033[0m column_default_width = "2" (comfortable 50%% track width)\n'
 printf '  \033[38;5;111m[tip]\033[0m 3+ windows in one stack auto-fan into overlapping cards\n'
 printf '        (61.8%% active card + peeking title tabs)\n\n'
-printf '  \033[1;38;5;222mTry it:\033[0m Merge me left (\033[1;38;5;156m%s + %s\033[0m) after Card 2 to trigger\n' \
-    $(shell_quote "$MOVE_LABEL") $(shell_quote "$NAV_LEFT")
-printf '  a 3-window fanned Card Stack, then cycle with \033[1;38;5;156m%s + %s\033[0m!\n\n' \
+printf '  \033[1;38;5;222mTry it:\033[0m Press \033[1;38;5;156m2\033[0m in your launcher terminal to build a 3-card fan,\n'
+printf '  then cycle cards with \033[1;38;5;156mj / k\033[0m (or \033[1;38;5;156m%s + %s\033[0m)!\n\n' \
     $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_UD")
 exec "\${SHELL:-bash}"
 EOF
@@ -834,10 +1863,8 @@ printf '\033[1;38;5;216m━━━ Karta Demo · Card 4 (Docs / Portrait Pane) �
 printf '  \033[38;5;216m•\033[0m Landscape monitors scroll horizontally (\033[1mauto row\033[0m)\n'
 printf '  \033[38;5;216m•\033[0m Portrait monitors scroll vertically (\033[1mauto col\033[0m)\n'
 printf '  \033[38;5;216m•\033[0m Every 2D Karta switch slides ALL monitors together\n\n'
-printf '  \033[1;38;5;222mTry it:\033[0m Press \033[1;38;5;156m%s + .\033[0m to glide to a fresh 2D Karta,\n' \
-    $(shell_quote "$MOD_LABEL")
-printf '  or \033[1;38;5;156m%s + I\033[0m to open Interactive Overview + minimap!\n\n' \
-    $(shell_quote "$MOD_LABEL")
+printf '  \033[1;38;5;222mTry it:\033[0m Press \033[1;38;5;156m4\033[0m (2D Karta HUD) or \033[1;38;5;156m5\033[0m (Overview) in launcher terminal,\n'
+printf '  or run \033[1;38;5;156m./scripts/karta-try ctl auto\033[0m from any shell!\n\n'
 exec "\${SHELL:-bash}"
 EOF
     chmod +x "$run_dir/demo-card-4.sh"
@@ -904,6 +1931,10 @@ EOF
         fi
     fi
 
+    cat >>"$run_dir/start-tour.sh" <<EOF
+touch $(shell_quote "$run_dir/tour.ready")
+EOF
+
     chmod +x "$run_dir/start-tour.sh"
 }
 
@@ -934,16 +1965,20 @@ warn_outer_bind_collisions() {
         local joined
         joined="$(printf '%s\n' "$collisions" | paste -sd ', ' -)"
         printf '  Warning:  outer Hyprland intercepts %s + [%s]\n' "$MOD_LABEL" "$joined"
-        if [[ "$NAV" == "hjkl" ]]; then
-            printf '  Tip:      Arrow keys (%s + Arrows) are also bound, or pass --mod ALT to avoid collisions.\n' "$MOD_LABEL"
+        if [[ "$USE_CLI" -eq 1 ]]; then
+            printf '  Tip:      Interactive Command Deck uses plain keys (zero collisions!).\n'
+        elif [[ "$NAV" == "hjkl" ]]; then
+            printf '  Tip:      Arrow keys (%s + Arrows) are also bound, or use `./scripts/karta-try ctl <cmd>`.\n' "$MOD_LABEL"
         else
-            printf '  Tip:      Pass --mod ALT (or --mod CTRL_ALT) to avoid outer Hyprland collisions.\n'
+            printf '  Tip:      Use `./scripts/karta-try ctl <cmd>` or pass --mod ALT to avoid collisions.\n'
         fi
     fi
 }
 
 arrange_outer_hyprland_windows() {
     local config_path="$1"
+    local use_cli="$2"
+    local launcher_addr="$3"
     [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || return 0
     command -v hyprctl >/dev/null 2>&1 || return 0
     command -v jq >/dev/null 2>&1 || return 0
@@ -952,7 +1987,7 @@ arrange_outer_hyprland_windows() {
     [[ "$MONITORS" == "dual" ]] && expected=2
 
     local attempt
-    for (( attempt = 0; attempt < 60; ++attempt )); do
+    for (( attempt = 0; attempt < 120; ++attempt )); do
         local matched=()
         while IFS=$'\t' read -r addr pid title; do
             [[ -n "$addr" && -n "$pid" ]] || continue
@@ -978,6 +2013,9 @@ arrange_outer_hyprland_windows() {
             local port_y=$(( outer_y + (outer_h - PORTRAIT_H) / 2 ))
             (( port_y < outer_y + 16 )) && port_y=$(( outer_y + 16 ))
             local single_x=$(( outer_x + (outer_w - WIN_WIDTH) / 2 ))
+            if [[ "$use_cli" -eq 1 ]] && (( outer_w - WIN_WIDTH >= 380 )); then
+                single_x=$(( outer_x + outer_w - WIN_WIDTH - 20 ))
+            fi
             (( single_x < outer_x + 16 )) && single_x=$(( outer_x + 16 ))
             local single_y=$(( outer_y + (outer_h - WIN_HEIGHT) / 2 ))
             (( single_y < outer_y + 16 )) && single_y=$(( outer_y + 16 ))
@@ -998,21 +2036,340 @@ arrange_outer_hyprland_windows() {
                     hyprctl eval "hl.dispatch(hl.dsp.window.float({ window = 'address:${addr}', action = 'set' })); hl.dispatch(hl.dsp.window.resize({ window = 'address:${addr}', x = ${WIN_WIDTH}, y = ${WIN_HEIGHT}, relative = false })); hl.dispatch(hl.dsp.window.move({ window = 'address:${addr}', x = ${single_x}, y = ${single_y}, relative = false }))" >/dev/null 2>&1 || true
                 fi
             done
-            # Floating the nested compositor removes it from outer tiling, which can
-            # shift outer focus back to the launching terminal. Refocus the sandbox
-            # window explicitly so keyboard shortcuts immediately reach nested Hyprland.
-            if [[ -n "$primary_addr" ]]; then
-                hyprctl eval "hl.dispatch(hl.dsp.focus({ window = 'address:${primary_addr}' })); hl.dispatch(hl.dsp.window.bring_to_top())" >/dev/null 2>&1 || true
+
+            if [[ "$use_cli" -eq 1 ]]; then
+                # Keep the floating nested showcase visible, then return outer keyboard
+                # focus to the user's launcher terminal so plain keys work immediately!
+                if [[ -n "$primary_addr" ]]; then
+                    hyprctl eval "hl.dispatch(hl.dsp.focus({ window = 'address:${primary_addr}' })); hl.dispatch(hl.dsp.window.bring_to_top())" >/dev/null 2>&1 || true
+                fi
+                if [[ -n "$launcher_addr" && "$launcher_addr" != "$primary_addr" ]]; then
+                    hyprctl eval "hl.dispatch(hl.dsp.focus({ window = 'address:${launcher_addr}' }))" >/dev/null 2>&1 || true
+                fi
+            else
+                # Classic --no-cli mode: focus the nested sandbox window directly.
+                if [[ -n "$primary_addr" ]]; then
+                    hyprctl eval "hl.dispatch(hl.dsp.focus({ window = 'address:${primary_addr}' })); hl.dispatch(hl.dsp.window.bring_to_top())" >/dev/null 2>&1 || true
+                fi
             fi
             return 0
         fi
-        sleep 0.25
+        sleep 0.1
     done
 }
 
-detect_terminal
-detect_preset
+# Cleanly discover the newly spawned nested Hyprland instance signature (never guesses!).
+discover_nested_instance() {
+    local config_path="$1"
+    local hypr_pid="$2"
+    local outer_sig="$3"
+    local max_attempts="${4:-150}"
+
+    local attempt inst pid _t
+    for (( attempt = 0; attempt < max_attempts; ++attempt )); do
+        if ! pid_is_live "$hypr_pid"; then
+            return 1
+        fi
+        while IFS=$'\t' read -r inst pid _t; do
+            [[ -n "$inst" ]] || continue
+            [[ -n "$outer_sig" && "$inst" == "$outer_sig" ]] && continue
+            if [[ -r "/proc/$pid/cmdline" ]] && tr '\0' '\n' <"/proc/$pid/cmdline" | grep -Fxq "$config_path"; then
+                if hyprctl -i "$inst" monitors -j >/dev/null 2>&1; then
+                    printf '%s' "$inst"
+                    return 0
+                fi
+            elif [[ "$pid" == "$hypr_pid" ]]; then
+                if hyprctl -i "$inst" monitors -j >/dev/null 2>&1; then
+                    printf '%s' "$inst"
+                    return 0
+                fi
+            fi
+        done < <(list_hypr_instances_tsv || true)
+        sleep 0.1
+    done
+    return 1
+}
+
+wait_for_tour_ready() {
+    local run_dir="$1"
+    local hypr_pid="$2"
+    local marker="$run_dir/tour.ready"
+    local i
+    for (( i = 0; i < 80; ++i )); do
+        [[ -f "$marker" ]] && return 0
+        pid_is_live "$hypr_pid" || return 1
+        sleep 0.1
+    done
+    return 0
+}
+
+# ── Interactive Command Deck UI & Event Loop ───────────────────────────────────
+
+render_command_deck() {
+    local sig="$1"
+    local short_sig="${sig:0:18}"
+    (( ${#sig} > 18 )) && short_sig="${short_sig}…"
+
+    printf '\n'
+    printf '\033[1;38;5;111m╔════════════════════════════════════════════════════════════════════════╗\033[0m\n'
+    printf '\033[1;38;5;111m║\033[0m  \033[1;38;5;183mKARTA · Interactive Command Deck\033[0m   \033[1;38;5;115m(Zero Hotkey Conflicts!)\033[0m           \033[1;38;5;111m║\033[0m\n'
+    printf '\033[1;38;5;111m╚════════════════════════════════════════════════════════════════════════╝\033[0m\n'
+    printf '  \033[38;5;249mInstance:\033[0m \033[38;5;117m%s\033[0m  │  \033[38;5;249mMonitors:\033[0m \033[38;5;117m%s\033[0m  │  \033[38;5;245m~/.config/hypr/ untouched\033[0m\n\n' \
+        "$short_sig" "$MONITORS"
+
+    printf '  \033[1;38;5;222mGUIDED DEMOS (single key)\033[0m               \033[1;38;5;156mMANUAL FREE-PLAY (no Ctrl/Alt/Super)\033[0m\n'
+    printf '  \033[1;38;5;111m[1]\033[0m Scroll the lane                     \033[1;38;5;156m[h/j/k/l]\033[0m / \033[1;38;5;156m[Arrows]\033[0m Focus / Overview\n'
+    printf '  \033[1;38;5;183m[2]\033[0m 3-window fanned Card Stack (61.8%%)  \033[1;38;5;156m[H/J/K/L]\033[0m            Move / merge / split\n'
+    printf '  \033[1;38;5;115m[3]\033[0m Expand stack & swap in place        \033[1;38;5;156m[w / W]\033[0m              Swap right / left\n'
+    printf '  \033[1;38;5;216m[4]\033[0m 2D Karta workspaces + live HUD      \033[1;38;5;156m[f]\033[0m                  Expand / restore\n'
+    printf '  \033[1;38;5;218m[5]\033[0m Interactive Overview + minimap      \033[1;38;5;156m[n/m/,/.]\033[0m            Switch 2D Karta\n'
+    printf '  \033[1;38;5;117m[a]\033[0m Auto-play steps 1 → 5               \033[1;38;5;156m[N/M/</>]\033[0m            Carry window to Karta\n'
+    printf '                                          \033[1;38;5;156m[o / O]\033[0m              Next monitor / send\n'
+    printf '  \033[1;38;5;249mSESSION & COMMANDS\033[0m                      \033[1;38;5;156m[i] / [Enter]\033[0m        Overview toggle / jump\n'
+    printf '  \033[1;38;5;117m[t]\033[0m New terminal    \033[1;38;5;117m[s]\033[0m Live status     \033[1;38;5;156m[c] / [Esc]\033[0m          Cancel Overview\n'
+    printf '  \033[1;38;5;117m[:]\033[0m Command prompt  \033[1;38;5;117m[?]\033[0m Full legend     \033[1;38;5;210m[q]\033[0m                  Quit & clean up\n\n'
+    printf '  \033[38;5;245mExternal CLI: ./scripts/karta-try ctl <cmd>   │   Ready — press any key:\033[0m\n'
+}
+
+render_full_legend() {
+    cat <<'EOF'
+
+  ── Interactive Command Deck · Full Legend ─────────────────────────────
+  Guided Demos:
+    1        Scroll demo (glides focus right & left across the lane)
+    2        Card Stack demo (merges 3 windows into 61.8% fanned Stack 1)
+    3        Expand & Swap demo (full-width zoom, restore, swap in place)
+    4        2D Karta + HUD demo (switches right & down with live HUD)
+    5        Interactive Overview demo (steps stacks & minimap, stays open)
+    a        Auto-play guided steps 1 -> 5
+
+  Single-Key Free-Play (no modifier keys required):
+    h j k l / Arrows  Focus window (left/down/up/right) or Overview stack
+    H J K L           Move / merge / split window (left/down/up/right)
+    w / W             Swap window in place right / left
+    f                 Expand active stack full width / restore
+    n m , .           Switch 2D Karta workspace (left/down/up/right)
+    N M < >           Carry focused window to 2D Karta (left/down/up/right)
+    o / O             Focus next monitor / move window to next monitor
+    i / Enter         Toggle Overview (or accept/jump when Overview is open)
+    c / Esc           Cancel Overview
+    t                 Spawn another demo terminal inside nested Karta
+    s                 Show live nested state summary
+    :                 Drop into command prompt (`karta> `)
+    ?                 Show this legend
+    q                 Cleanly exit nested Hyprland and remove temp files
+
+  Command Prompt (`:`) commands:
+    focus <l|r|u|d|b|e>   move <l|r|u|d|b|e>    swap <l|r|u|d>   expand
+    karta <l|r|u|d|1..10> carry <l|r|u|d>       monitor <dir>    move-monitor <dir>
+    overview [accept|cancel]                    cancel           size <1..8>
+    mode <row|col>        step <1..5>           auto             new
+    status                eval <lua>            help             quit
+  ───────────────────────────────────────────────────────────────────────
+EOF
+}
+
+deck_dispatch_line() {
+    local sig="$1"
+    local run_dir="$2"
+    local term_app="$3"
+    local raw_line="$4"
+
+    # Trim leading/trailing whitespace.
+    raw_line="${raw_line#"${raw_line%%[![:space:]]*}"}"
+    raw_line="${raw_line%"${raw_line##*[![:space:]]}"}"
+    [[ -n "$raw_line" ]] || return 0
+
+    local cmd rest
+    if [[ "$raw_line" == *[[:space:]]* ]]; then
+        cmd="${raw_line%%[[:space:]]*}"
+        rest="${raw_line#"$cmd"}"
+        rest="${rest#"${rest%%[![:space:]]*}"}"
+    else
+        cmd="$raw_line"
+        rest=""
+    fi
+
+    if [[ "${cmd,,}" == "eval" ]]; then
+        if [[ -z "$rest" ]]; then
+            printf '  ! eval requires a Lua expression\n'
+            return 0
+        fi
+        if nested_eval "$sig" "$rest"; then
+            printf '  ▸ eval ok\n'
+        fi
+        return 0
+    fi
+
+    local parts=()
+    # Split ordinary commands on whitespace without glob expansion.
+    set -f
+    # shellcheck disable=SC2206
+    parts=( $raw_line )
+    set +f
+
+    if ! validate_control_command "${parts[@]}"; then
+        return 0
+    fi
+    if [[ "$CMD_NORM_ACTION" == "help" ]]; then
+        render_full_legend
+        return 0
+    fi
+    if [[ "$CMD_NORM_ACTION" == "quit" ]]; then
+        printf '  ▸ Exiting nested sandbox...\n'
+        nested_eval "$sig" 'hl.dispatch(hl.dsp.exit())' || true
+        return 2
+    fi
+
+    if execute_validated_control_command "$sig" "$run_dir" "$term_app"; then
+        case "$CMD_NORM_ACTION" in
+            status|step|auto) ;;
+            *) printf '  ▸ %s %s\n' "$CMD_NORM_ACTION" "$CMD_NORM_ARG" ;;
+        esac
+    fi
+    return 0
+}
+
+run_interactive_deck() {
+    local sig="$1"
+    local run_dir="$2"
+    local term_app="$3"
+    local hypr_pid="$4"
+
+    render_command_deck "$sig"
+
+    local key rc seq1 seq2 extra mon_dir line
+    while pid_is_live "$hypr_pid"; do
+        rc=0
+        IFS= read -rsn1 -t 1 key || rc=$?
+        if (( rc > 128 )); then
+            # Timeout: loop around to check if nested Hyprland exited.
+            continue
+        elif (( rc != 0 )); then
+            # EOF on stdin (closed PTY/terminal): exit cleanly.
+            break
+        fi
+
+        # Handle Escape vs Arrow key escape sequences (\e[A..D or \eOA..D).
+        if [[ "$key" == $'\x1b' ]]; then
+            seq1=""
+            if IFS= read -rsn1 -t 0.05 seq1; then
+                if [[ "$seq1" == "[" || "$seq1" == "O" ]]; then
+                    seq2=""
+                    IFS= read -rsn1 -t 0.05 seq2 || seq2=""
+                    # Drain CSI parameter bytes (e.g. 1;2C) if present.
+                    while [[ "$seq2" =~ ^[0-9\;]$ ]]; do
+                        IFS= read -rsn1 -t 0.05 extra || break
+                        seq2="$extra"
+                    done
+                    case "$seq2" in
+                        A) nested_karta_call "$sig" move_focus u && printf '  ▸ focus u (↑)\n' || true ;;
+                        B) nested_karta_call "$sig" move_focus d && printf '  ▸ focus d (↓)\n' || true ;;
+                        C) nested_karta_call "$sig" move_focus r && printf '  ▸ focus r (→)\n' || true ;;
+                        D) nested_karta_call "$sig" move_focus l && printf '  ▸ focus l (←)\n' || true ;;
+                    esac
+                fi
+            else
+                # Standalone Esc key -> cancel Overview cleanly.
+                nested_karta_call "$sig" cancel_overview && printf '  ▸ cancel overview (Esc)\n' || true
+            fi
+            continue
+        fi
+
+        case "$key" in
+            1|2|3|4|5)
+                run_guided_step "$sig" "$key" 0 || true
+                ;;
+            a)
+                run_auto_demo "$sig" || true
+                ;;
+            h) nested_karta_call "$sig" move_focus l && printf '  ▸ focus l (move_focus)\n' || true ;;
+            j) nested_karta_call "$sig" move_focus d && printf '  ▸ focus d (move_focus)\n' || true ;;
+            k) nested_karta_call "$sig" move_focus u && printf '  ▸ focus u (move_focus)\n' || true ;;
+            l) nested_karta_call "$sig" move_focus r && printf '  ▸ focus r (move_focus)\n' || true ;;
+            H) nested_karta_call "$sig" move_window l && printf '  ▸ move l (move_window)\n' || true ;;
+            J) nested_karta_call "$sig" move_window d && printf '  ▸ move d (move_window)\n' || true ;;
+            K) nested_karta_call "$sig" move_window u && printf '  ▸ move u (move_window)\n' || true ;;
+            L) nested_karta_call "$sig" move_window r && printf '  ▸ move r (move_window)\n' || true ;;
+            w) nested_karta_call "$sig" swap_window r && printf '  ▸ swap r (swap_window)\n' || true ;;
+            W) nested_karta_call "$sig" swap_window l && printf '  ▸ swap l (swap_window)\n' || true ;;
+            f) nested_karta_call "$sig" toggle_fullscreen && printf '  ▸ expand / restore stack (toggle_fullscreen)\n' || true ;;
+            n) nested_karta_call "$sig" switch_workspace l && printf '  ▸ karta l (switch_workspace)\n' || true ;;
+            m) nested_karta_call "$sig" switch_workspace d && printf '  ▸ karta d (switch_workspace)\n' || true ;;
+            ,) nested_karta_call "$sig" switch_workspace u && printf '  ▸ karta u (switch_workspace)\n' || true ;;
+            .) nested_karta_call "$sig" switch_workspace r && printf '  ▸ karta r (switch_workspace)\n' || true ;;
+            N) nested_karta_call "$sig" move_window_to_workspace l && printf '  ▸ carry l (move_window_to_workspace)\n' || true ;;
+            M) nested_karta_call "$sig" move_window_to_workspace d && printf '  ▸ carry d (move_window_to_workspace)\n' || true ;;
+            '<') nested_karta_call "$sig" move_window_to_workspace u && printf '  ▸ carry u (move_window_to_workspace)\n' || true ;;
+            '>') nested_karta_call "$sig" move_window_to_workspace r && printf '  ▸ carry r (move_window_to_workspace)\n' || true ;;
+            o)
+                mon_dir="$(pick_next_monitor_dir "$sig")"
+                if [[ "$mon_dir" == "single" ]]; then
+                    nested_karta_call "$sig" focus_monitor r || true
+                    printf '  ▸ focus monitor (single monitor active — try --monitors dual)\n'
+                else
+                    nested_karta_call "$sig" focus_monitor "$mon_dir" && printf '  ▸ focus monitor %s\n' "$mon_dir" || true
+                fi
+                ;;
+            O)
+                mon_dir="$(pick_next_monitor_dir "$sig")"
+                if [[ "$mon_dir" == "single" ]]; then
+                    nested_karta_call "$sig" move_window_to_monitor r || true
+                    printf '  ▸ move window to monitor (single monitor active — try --monitors dual)\n'
+                else
+                    nested_karta_call "$sig" move_window_to_monitor "$mon_dir" && printf '  ▸ move window to monitor %s\n' "$mon_dir" || true
+                fi
+                ;;
+            i)
+                nested_karta_call "$sig" toggle_overview && printf '  ▸ toggle / accept Overview\n' || true
+                ;;
+            ""|$'\r'|$'\n')
+                nested_karta_call "$sig" toggle_overview accept && printf '  ▸ accept Overview (Enter)\n' || true
+                ;;
+            c)
+                nested_karta_call "$sig" cancel_overview && printf '  ▸ cancel Overview\n' || true
+                ;;
+            t)
+                cmd_new_terminal "$sig" "$run_dir" "$term_app" && printf '  ▸ spawned new demo terminal\n' || true
+                ;;
+            s)
+                printf '\n'
+                cmd_status "$sig" || true
+                printf '\n'
+                ;;
+            ':')
+                printf '\n'
+                line=""
+                if IFS= read -e -r -p 'karta> ' line; then
+                    local drc=0
+                    deck_dispatch_line "$sig" "$run_dir" "$term_app" "$line" || drc=$?
+                    if (( drc == 2 )); then
+                        break
+                    fi
+                else
+                    break
+                fi
+                ;;
+            '?')
+                render_full_legend
+                ;;
+            q)
+                printf '  ▸ Exiting nested sandbox...\n'
+                nested_eval "$sig" 'hl.dispatch(hl.dsp.exit())' || true
+                break
+                ;;
+            *)
+                # Ignore unbound keys silently to keep output clean.
+                ;;
+        esac
+    done
+}
+
+# Detect plugin BEFORE terminal so missing --plugin reports clearly even on
+# minimal/headless systems without terminal emulators installed.
 detect_plugin
+detect_preset
+detect_terminal
 
 if [[ "$DUMP_CONFIG" -eq 1 ]]; then
     emit_hyprland_lua ""
@@ -1029,20 +2386,52 @@ else
     die "neither 'start-hyprland' nor 'Hyprland' was found in PATH"
 fi
 
+USE_CLI=0
+if [[ "$NO_CLI" -eq 0 && -t 0 ]]; then
+    USE_CLI=1
+fi
+
+OUTER_HYPR_SIG="${HYPRLAND_INSTANCE_SIGNATURE:-}"
+OUTER_LAUNCHER_ADDR=""
+if [[ -n "$OUTER_HYPR_SIG" ]]; then
+    OUTER_LAUNCHER_ADDR="$(get_outer_active_window_addr "$OUTER_HYPR_SIG" || true)"
+fi
+
+ACTIVE_STATE_FILE="$(state_file_path)"
 RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/karta-try.XXXXXX")"
 CONFIG_PATH="$RUN_DIR/hyprland.lua"
+HYPR_LOG="$RUN_DIR/hyprland.log"
 ARRANGER_PID=""
 HYPR_PID=""
+NESTED_INSTANCE=""
+ORIG_STTY=""
+if [[ "$USE_CLI" -eq 1 ]]; then
+    ORIG_STTY="$(stty -g 2>/dev/null || true)"
+fi
 
 cleanup() {
+    if [[ -n "${ORIG_STTY:-}" ]]; then
+        stty "$ORIG_STTY" 2>/dev/null || true
+    fi
     if [[ -n "${ARRANGER_PID:-}" ]]; then
         kill "$ARRANGER_PID" >/dev/null 2>&1 || true
         wait "$ARRANGER_PID" >/dev/null 2>&1 || true
     fi
-    if [[ -n "${HYPR_PID:-}" ]]; then
-        kill "$HYPR_PID" >/dev/null 2>&1 || true
+    if [[ -n "${HYPR_PID:-}" ]] && pid_is_live "$HYPR_PID"; then
+        if [[ -n "${NESTED_INSTANCE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+            hyprctl -i "$NESTED_INSTANCE" eval 'hl.dispatch(hl.dsp.exit())' >/dev/null 2>&1 || true
+            local w
+            for w in $(seq 1 25); do
+                pid_is_live "$HYPR_PID" || break
+                sleep 0.1
+            done
+        fi
+        if pid_is_live "$HYPR_PID"; then
+            kill "$HYPR_PID" >/dev/null 2>&1 || true
+        fi
         wait "$HYPR_PID" >/dev/null 2>&1 || true
     fi
+    remove_owned_state_file "$ACTIVE_STATE_FILE" "$$" "${NESTED_INSTANCE:-}"
     if [[ -n "${RUN_DIR:-}" && -d "$RUN_DIR" ]]; then
         rm -rf "$RUN_DIR"
     fi
@@ -1074,13 +2463,59 @@ fi
 printf '  Terminal: %s | Exit: %s\n' "$RESOLVED_TERMINAL" "$EXIT_LABEL"
 warn_outer_bind_collisions
 
-arrange_outer_hyprland_windows "$CONFIG_PATH" &
+arrange_outer_hyprland_windows "$CONFIG_PATH" "$USE_CLI" "$OUTER_LAUNCHER_ADDR" &
 ARRANGER_PID=$!
 
-if [[ "$LAUNCHER_BIN" == "start-hyprland" ]]; then
-    env -u HYPRLAND_INSTANCE_SIGNATURE start-hyprland -- -c "$CONFIG_PATH" &
+if [[ "$USE_CLI" -eq 1 ]]; then
+    if [[ "$LAUNCHER_BIN" == "start-hyprland" ]]; then
+        env -u HYPRLAND_INSTANCE_SIGNATURE start-hyprland -- -c "$CONFIG_PATH" >"$HYPR_LOG" 2>&1 &
+    else
+        env -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$CONFIG_PATH" >"$HYPR_LOG" 2>&1 &
+    fi
+    HYPR_PID=$!
+
+    printf '  Starting nested Hyprland (log: %s)...\n' "$HYPR_LOG"
+    if NESTED_INSTANCE="$(discover_nested_instance "$CONFIG_PATH" "$HYPR_PID" "$OUTER_HYPR_SIG" 150)"; then
+        write_state_file "$ACTIVE_STATE_FILE" "$NESTED_INSTANCE" "$RUN_DIR" "$$" "$HYPR_PID" "$MONITORS" "$RESOLVED_TERMINAL" || true
+        if [[ "$NO_TOUR" -eq 0 || "$MONITORS" == "dual" ]]; then
+            wait_for_tour_ready "$RUN_DIR" "$HYPR_PID" || true
+        fi
+        # Ensure outer keyboard focus is back on the launcher terminal before reading keys.
+        if [[ -n "$OUTER_HYPR_SIG" && -n "$OUTER_LAUNCHER_ADDR" ]] && command -v hyprctl >/dev/null 2>&1; then
+            hyprctl -i "$OUTER_HYPR_SIG" eval "hl.dispatch(hl.dsp.focus({ window = 'address:${OUTER_LAUNCHER_ADDR}' }))" >/dev/null 2>&1 || true
+        fi
+        run_interactive_deck "$NESTED_INSTANCE" "$RUN_DIR" "$RESOLVED_TERMINAL" "$HYPR_PID"
+        # Wait cleanly for nested Hyprland to exit after `q` / `:quit`.
+        if pid_is_live "$HYPR_PID"; then
+            local_w=0
+            while pid_is_live "$HYPR_PID" && (( local_w < 30 )); do
+                sleep 0.1
+                local_w=$(( local_w + 1 ))
+            done
+        fi
+    else
+        hypr_rc=0
+        wait "$HYPR_PID" || hypr_rc=$?
+        if [[ -s "$HYPR_LOG" ]]; then
+            printf 'karta-try: nested Hyprland exited before IPC became ready (rc=%d). Tail of log:\n' "$hypr_rc" >&2
+            tail -n 30 "$HYPR_LOG" >&2 || true
+        fi
+        exit "$hypr_rc"
+    fi
 else
-    env -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$CONFIG_PATH" &
+    if [[ "$LAUNCHER_BIN" == "start-hyprland" ]]; then
+        env -u HYPRLAND_INSTANCE_SIGNATURE start-hyprland -- -c "$CONFIG_PATH" &
+    else
+        env -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$CONFIG_PATH" &
+    fi
+    HYPR_PID=$!
+
+    if NESTED_INSTANCE="$(discover_nested_instance "$CONFIG_PATH" "$HYPR_PID" "$OUTER_HYPR_SIG" 150)"; then
+        if [[ "$NO_TOUR" -eq 0 || "$MONITORS" == "dual" ]]; then
+            wait_for_tour_ready "$RUN_DIR" "$HYPR_PID" || true
+        fi
+        write_state_file "$ACTIVE_STATE_FILE" "$NESTED_INSTANCE" "$RUN_DIR" "$$" "$HYPR_PID" "$MONITORS" "$RESOLVED_TERMINAL" || true
+        printf '  Control:  ./scripts/karta-try ctl help  (instance: %s)\n' "$NESTED_INSTANCE"
+    fi
+    wait "$HYPR_PID"
 fi
-HYPR_PID=$!
-wait "$HYPR_PID"

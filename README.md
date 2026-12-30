@@ -26,17 +26,17 @@ Test Karta right now without touching `~/.config/hypr/` — pick the path that f
 
 | Who you are | How to try | What happens |
 | --- | --- | --- |
-| **Already on Hyprland 0.57+** | `./scripts/karta-try` | Launches an isolated nested Hyprland sandbox (temporary dir, auto-cleaned on exit) with demo windows and an interactive cheatsheet. |
+| **Already on Hyprland 0.57+** | `./scripts/karta-try` | Launches an isolated nested Hyprland sandbox (temporary dir, auto-cleaned on exit) with a zero-hotkey-collision **Interactive Command Deck** (`1`–`5`, `h/j/k/l`, `:` commands) and `./scripts/karta-try ctl <cmd>`. |
 | **Nix / NixOS user** | `nix run github:86kkd/Karta#try` | Runs the exact same zero-intrusion nested sandbox directly from the flake with `karta.so` pre-wired. |
 | **Not on Hyprland / VM / USB** | **Karta Live Showcase ISO** | Boot `karta-live-showcase-*-x86_64.iso` from [GitHub Releases](https://github.com/86kkd/Karta/releases) in QEMU/KVM, VirtualBox/VMware, or a Ventoy USB (zero disk install). |
 
-**Useful `karta-try` flags** (nested sessions default to `Ctrl + Alt` as the modifier so they don't collide with your outer `Super` bindings):
+**Zero-hotkey-collision controls & useful `karta-try` flags** (the Interactive Command Deck uses plain terminal keys so outer desktop shortcuts never intercept them; nested `Ctrl + Alt` hotkeys remain available as an optional fallback):
 
 ```sh
-./scripts/karta-try                    # single-monitor isolated sandbox
+./scripts/karta-try                    # Interactive Command Deck (1-5 demos, a=auto-play, h/j/k/l, :commands)
 ./scripts/karta-try --monitors dual    # landscape (auto row) + portrait (auto col) dual-monitor sandbox
-./scripts/karta-try --nav arrows       # arrow keys instead of H/J/K/L
-./scripts/karta-try --help             # all options (--mod, --size, --plugin, --build)
+./scripts/karta-try --no-cli           # classic nested-window focus mode (--mod ALT / --nav arrows)
+./scripts/karta-try ctl step 2         # drive the running sandbox from any shell (ctl help / status / focus / quit)
 ```
 
 For VM / Ventoy USB boot steps (including dual-monitor QEMU testing), see [`iso/README.md`](iso/README.md). Just browsing from another OS? Explore the interactive playground at **[https://86kkd.github.io/Karta/](https://86kkd.github.io/Karta/)**.
@@ -293,7 +293,7 @@ You should see `Plugin karta` in `hyprctl plugin list` and `str: karta` as the a
 
 ## Your First 2 Minutes with Karta
 
-Once Karta is active (or inside `./scripts/karta-try` — using `Ctrl + Alt` in place of `Super` unless `--mod SUPER` is passed), try these actions in order — everything clicks right away:
+Once Karta is active (or inside `./scripts/karta-try` — where you can simply press `1`–`5`, `a`, or plain `h/j/k/l` in the launcher terminal's Interactive Command Deck with zero hotkey collisions, or run `./scripts/karta-try ctl <cmd>`), try these actions in order — everything clicks right away:
 
 1. **Open 3–4 windows and scroll:** Open a few terminals and press `Super + H / L` (or `Super + J / K` on a portrait monitor). Windows keep a readable size and glide smoothly along the lane.
 2. **Build your first card stack:** Focus the 2nd window and press `Super + Alt + H` to merge it into the 1st stack (a normal 2-window split). Focus the next window and press `Super + Alt + H` again — with **3 windows**, the stack automatically fans into **overlapping cards**! Cycle cards with `Super + J / K`.
@@ -323,8 +323,8 @@ Save your work before updating: replacing a layout plugin reloads it and may rep
 
 - **Why did my new empty workspace disappear when I switched away?**
   That's by design! Newly created kartas stay temporary (marked with `*` on the Karta Map) until at least one window is opened or moved into them. Empty kartas are automatically recycled when you leave, keeping your 2D map tidy.
-- **Why does `./scripts/karta-try` use `Ctrl + Alt` instead of `Super`?**
-  Inside a nested Hyprland window, your outer compositor still grabs `Super`. `karta-try` defaults to `Ctrl + Alt` (and always aliases arrow keys alongside `H/J/K/L` in case your outer desktop binds `Ctrl + Alt + L` to lock screen); pass `--mod ALT` or `--mod SUPER` to switch modifiers.
+- **Why do outer desktop shortcuts conflict inside nested Hyprland, and how does `./scripts/karta-try` avoid that?**
+  Inside a nested Hyprland window, your outer compositor can intercept `Super` or `Ctrl + Alt` chords. `./scripts/karta-try` now opens a **zero-hotkey-collision Interactive Command Deck** in your launcher terminal using plain keys (`1`–`5`, `a`, `h/j/k/l`, `:commands`) and supports `./scripts/karta-try ctl <cmd>` from any shell. Nested `Ctrl + Alt` hotkeys remain available as an optional fallback (pass `--no-cli`, `--mod ALT`, or `--mod SUPER` to customize).
 - **How do I get Firefox multi-window restore to work across reboots?**
   Enable **Settings → General → Startup → Open previous windows and tabs** (`browser.startup.page = 3`) in Firefox. On restore, Firefox reopens its windows and `karta-session` sorts them back to their saved kartas and card stacks once page titles settle.
 - **Why aren't `karta:movefocus` dispatchers working?**
