@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Karta · 竖屏 Minimap 比例调节台</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="stage-root" class="stage-root" data-stage-mode="native">
+    <div id="viewport-frame" class="viewport-frame">
+      <div id="sim-badge" class="sim-badge" hidden></div>
+      <div id="monitor-canvas" class="monitor-canvas" data-backdrop="light-desktop">
+        <div id="backdrop-layer" class="backdrop-layer" aria-hidden="true"></div>
+        <div id="scrim-layer" class="scrim-layer" aria-hidden="true"></div>
+        <div id="minimap-overlay" class="minimap-overlay" role="region" aria-label="Karta Minimap 实时预览"></div>
+        <div id="guide-layer" class="guide-layer" aria-hidden="true"></div>
+      </div>
+    </div>
+
+    <div id="orientation-tip" class="orientation-tip" hidden>
+      <span id="orientation-tip-text">当前浏览器为横屏视口</span>
+      <button id="tip-switch-sim" type="button" class="pill-btn accent">切换 1440×2560 竖屏模拟</button>
+      <button id="tip-dismiss" type="button" class="pill-btn ghost" aria-label="关闭提示">×</button>
+    </div>
+
+    <div id="ab-banner" class="ab-banner" hidden>
+      <span class="ab-dot"></span>
+      <span>A/B 瞬切对比中：<strong>当前插件 (b1d321b · 9:16 预览)</strong></span>
+      <span class="ab-hint">再按 <kbd>Space</kbd> 返回调参视图</span>
+    </div>
+
+    <div id="corner-pill" class="corner-pill" role="toolbar" aria-label="快捷工具条">
+      <span id="pill-preset" class="pill-status">黄金整卡 0.618</span>
+      <button id="pill-ab" type="button" class="pill-btn" title="瞬切对比当前插件 b1d321b (Space)">
+        A/B 对比 <kbd>Space</kbd>
+      </button>
+      <button id="pill-guides" type="button" class="pill-btn" title="显示卡片尺寸与留黑参考线 (G)">
+        标尺 <kbd>G</kbd>
+      </button>
+      <button id="pill-drawer" type="button" class="pill-btn accent" title="展开/收起参数面板 (H)">
+        面板 <kbd>H</kbd>
+      </button>
+      <button id="pill-fullscreen" type="button" class="pill-btn" title="切换全屏 (F)">
+        全屏 <kbd>F</kbd>
+      </button>
+    </div>
+
+    <aside id="control-drawer" class="control-drawer" aria-label="Minimap 比例参数调节抽屉">
+      <header class="drawer-header">
+        <div class="drawer-title">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div>
+            <h1>Karta 竖屏 Minimap 调节台</h1>
+            <p id="drawer-subtitle" class="drawer-subtitle">1:1 原生全屏 · 实时精确复现 logic.cpp</p>
+          </div>
+        </div>
+        <div class="drawer-header-actions">
+          <button id="btn-ab" type="button" class="btn small" title="与当前插件 9:16 瞬切对比 (Space)">A/B <kbd>Space</kbd></button>
+          <button id="btn-fullscreen" type="button" class="btn small" title="浏览器全屏 (F)">全屏 <kbd>F</kbd></button>
+          <button id="btn-hide-drawer" type="button" class="btn small ghost" title="收起抽屉 (H)">收起 <kbd>H</kbd></button>
+        </div>
+      </header>
+
+      <div class="drawer-body">
+        <section class="section">
+          <div class="section-head">
+            <h2>实时指标</h2>
+            <span id="clamp-badge" class="clamp-badge">1:1 原生尺寸</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <span class="metric-label">单卡尺寸</span>
+              <strong id="metric-card-size">--</strong>
+              <small id="metric-scale-info">--</small>
+            </div>
+            <div class="metric-card highlight-gold">
+              <span class="metric-label">整卡 W/H</span>
+              <strong id="metric-card-ratio">--</strong>
+              <small id="metric-target-note">--</small>
+            </div>
+            <div class="metric-card highlight-cyan">
+              <span class="metric-label">预览区 W/H</span>
+              <strong id="metric-preview-ratio">--</strong>
+              <small id="metric-preview-size">--</small>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">单窗横向填充</span>
+              <strong id="metric-fill-x">--</strong>
+              <div class="fill-bar" aria-hidden="true"><i id="metric-fill-bar"></i></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="section">
+          <div class="section-head">
+            <h2>快速预设</h2>
+            <span id="active-preset-tag" class="section-meta">黄金比例 · 整卡</span>
+          </div>
+          <div id="preset-grid" class="preset-grid"></div>
+        </section>
+
+        <section class="section">
+          <div class="section-head">
+            <h2>核心比例与尺寸</h2>
+            <div class="segmented" role="group" aria-label="比例目标">
+              <button id="target-card" type="button" data-target="card" aria-pressed="true">整卡 W/H</button>
+              <button id="target-preview" type="button" data-target="preview" aria-pressed="false">预览区 W/H</button>
+            </div>
+          </div>
+
+          <div class="slider-field primary-slider">
+            <div class="slider-top">
+              <label for="aspectRatio-range">竖屏目标宽高比 (W / H)</label>
+              <div class="num-box">
+                <input id="aspectRatio-num" type="number" min="0.45" max="1.65" step="0.001" aria-label="竖屏目标宽高比">
+              </div>
+            </div>
+            <input id="aspectRatio-range" type="range" min="0.45" max="1.65" step="0.001">
+            <div class="ratio-ticks" aria-hidden="true">
+              <button type="button" data-ratio="0.5625">9:16</button>
+              <button type="button" data-ratio="0.618">1/φ 0.618</button>
+              <button type="button" data-ratio="0.667">2:3</button>
+              <button type="button" data-ratio="0.75">3:4</button>
+              <button type="button" data-ratio="0.8">4:5</button>
+              <button type="button" data-ratio="1">1:1</button>
+              <button type="button" data-ratio="1.594">1.59</button>
+            </div>
+          </div>
+
+          <div class="two-col-sliders">
+            <div class="slider-field">
+              <div class="slider-top">
+                <label for="expandedBaseW-range">展开卡宽</label>
+                <div class="num-box"><input id="expandedBaseW-num" type="number" min="80" max="280" step="1"><span>px</span></div>
+              </div>
+              <input id="expandedBaseW-range" type="range" min="80" max="280" step="1">
+            </div>
+            <div class="slider-field">
+              <div class="slider-top">
+                <label for="compactBaseW-range">紧凑卡宽</label>
+                <div class="num-box"><input id="compactBaseW-num" type="number" min="56" max="200" step="1"><span>px</span></div>
+              </div>
+              <input id="compactBaseW-range" type="range" min="56" max="200" step="1">
+            </div>
+          </div>
+
+          <div class="inline-row">
+            <span class="inline-label">卡片摘要应用数</span>
+            <div class="segmented" role="group" aria-label="摘要应用数">
+              <button id="summary-1" type="button" data-summary="1" aria-pressed="true">1 个 (firefox +1)</button>
+              <button id="summary-2" type="button" data-summary="2" aria-pressed="false">2 个 (code · foot)</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="section">
+          <div class="section-head">
+            <h2>场景与显示</h2>
+            <label class="switch-inline">
+              <span>尺寸参考线</span>
+              <input id="toggle-guides" type="checkbox" role="switch">
+            </label>
+          </div>
+
+          <div class="control-row">
+            <span class="inline-label">画布模式</span>
+            <div class="segmented" role="group" aria-label="画布模式">
+              <button id="stage-native" type="button" data-stage="native" aria-pressed="true">1:1 原生全屏</button>
+              <button id="stage-sim" type="button" data-stage="sim" aria-pressed="false">模拟分辨率</button>
+            </div>
+          </div>
+
+          <div id="sim-res-row" class="control-row" hidden>
+            <label class="inline-label" for="sim-resolution">模拟分辨率</label>
+            <select id="sim-resolution" class="select-input"></select>
+          </div>
+
+          <div class="control-row">
+            <span class="inline-label">HUD 模式</span>
+            <div class="segmented" role="group" aria-label="HUD 模式">
+              <button type="button" data-mode="DesktopCenter" aria-pressed="true">DesktopCenter</button>
+              <button type="button" data-mode="OverviewFocused" aria-pressed="false">OverviewFocused</button>
+              <button type="button" data-mode="OverviewCompact" aria-pressed="false">OverviewCompact</button>
+            </div>
+          </div>
+
+          <div id="focus-weight-row" class="slider-field compact" hidden>
+            <div class="slider-top">
+              <label for="focusWeight-range">Overview 聚焦插值 (focusWeight)</label>
+              <span id="focusWeight-val" class="mono-val">1.00</span>
+            </div>
+            <input id="focusWeight-range" type="range" min="0" max="1" step="0.01" value="1">
+          </div>
+
+          <div class="two-col-selects">
+            <label class="select-group">
+              <span>网格布局</span>
+              <select id="grid-preset" class="select-input"></select>
+            </label>
+            <label class="select-group">
+              <span>桌面背景</span>
+              <select id="backdrop-select" class="select-input"></select>
+            </label>
+          </div>
+        </section>
+
+        <details class="section collapsible">
+          <summary>高级间距与面板上限 (logic.cpp 常量)</summary>
+          <div class="advanced-grid">
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="baseGapExpanded-range">展开格距</label><div class="num-box"><input id="baseGapExpanded-num" type="number" min="4" max="32" step="0.5"><span>px</span></div></div>
+              <input id="baseGapExpanded-range" type="range" min="4" max="32" step="0.5">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="baseGapCompact-range">紧凑格距</label><div class="num-box"><input id="baseGapCompact-num" type="number" min="2" max="24" step="0.5"><span>px</span></div></div>
+              <input id="baseGapCompact-range" type="range" min="2" max="24" step="0.5">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="padXExpanded-range">展开边距</label><div class="num-box"><input id="padXExpanded-num" type="number" min="8" max="48" step="1"><span>px</span></div></div>
+              <input id="padXExpanded-range" type="range" min="8" max="48" step="1">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="padXCompact-range">紧凑边距</label><div class="num-box"><input id="padXCompact-num" type="number" min="6" max="36" step="1"><span>px</span></div></div>
+              <input id="padXCompact-range" type="range" min="6" max="36" step="1">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="previewInsetExpanded-range">展开内缩</label><div class="num-box"><input id="previewInsetExpanded-num" type="number" min="1" max="14" step="0.5"><span>px</span></div></div>
+              <input id="previewInsetExpanded-range" type="range" min="1" max="14" step="0.5">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="previewInsetCompact-range">紧凑内缩</label><div class="num-box"><input id="previewInsetCompact-num" type="number" min="1" max="10" step="0.5"><span>px</span></div></div>
+              <input id="previewInsetCompact-range" type="range" min="1" max="10" step="0.5">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="labelStripExpanded-range">展开标签高</label><div class="num-box"><input id="labelStripExpanded-num" type="number" min="14" max="42" step="1"><span>px</span></div></div>
+              <input id="labelStripExpanded-range" type="range" min="14" max="42" step="1">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="labelStripCompact-range">紧凑标签高</label><div class="num-box"><input id="labelStripCompact-num" type="number" min="12" max="34" step="1"><span>px</span></div></div>
+              <input id="labelStripCompact-range" type="range" min="12" max="34" step="1">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="maxPanelWExpandedRatio-range">展开宽上限</label><div class="num-box"><input id="maxPanelWExpandedRatio-num" type="number" min="0.45" max="0.98" step="0.01"></div></div>
+              <input id="maxPanelWExpandedRatio-range" type="range" min="0.45" max="0.98" step="0.01">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="maxPanelHDesktopRatio-range">Desktop 高上限</label><div class="num-box"><input id="maxPanelHDesktopRatio-num" type="number" min="0.4" max="0.95" step="0.01"></div></div>
+              <input id="maxPanelHDesktopRatio-range" type="range" min="0.4" max="0.95" step="0.01">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="maxPanelHFocusedRatio-range">Focused 高上限</label><div class="num-box"><input id="maxPanelHFocusedRatio-num" type="number" min="0.4" max="0.95" step="0.01"></div></div>
+              <input id="maxPanelHFocusedRatio-range" type="range" min="0.4" max="0.95" step="0.01">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="compactMaxPanelWRatio-range">Compact 宽上限</label><div class="num-box"><input id="compactMaxPanelWRatio-num" type="number" min="0.25" max="0.9" step="0.01"></div></div>
+              <input id="compactMaxPanelWRatio-range" type="range" min="0.25" max="0.9" step="0.01">
+            </div>
+            <div class="slider-field compact">
+              <div class="slider-top"><label for="compactMaxPanelHRatio-range">Compact 高上限</label><div class="num-box"><input id="compactMaxPanelHRatio-num" type="number" min="0.2" max="0.85" step="0.01"></div></div>
+              <input id="compactMaxPanelHRatio-range" type="range" min="0.2" max="0.85" step="0.01">
+            </div>
+          </div>
+        </details>
+
+        <details class="section collapsible">
+          <summary>C++ 常量预览 (src/overview/minimap/logic.cpp)</summary>
+          <pre id="cpp-preview" class="cpp-preview"></pre>
+          <div class="copy-row">
+            <button id="btn-copy-cpp" type="button" class="btn small">复制 C++ 摘要</button>
+            <button id="btn-copy-json" type="button" class="btn small">复制 JSON</button>
+            <button id="btn-export-json" type="button" class="btn small">导出 JSON</button>
+          </div>
+        </details>
+      </div>
+
+      <footer class="drawer-footer">
+        <div class="save-actions">
+          <button id="btn-reset" type="button" class="btn small">恢复默认</button>
+          <button id="btn-load-saved" type="button" class="btn small" disabled>载入已保存参数</button>
+          <button id="btn-save" type="button" class="btn primary">保存最终参数</button>
+        </div>
+        <div class="save-meta">
+          <span id="save-status" role="status" aria-live="polite">尚未保存最终参数</span>
+          <span class="save-hint">仅写入 final-ratios.json，不改动 C++ 插件</span>
+        </div>
+      </footer>
+    </aside>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.mjs"></script>
+</body>
+</html>
