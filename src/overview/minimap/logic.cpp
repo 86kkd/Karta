@@ -206,23 +206,35 @@ Map place_grid(const ProjectedGrid& grid, const KartaCore::Box& area, MapMode mo
     const bool desktopCenter = mode == MapMode::DesktopCenter;
     const bool overviewFocused = mode == MapMode::OverviewFocused;
     const bool expanded = desktopCenter || overviewFocused;
+    const bool portrait = isPortraitWorkarea(area);
+    const double portraitAspect = portrait && area.h > 0.0
+        ? std::clamp(area.w / area.h, 0.50, 0.72)
+        : 1.0;
 
-    const double baseCardW = (expanded ? 220.0 : 148.0) * uiScale;
-    const double baseCardH = (desktopCenter ? 138.0 : (overviewFocused ? 144.0 : 98.0)) * uiScale;
+    const double basePreviewInset = (expanded ? 5.0 : 3.5) * uiScale;
+    const double baseLabelStrip = (expanded ? 24.0 : 19.0) * uiScale;
+    const double baseCardW = portrait
+        ? (expanded ? 144.0 : 98.0) * uiScale
+        : (expanded ? 220.0 : 148.0) * uiScale;
+    const double baseCardH = portrait
+        ? (std::max(16.0, baseCardW - basePreviewInset * 2.0) / portraitAspect + basePreviewInset * 2.0 + baseLabelStrip)
+        : (desktopCenter ? 138.0 : (overviewFocused ? 144.0 : 98.0)) * uiScale;
     const double baseGap = (expanded ? 14.0 : 10.0) * uiScale;
     const double padX = (expanded ? 20.0 : 14.0) * uiScale;
     const double headerH = (expanded ? 36.0 : 28.0) * uiScale;
     const double footerH = (expanded ? 34.0 : 26.0) * uiScale;
     const double margin = (desktopCenter ? 24.0 : (overviewFocused ? 20.0 : 16.0)) * uiScale;
 
+    const double compactMinPanelW = portrait ? 260.0 : 420.0;
+    const double compactMaxPanelH = portrait ? std::max(area.h * 0.46, 300.0) : std::max(area.h * 0.36, 260.0);
     const double maxPanelW = expanded
         ? std::min(area.w, std::max(148.0, std::min(area.w - margin * 2.0, area.w * 0.86)))
-        : std::min(area.w, std::max(148.0, std::min(area.w - margin * 2.0, std::max(area.w * 0.56, 420.0))));
+        : std::min(area.w, std::max(148.0, std::min(area.w - margin * 2.0, std::max(area.w * 0.56, compactMinPanelW))));
     const double maxPanelH = desktopCenter
         ? std::min(area.h, std::max(148.0, std::min(area.h - margin * 2.0, area.h * 0.78)))
         : (overviewFocused
                ? std::min(area.h, std::max(148.0, std::min(area.h - margin * 2.0, area.h * 0.74)))
-               : std::min(area.h, std::max(148.0, std::min(area.h - margin * 2.0, std::max(area.h * 0.36, 260.0)))));
+               : std::min(area.h, std::max(148.0, std::min(area.h - margin * 2.0, compactMaxPanelH))));
 
     const double availGridW = std::max(32.0, maxPanelW - padX * 2.0);
     const double availGridH = std::max(32.0, maxPanelH - headerH - footerH);
@@ -267,7 +279,7 @@ Map place_grid(const ProjectedGrid& grid, const KartaCore::Box& area, MapMode mo
     const double desiredLabelStrip = expanded
         ? std::max(16.0, 24.0 * uiScale * scale)
         : std::max(13.0, 19.0 * uiScale * scale);
-    const double labelStripH = (desktopCenter || cardH >= 48.0)
+    const double labelStripH = ((desktopCenter && !portrait) || cardH >= 48.0)
         ? std::min(maxLabelStrip, desiredLabelStrip)
         : 0.0;
 
@@ -305,6 +317,16 @@ Map place_grid(const ProjectedGrid& grid, const KartaCore::Box& area, MapMode mo
 double computeUiScale(const KartaCore::Box& area) {
     const double shortSide = std::min(area.w, area.h);
     return std::clamp(shortSide / 1080.0, 1.0, 1.75);
+}
+
+bool isPortraitWorkarea(const KartaCore::Box& workarea) {
+    return workarea.h > workarea.w;
+}
+
+size_t summaryNameLimit(const KartaCore::Box& workarea, bool inOverview, double focusWeight) {
+    if (isPortraitWorkarea(workarea))
+        return 1;
+    return (!inOverview || focusWeight >= 0.5) ? 2 : 1;
 }
 
 std::string shortAppName(const std::string& appId) {

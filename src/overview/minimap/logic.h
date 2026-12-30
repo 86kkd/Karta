@@ -47,6 +47,8 @@ struct Map {
     bool              left = false, right = false, up = false, down = false;
 };
 double computeUiScale(const KartaCore::Box& workarea);
+bool isPortraitWorkarea(const KartaCore::Box& workarea);
+size_t summaryNameLimit(const KartaCore::Box& workarea, bool inOverview, double focusWeight);
 std::string shortAppName(const std::string& appId);
 std::string summarizeApps(const std::vector<std::string>& appIds, size_t maxNames = 2);
 Map layout(std::vector<Karta> kartas, int current, int selected, const KartaCore::Box& workarea,

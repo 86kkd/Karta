@@ -291,6 +291,144 @@ void run_minimap_tests() {
                     find(docked4k, 10).box.y + find(docked4k, 10).box.h - 14.0,
                 "docked overview cards reserve a dedicated bottom label strip");
 
+    // Portrait vs landscape card orientation and sizing across all 3 modes.
+    const KartaCore::Box fhdPortrait{0, 0, 1080, 1920};
+    const KartaCore::Box compactPortrait{0, 0, 600, 1000};
+    const KartaCore::Box scaledPortrait{0, 0, 600, 800};
+    const KartaCore::Box tinyPortrait{0, 0, 180, 240};
+    const KartaCore::Box squareArea{0, 0, 1000, 1000};
+    expect_true(!isPortraitWorkarea(fhd) && !isPortraitWorkarea(squareArea),
+                "landscape and square workareas are not treated as portrait");
+    expect_true(isPortraitWorkarea(qhdPortrait) && isPortraitWorkarea(fhdPortrait) && isPortraitWorkarea(compactPortrait),
+                "taller-than-wide workareas are detected as portrait");
+    expect_eq(summaryNameLimit(fhd, false, 1.0), static_cast<size_t>(2), "landscape desktop HUD allows two summary names");
+    expect_eq(summaryNameLimit(fhd, true, 1.0), static_cast<size_t>(2), "landscape focused overview allows two summary names");
+    expect_eq(summaryNameLimit(fhd, true, 0.0), static_cast<size_t>(1), "landscape compact overview uses one summary name");
+    expect_eq(summaryNameLimit(qhdPortrait, false, 1.0), static_cast<size_t>(1), "portrait desktop HUD uses one summary name for narrower cards");
+    expect_eq(summaryNameLimit(qhdPortrait, true, 1.0), static_cast<size_t>(1), "portrait focused overview uses one summary name for narrower cards");
+    expect_eq(summaryNameLimit(qhdPortrait, true, 0.0), static_cast<size_t>(1), "portrait compact overview uses one summary name");
+
+    // Landscape outputs preserve existing wide proportions and exact 1080p baseline sizes.
+    for (const auto& landscapeBounds : std::vector<KartaCore::Box>{fhd, qhdLandscape, uhd4k}) {
+        for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewFocused, MapMode::OverviewCompact}) {
+            const auto landscapeMap = layout(attentionKartas, 10, 20, landscapeBounds, mode);
+            expect_true(!landscapeMap.cells.empty(), "landscape output produces minimap cells");
+            for (const auto& cell : landscapeMap.cells) {
+                expect_true(cell.box.w > cell.box.h, "landscape minimap cards stay wider than tall in all modes");
+                expect_true(cell.previewBox.w > cell.previewBox.h, "landscape preview boxes stay wider than tall in all modes");
+            }
+        }
+    }
+    expect_near(find(layout(attentionKartas, 10, 20, fhd, MapMode::DesktopCenter), 10).box.w, 220.0, 1e-9,
+                "1080p landscape DesktopCenter card width stays unchanged");
+    expect_near(find(layout(attentionKartas, 10, 20, fhd, MapMode::DesktopCenter), 10).box.h, 138.0, 1e-9,
+                "1080p landscape DesktopCenter card height stays unchanged");
+    expect_near(find(layout(attentionKartas, 10, 20, fhd, MapMode::OverviewFocused), 10).box.h, 144.0, 1e-9,
+                "1080p landscape OverviewFocused card height stays unchanged");
+    expect_near(find(layout(attentionKartas, 10, 20, fhd, MapMode::OverviewCompact), 10).box.w, 148.0, 1e-9,
+                "1080p landscape OverviewCompact card width stays unchanged");
+    expect_near(find(layout(attentionKartas, 10, 20, fhd, MapMode::OverviewCompact), 10).box.h, 98.0, 1e-9,
+                "1080p landscape OverviewCompact card height stays unchanged");
+
+    // Portrait outputs produce portrait-proportioned cards and preview boxes across all 3 modes.
+    for (const auto& portraitBounds : std::vector<KartaCore::Box>{fhdPortrait, qhdPortrait, compactPortrait, scaledPortrait, tinyPortrait}) {
+        for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewFocused, MapMode::OverviewCompact}) {
+            const auto portraitMap = layout(attentionKartas, 10, 20, portraitBounds, mode);
+            expect_true(!portraitMap.cells.empty(), "portrait output produces minimap cells");
+            expect_true(portraitMap.panel.x >= portraitBounds.x && portraitMap.panel.y >= portraitBounds.y &&
+                        portraitMap.panel.x + portraitMap.panel.w <= portraitBounds.x + portraitBounds.w + 1e-9 &&
+                        portraitMap.panel.y + portraitMap.panel.h <= portraitBounds.y + portraitBounds.h + 1e-9,
+                        "portrait panel stays strictly inside monitor workarea in all modes");
+            for (const auto& cell : portraitMap.cells) {
+                expect_true(cell.box.h > cell.box.w, "portrait minimap cards are taller than wide in all modes");
+                expect_true(cell.previewBox.h > cell.previewBox.w, "portrait preview boxes are taller than wide in all modes");
+                expect_true(cell.previewBox.x >= cell.box.x && cell.previewBox.y >= cell.box.y &&
+                            cell.previewBox.x + cell.previewBox.w <= cell.box.x + cell.box.w + 1e-9 &&
+                            cell.previewBox.y + cell.previewBox.h <= cell.box.y + cell.box.h + 1e-9,
+                            "portrait preview boxes stay strictly inside their cards");
+            }
+        }
+    }
+
+    // Dynamic overview interpolation on portrait monitors preserves portrait proportions and moves top-right -> center.
+    for (const auto& portraitBounds : std::vector<KartaCore::Box>{qhdPortrait, scaledPortrait}) {
+        const auto pDocked = layoutOverview(attentionKartas, 10, 20, portraitBounds, 0.0);
+        const auto pMid = layoutOverview(attentionKartas, 10, 20, portraitBounds, 0.5);
+        const auto pFocused = layoutOverview(attentionKartas, 10, 20, portraitBounds, 1.0);
+        const auto pDockedCell = find(pDocked, 20);
+        const auto pMidCell = find(pMid, 20);
+        const auto pFocusedCell = find(pFocused, 20);
+        expect_true(pDockedCell.box.h > pDockedCell.box.w && pDockedCell.previewBox.h > pDockedCell.previewBox.w,
+                    "docked portrait overview preserves portrait card and preview proportions");
+        expect_true(pMidCell.box.h > pMidCell.box.w && pMidCell.previewBox.h > pMidCell.previewBox.w,
+                    "midpoint interpolated portrait overview preserves portrait proportions");
+        expect_true(pFocusedCell.box.h > pFocusedCell.box.w && pFocusedCell.previewBox.h > pFocusedCell.previewBox.w,
+                    "focused portrait overview preserves portrait card and preview proportions");
+        expect_true(pFocused.panel.w > pDocked.panel.w && pFocused.panel.h > pDocked.panel.h,
+                    "portrait focused overview panel expands larger than docked state");
+        expect_true(pFocusedCell.box.w > pDockedCell.box.w * 1.25 && pFocusedCell.box.h > pDockedCell.box.h * 1.25,
+                    "portrait focused overview cards grow noticeably larger than docked cards");
+        expect_true(pFocused.panel.x < pDocked.panel.x && pFocused.panel.y > pDocked.panel.y,
+                    "portrait overview minimap moves cleanly from top-right to monitor center");
+        expect_near(pFocused.panel.x + pFocused.panel.w * 0.5, portraitBounds.x + portraitBounds.w * 0.5, 1e-9,
+                    "portrait focused overview centers horizontally");
+        expect_near(pFocused.panel.y + pFocused.panel.h * 0.5, portraitBounds.y + portraitBounds.h * 0.5, 1e-9,
+                    "portrait focused overview centers vertically");
+        expect_near(pMid.panel.x, (pDocked.panel.x + pFocused.panel.x) * 0.5, 1e-9,
+                    "portrait midpoint panel x interpolates linearly");
+        expect_near(pMid.panel.y, (pDocked.panel.y + pFocused.panel.y) * 0.5, 1e-9,
+                    "portrait midpoint panel y interpolates linearly");
+        const auto pMidHit = hit(pMid, pMidCell.box.x + pMidCell.box.w * 0.5, pMidCell.box.y + pMidCell.box.h * 0.5);
+        expect_true(pMidHit.has_value() && pMidHit->karta.id == 20,
+                    "portrait interpolated overview hit-testing resolves exact cell");
+    }
+
+    // Concrete 1440x2560 4x3 and 5x3 grid sanity checks matching real portrait multi-workspace usage.
+    std::vector<Karta> portraitGrid4x3;
+    int gridId = 1;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const int id = gridId++;
+            portraitGrid4x3.push_back(makeKarta(id, x, y, false, false, static_cast<uint64_t>(id)));
+        }
+    }
+    for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewFocused, MapMode::OverviewCompact}) {
+        const auto gridMap = layout(portraitGrid4x3, 6, 6, qhdPortrait, mode);
+        expect_true(gridMap.panel.x >= 0.0 && gridMap.panel.y >= 0.0 &&
+                    gridMap.panel.x + gridMap.panel.w <= qhdPortrait.w + 1e-9 &&
+                    gridMap.panel.y + gridMap.panel.h <= qhdPortrait.h + 1e-9,
+                    "1440x2560 4x3 grid panel fits strictly within portrait output");
+        const auto c1 = find(gridMap, 5);
+        const auto c2 = find(gridMap, 6);
+        const double previewAspect = c1.previewBox.w / c1.previewBox.h;
+        expect_near(previewAspect, 1440.0 / 2560.0, 0.03,
+                    "1440x2560 4x3 previewBox matches 9:16 portrait monitor aspect ratio");
+        expect_true(c1.box.y + c1.box.h - (c1.previewBox.y + c1.previewBox.h) >= 16.0,
+                    "1440x2560 4x3 portrait cards reserve readable bottom label strip");
+        expect_near(c2.box.x - (c1.box.x + c1.box.w), gridMap.cellGap, 1e-9,
+                    "1440x2560 4x3 portrait cellGap matches rendered horizontal spacing");
+        if (mode == MapMode::OverviewCompact) {
+            expect_true(c1.box.w >= 120.0 && c1.box.h >= 220.0,
+                        "1440x2560 4x3 compact portrait cards remain comfortably sized");
+            expect_true(gridMap.panel.y < 40.0 && gridMap.panel.x + gridMap.panel.w > qhdPortrait.w - 40.0,
+                        "1440x2560 4x3 compact portrait minimap docks cleanly in top-right");
+        } else {
+            expect_true(c1.box.w >= 180.0 && c1.box.h >= 340.0,
+                        "1440x2560 4x3 expanded portrait cards are generously sized");
+        }
+    }
+    std::vector<Karta> portraitGrid5x3 = portraitGrid4x3;
+    for (int y = -1; y <= 1; ++y) {
+        const int id = gridId++;
+        portraitGrid5x3.push_back(makeKarta(id, 4, y, false, false, static_cast<uint64_t>(id)));
+    }
+    const auto grid5x3 = layout(portraitGrid5x3, 6, 6, qhdPortrait, MapMode::DesktopCenter);
+    expect_true(grid5x3.panel.x >= 0.0 && grid5x3.panel.x + grid5x3.panel.w <= qhdPortrait.w + 1e-9 &&
+                grid5x3.panel.y >= 0.0 && grid5x3.panel.y + grid5x3.panel.h <= qhdPortrait.h + 1e-9,
+                "1440x2560 5x3 grid fits cleanly within portrait output");
+    expect_true(find(grid5x3, 6).previewBox.h > find(grid5x3, 6).previewBox.w,
+                "1440x2560 5x3 grid keeps portrait preview boxes");
+
     expect_true(layout({}, 1, 1, area).cells.empty(), "empty repository produces no map");
     expect_near(opacity(false, -1), 0, 1e-9, "HUD hidden before a switch");
     expect_near(opacity(false, 1200), 1, 1e-9, "HUD holds before fading");

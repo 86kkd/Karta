@@ -916,7 +916,8 @@ RenderMap renderMapForMonitor(const PHLMONITOR& monitor, steady_tp now) {
 
     const bool inOverview = is_overview_active();
     const double focusWeight = inOverview ? overviewAttentionWeight(now) : 1.0;
-    const size_t maxSummaryNames = (!inOverview || focusWeight >= 0.5) ? 2 : 1;
+    const auto workarea = KartaCore::logical_workarea_box(monitor, 0);
+    const size_t maxSummaryNames = summaryNameLimit(workarea, inOverview, focusWeight);
     auto& repository = KartaLayoutState::kartaRepository();
     const auto records = repository.kartas();
     const auto windowsByKarta = collect_karta_windows_for_monitor(records, static_cast<int>(monitor->m_id), maxSummaryNames);

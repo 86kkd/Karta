@@ -112,8 +112,8 @@ def pink_count(image, crop_box=None):
     return count
 
 
-def green_count(image, crop_box=None):
-    """Count vivid emerald-green pixels from MAP-B's portrait test client (#20e050)."""
+def green_metrics(image, crop_box=None):
+    """Return (pixel_count, (min_x, min_y, max_x, max_y) | None) for MAP-B's portrait client (#20e050)."""
     w, h = image.size
     if crop_box is not None:
         x0 = max(0, min(w, crop_box[0]))
@@ -124,12 +124,28 @@ def green_count(image, crop_box=None):
         x0, y0, x1, y1 = 0, 0, w, h
     pixels = image.load()
     count = 0
+    min_x, min_y = w, h
+    max_x, max_y = -1, -1
     for y in range(y0, y1):
         for x in range(x0, x1):
             r, g, b = pixels[x, y]
             if g > 150 and r < 105 and b < 130 and (g - r) > 60 and (g - b) > 45:
                 count += 1
-    return count
+                if x < min_x:
+                    min_x = x
+                if y < min_y:
+                    min_y = y
+                if x > max_x:
+                    max_x = x
+                if y > max_y:
+                    max_y = y
+    bbox = (min_x, min_y, max_x, max_y) if count > 0 else None
+    return count, bbox
+
+
+def green_count(image, crop_box=None):
+    """Count vivid emerald-green pixels from MAP-B's portrait test client (#20e050)."""
+    return green_metrics(image, crop_box)[0]
 
 
 def mean_luma(image, crop_box):
@@ -218,8 +234,12 @@ with (run / 'hyprland.log').open('w') as log:
         hud_count, hud_bbox = gold_metrics(desktop_a_img, MAP_A_INNER)
         hud_b_count, hud_b_bbox = gold_metrics(desktop_b_img, MAP_B_INNER)
         check(hud_count > 120 and hud_bbox is not None, 'switch shows desktop map on primary monitor')
+        check((hud_bbox[2] - hud_bbox[0]) > (hud_bbox[3] - hud_bbox[1]),
+              f'desktop HUD cards on landscape MAP-A stay landscape-proportioned (bbox={hud_bbox})')
         check(abs(((hud_bbox[1] + hud_bbox[3]) * 0.5) - 350.0) < 120.0, 'desktop HUD centers vertically on primary monitor')
         check(hud_b_count > 120 and hud_b_bbox is not None, 'switch shows desktop map simultaneously on secondary monitor')
+        check((hud_b_bbox[3] - hud_b_bbox[1]) > (hud_b_bbox[2] - hud_b_bbox[0]),
+              f'desktop HUD cards on portrait MAP-B adapt to portrait proportions (bbox={hud_b_bbox})')
         check(abs(((hud_b_bbox[1] + hud_b_bbox[3]) * 0.5) - 600.0) < 160.0, 'desktop HUD centers vertically on secondary monitor')
         check(pink_count(desktop_a_img, MAP_A_INNER) > 80, 'desktop HUD on MAP-A renders MAP-A window thumbnail')
         check(pink_count(desktop_b_img, MAP_B_INNER) == 0, 'desktop HUD on empty MAP-B does not leak MAP-A window thumbnail')
@@ -252,7 +272,11 @@ with (run / 'hyprland.log').open('w') as log:
         check(docked_b_count > 120 and docked_b_bbox is not None, 'overview map renders simultaneously on secondary monitor')
         check(docked_luma > 150.0, f'docked overview keeps window preview bright (luma={docked_luma:.1f})')
         docked_a_w = docked_a_bbox[2] - docked_a_bbox[0]
+        docked_a_h = docked_a_bbox[3] - docked_a_bbox[1]
         docked_b_w = docked_b_bbox[2] - docked_b_bbox[0]
+        docked_b_h = docked_b_bbox[3] - docked_b_bbox[1]
+        check(docked_a_w > docked_a_h, f'docked overview cards on landscape MAP-A stay landscape-proportioned ({docked_a_w}x{docked_a_h})')
+        check(docked_b_h > docked_b_w, f'docked overview cards on portrait MAP-B adapt to portrait proportions ({docked_b_w}x{docked_b_h})')
         check(docked_a_bbox[0] > 500 and docked_a_bbox[3] < 350,
               f'docked overview map anchors in top-right on primary monitor (bbox={docked_a_bbox})')
         check(docked_b_bbox[0] > 300 and docked_b_bbox[3] < 500,
@@ -269,7 +293,11 @@ with (run / 'hyprland.log').open('w') as log:
         focused_luma = mean_luma(focused_a_img, WIN_SAMPLE_A)
         check(focused_a_bbox is not None and focused_b_bbox is not None, 'focused overview map visible on both monitors')
         focused_a_w = focused_a_bbox[2] - focused_a_bbox[0]
+        focused_a_h = focused_a_bbox[3] - focused_a_bbox[1]
         focused_b_w = focused_b_bbox[2] - focused_b_bbox[0]
+        focused_b_h = focused_b_bbox[3] - focused_b_bbox[1]
+        check(focused_a_w > focused_a_h, f'focused overview cards on landscape MAP-A stay landscape-proportioned ({focused_a_w}x{focused_a_h})')
+        check(focused_b_h > focused_b_w, f'focused overview cards on portrait MAP-B adapt to portrait proportions ({focused_b_w}x{focused_b_h})')
         focused_a_cx = (focused_a_bbox[0] + focused_a_bbox[2]) * 0.5
         focused_a_cy = (focused_a_bbox[1] + focused_a_bbox[3]) * 0.5
         focused_b_cx = (focused_b_bbox[0] + focused_b_bbox[2]) * 0.5
@@ -435,12 +463,22 @@ with (run / 'hyprland.log').open('w') as log:
         command('switch_workspace', 'r')
         iso_desk_a = screenshot('isolated-desktop-a', 'MAP-A')
         iso_desk_b = screenshot('isolated-desktop-b', 'MAP-B')
-        check(gold_count(iso_desk_a, MAP_A_INNER) > 120 and gold_count(iso_desk_b, MAP_B_INNER) > 120,
+        iso_desk_a_gold, _ = gold_metrics(iso_desk_a, MAP_A_INNER)
+        iso_desk_b_gold, iso_desk_b_card = gold_metrics(iso_desk_b, MAP_B_INNER)
+        iso_desk_b_green, iso_desk_b_thumb = green_metrics(iso_desk_b, MAP_B_INNER)
+        check(iso_desk_a_gold > 120 and iso_desk_b_gold > 120 and iso_desk_b_card is not None,
               'dual-populated desktop switch displays HUD on both landscape and portrait monitors')
         check(pink_count(iso_desk_a, MAP_A_INNER) > 80 and green_count(iso_desk_a, MAP_A_INNER) == 0,
               'desktop HUD on landscape MAP-A shows only MAP-A pink window (0 portrait green pixels)')
-        check(green_count(iso_desk_b, MAP_B_INNER) > 80 and pink_count(iso_desk_b, MAP_B_INNER) == 0,
+        check(iso_desk_b_green > 80 and pink_count(iso_desk_b, MAP_B_INNER) == 0 and iso_desk_b_thumb is not None,
               'desktop HUD on portrait MAP-B shows only MAP-B green window (0 landscape pink pixels)')
+        iso_desk_card_w = iso_desk_b_card[2] - iso_desk_b_card[0]
+        iso_desk_card_h = iso_desk_b_card[3] - iso_desk_b_card[1]
+        iso_desk_thumb_w = iso_desk_b_thumb[2] - iso_desk_b_thumb[0]
+        iso_desk_thumb_h = iso_desk_b_thumb[3] - iso_desk_b_thumb[1]
+        check(iso_desk_card_h > iso_desk_card_w and iso_desk_thumb_h > iso_desk_thumb_w and
+              iso_desk_thumb_w >= iso_desk_card_w * 0.65,
+              f'portrait desktop HUD thumbnail fills portrait card width cleanly (card={iso_desk_card_w}x{iso_desk_card_h}, thumb={iso_desk_thumb_w}x{iso_desk_thumb_h})')
         time.sleep(1.7)
 
         # 9b. Overview minimap (centered map-focus AND docked top-right) on empty Karta 2:
@@ -451,17 +489,37 @@ with (run / 'hyprland.log').open('w') as log:
         command('focus_monitor', 'r', delay=.28)
         iso_ov_focused_a = screenshot('isolated-overview-focused-a', 'MAP-A')
         iso_ov_focused_b = screenshot('isolated-overview-focused-b', 'MAP-B')
+        _, iso_ov_focused_b_card = gold_metrics(iso_ov_focused_b, MAP_B_INNER)
+        iso_ov_focused_b_green, iso_ov_focused_b_thumb = green_metrics(iso_ov_focused_b, MAP_B_INNER)
         check(pink_count(iso_ov_focused_a, MAP_A_INNER) > 80 and green_count(iso_ov_focused_a, MAP_A_INNER) == 0,
               'focused Overview minimap on landscape MAP-A shows only MAP-A pink window (0 portrait green pixels)')
-        check(green_count(iso_ov_focused_b, MAP_B_INNER) > 80 and pink_count(iso_ov_focused_b, MAP_B_INNER) == 0,
+        check(iso_ov_focused_b_green > 80 and pink_count(iso_ov_focused_b, MAP_B_INNER) == 0 and
+              iso_ov_focused_b_card is not None and iso_ov_focused_b_thumb is not None,
               'focused Overview minimap on portrait MAP-B shows only MAP-B green window (0 landscape pink pixels)')
+        iso_ov_f_card_w = iso_ov_focused_b_card[2] - iso_ov_focused_b_card[0]
+        iso_ov_f_card_h = iso_ov_focused_b_card[3] - iso_ov_focused_b_card[1]
+        iso_ov_f_thumb_w = iso_ov_focused_b_thumb[2] - iso_ov_focused_b_thumb[0]
+        iso_ov_f_thumb_h = iso_ov_focused_b_thumb[3] - iso_ov_focused_b_thumb[1]
+        check(iso_ov_f_card_h > iso_ov_f_card_w and iso_ov_f_thumb_h > iso_ov_f_thumb_w and
+              iso_ov_f_thumb_w >= iso_ov_f_card_w * 0.65,
+              f'portrait focused overview thumbnail fills portrait card width cleanly (card={iso_ov_f_card_w}x{iso_ov_f_card_h}, thumb={iso_ov_f_thumb_w}x{iso_ov_f_thumb_h})')
         time.sleep(1.3)
         iso_ov_docked_a = screenshot('isolated-overview-docked-a', 'MAP-A')
         iso_ov_docked_b = screenshot('isolated-overview-docked-b', 'MAP-B')
+        _, iso_ov_docked_b_card = gold_metrics(iso_ov_docked_b, MAP_B_INNER)
+        iso_ov_docked_b_green, iso_ov_docked_b_thumb = green_metrics(iso_ov_docked_b, MAP_B_INNER)
         check(pink_count(iso_ov_docked_a, MAP_A_INNER) > 30 and green_count(iso_ov_docked_a, MAP_A_INNER) == 0,
               'docked Overview minimap on landscape MAP-A shows only MAP-A pink window (0 portrait green pixels)')
-        check(green_count(iso_ov_docked_b, MAP_B_INNER) > 30 and pink_count(iso_ov_docked_b, MAP_B_INNER) == 0,
+        check(iso_ov_docked_b_green > 30 and pink_count(iso_ov_docked_b, MAP_B_INNER) == 0 and
+              iso_ov_docked_b_card is not None and iso_ov_docked_b_thumb is not None,
               'docked Overview minimap on portrait MAP-B shows only MAP-B green window (0 landscape pink pixels)')
+        iso_ov_d_card_w = iso_ov_docked_b_card[2] - iso_ov_docked_b_card[0]
+        iso_ov_d_card_h = iso_ov_docked_b_card[3] - iso_ov_docked_b_card[1]
+        iso_ov_d_thumb_w = iso_ov_docked_b_thumb[2] - iso_ov_docked_b_thumb[0]
+        iso_ov_d_thumb_h = iso_ov_docked_b_thumb[3] - iso_ov_docked_b_thumb[1]
+        check(iso_ov_d_card_h > iso_ov_d_card_w and iso_ov_d_thumb_h > iso_ov_d_thumb_w and
+              iso_ov_d_thumb_w >= iso_ov_d_card_w * 0.65,
+              f'portrait docked overview thumbnail fills portrait card width cleanly (card={iso_ov_d_card_w}x{iso_ov_d_card_h}, thumb={iso_ov_d_thumb_w}x{iso_ov_d_thumb_h})')
         command('cancel_overview')
 
         # 9c. Removing the action monitor mid-HUD preserves and cleanly expires the
