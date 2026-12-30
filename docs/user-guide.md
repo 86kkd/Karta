@@ -318,15 +318,17 @@ Call these inside keybinding callbacks so they resolve after the plugin has load
 Example configuration in `~/.config/hypr/hyprland.lua`:
 
 ```lua
-hl.config({
-    plugin = {
-        karta = {
-            column_default_width = "2",
-            focus_wrap = 0,
-            karta_map = 1,
+if hl.plugin and hl.plugin.karta then
+    hl.config({
+        plugin = {
+            karta = {
+                column_default_width = "2",
+                focus_wrap = 0,
+                karta_map = 1,
+            },
         },
-    },
-})
+    })
+end
 ```
 
 ---

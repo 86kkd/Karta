@@ -189,16 +189,19 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("hyprpm reload -n")
 end)
 
-hl.config({
-    general = { layout = "karta" },
-    plugin = {
-        karta = {
-            column_default_width = "2", -- stacks visible per screen ("1"–"8")
-            focus_wrap = 0,             -- 0 = stop/cross monitor at edge, 1 = wrap
-            karta_map = 1,              -- 1 = show live Karta Map HUD & minimap
+hl.config({ general = { layout = "karta" } })
+
+if hl.plugin and hl.plugin.karta then
+    hl.config({
+        plugin = {
+            karta = {
+                column_default_width = "2", -- stacks visible per screen ("1"–"8")
+                focus_wrap = 0,             -- 0 = stop/cross monitor at edge, 1 = wrap
+                karta_map = 1,              -- 1 = show live Karta Map HUD & minimap
+            },
         },
-    },
-})
+    })
+end
 ```
 
 - **AUR (`hyprland-karta-git`) users:** load the packaged plugin with `hl.exec_cmd("hyprctl plugin load /usr/lib/hyprland/plugins/karta.so")` inside `hl.on("hyprland.start", ...)` instead of `hyprpm reload -n`.

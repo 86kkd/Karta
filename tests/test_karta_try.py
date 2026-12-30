@@ -567,6 +567,18 @@ for marker in ("Scroll", "Stack 3", "Expand", "2D", "Overview", "Ctrl+Alt"):
 kitty_conf = (run_dir / "kitty.conf").read_text(encoding="utf-8")
 assert "remember_window_size no" in kitty_conf, "kitty.conf must set remember_window_size no"
 
+# Verify start-tour.sh waits for all 4 demo windows before focusing Karta Guided Tour.
+start_tour = (run_dir / "start-tour.sh").read_text(encoding="utf-8")
+for title_marker in (
+    "Karta Guided Tour",
+    "Karta Demo · Card 2",
+    "Karta Demo · Card 3",
+    "Karta Demo · Card 4",
+):
+    assert f'wait_for_window "{title_marker}"' in start_tour, (
+        f"start-tour.sh must wait for {title_marker!r} to avoid initial focus race"
+    )
+
 # Validate generated live hyprland.lua syntax and execution against mock hl.
 lua_text = cfg.read_text(encoding="utf-8")
 lua_env = dict(os.environ, KARTA_CFG=str(cfg))
@@ -701,6 +713,32 @@ pathlib.Path(__REPORT_FILE__).write_text(
                         f"Hyprland --verify-config failed for preset {name}:\n{res.stdout}\n{res.stderr}",
                     )
                     self.assertIn("config ok", res.stdout)
+
+            # Verify documented plugin.karta Lua config snippets in README & user guides pass --verify-config.
+            import re
+
+            for doc_rel in ("README.md", "README-cn.md", "docs/user-guide.md", "docs/user-guide-cn.md"):
+                doc_text = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
+                lua_blocks = re.findall(r"```lua\n(.*?)```", doc_text, flags=re.DOTALL)
+                plugin_blocks = [b for b in lua_blocks if "column_default_width" in b]
+                self.assertTrue(plugin_blocks, f"expected plugin.karta Lua snippet in {doc_rel}")
+                for idx, snippet in enumerate(plugin_blocks):
+                    with self.subTest(doc=doc_rel, block=idx):
+                        cfg = tmp_path / f"doc_{doc_rel.replace('/', '_')}_{idx}.lua"
+                        cfg.write_text(snippet, encoding="utf-8")
+                        res = subprocess.run(
+                            ["Hyprland", "--verify-config", "-c", str(cfg)],
+                            env=env,
+                            text=True,
+                            capture_output=True,
+                            check=False,
+                        )
+                        self.assertEqual(
+                            res.returncode,
+                            0,
+                            f"Hyprland --verify-config failed for {doc_rel} block {idx}:\n{res.stdout}\n{res.stderr}",
+                        )
+                        self.assertIn("config ok", res.stdout)
 
 
 if __name__ == "__main__":

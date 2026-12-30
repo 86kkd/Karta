@@ -189,16 +189,19 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("hyprpm reload -n")
 end)
 
-hl.config({
-    general = { layout = "karta" },
-    plugin = {
-        karta = {
-            column_default_width = "2", -- 同屏并排显示的栈数量（"1"–"8"）
-            focus_wrap = 0,             -- 0 = 到边界停止/跨屏，1 = 循环回绕
-            karta_map = 1,              -- 1 = 开启实时 Karta 地图 HUD 与小地图
+hl.config({ general = { layout = "karta" } })
+
+if hl.plugin and hl.plugin.karta then
+    hl.config({
+        plugin = {
+            karta = {
+                column_default_width = "2", -- 同屏并排显示的栈数量（"1"–"8"）
+                focus_wrap = 0,             -- 0 = 到边界停止/跨屏，1 = 循环回绕
+                karta_map = 1,              -- 1 = 开启实时 Karta 地图 HUD 与小地图
+            },
         },
-    },
-})
+    })
+end
 ```
 
 - **AUR（`hyprland-karta-git`）用户：** 将 `hyprpm reload -n` 替换为 `hl.exec_cmd("hyprctl plugin load /usr/lib/hyprland/plugins/karta.so")` 即可。

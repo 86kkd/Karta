@@ -318,15 +318,17 @@ hl.bind("SUPER + apostrophe", function() hl.plugin.karta.marks_visit("main") end
 `~/.config/hypr/hyprland.lua` 配置示例：
 
 ```lua
-hl.config({
-    plugin = {
-        karta = {
-            column_default_width = "2",
-            focus_wrap = 0,
-            karta_map = 1,
+if hl.plugin and hl.plugin.karta then
+    hl.config({
+        plugin = {
+            karta = {
+                column_default_width = "2",
+                focus_wrap = 0,
+                karta_map = 1,
+            },
         },
-    },
-})
+    })
+end
 ```
 
 ---
