@@ -320,8 +320,12 @@ assert(joined:find("karta-launch-tour-workspace", 1, true), "autostart missing t
                 hv_env["XDG_RUNTIME_DIR"] = str(xdg)
                 hv_env["KARTA_PRESET_PATH"] = str(REPO_ROOT / "examples/karta-preset.lua")
                 hv_env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+                hv_cmd = ["Hyprland"]
+                if hasattr(os, "geteuid") and os.geteuid() == 0:
+                    hv_cmd.append("--i-am-really-stupid")
+                hv_cmd.extend(["--verify-config", "-c", str(hypr_lua)])
                 hv = subprocess.run(
-                    ["Hyprland", "--verify-config", "-c", str(hypr_lua)],
+                    hv_cmd,
                     env=hv_env,
                     capture_output=True,
                     text=True,
@@ -542,6 +546,22 @@ assert(joined:find("karta-launch-tour-workspace", 1, true), "autostart missing t
         jobs = data.get("jobs", {})
         self.assertIn("validate-profile", jobs)
         self.assertIn("build-live-iso", jobs)
+
+    def test_all_github_workflows_yaml_valid(self) -> None:
+        wf_dir = REPO_ROOT / ".github/workflows"
+        workflow_files = sorted(wf_dir.glob("*.yml"))
+        self.assertGreaterEqual(len(workflow_files), 4)
+        for wf in workflow_files:
+            with self.subTest(workflow=wf.name):
+                parsed = yaml.safe_load(wf.read_text(encoding="utf-8"))
+                self.assertIsInstance(parsed, dict)
+                self.assertIn("jobs", parsed)
+
+        pages_wf = yaml.safe_load((wf_dir / "pages.yml").read_text(encoding="utf-8"))
+        build_job = pages_wf["jobs"]["build"]
+        deploy_job = pages_wf["jobs"]["deploy"]
+        self.assertIn("pages_enabled", build_job.get("outputs", {}))
+        self.assertEqual(deploy_job.get("if"), "needs.build.outputs.pages_enabled == 'true'")
 
 
 if __name__ == "__main__":

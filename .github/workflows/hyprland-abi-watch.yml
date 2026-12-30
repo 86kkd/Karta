@@ -25,7 +25,7 @@ jobs:
       - name: Install latest Hyprland, build tools, Lua 5.4, and Python
         run: |
           pacman -Syu --noconfirm --needed \
-            git cmake pkgconf mesa hyprland spdlog lua lua54 pixman libdrm python
+            git cmake pkgconf mesa hyprland spdlog lua lua54 pixman libdrm python python-yaml
 
       - name: Record upstream package versions
         run: |
@@ -68,8 +68,11 @@ jobs:
 
       - name: Run Python syntax and CLI tests
         run: |
-          python3 -m py_compile scripts/karta-session scripts/*.py
+          python3 -m py_compile scripts/karta-session scripts/*.py tools/stack-tuner/server.py
           python3 tests/test_karta_session_cli.py -v
           if [ -f tests/test_karta_try.py ]; then
             python3 tests/test_karta_try.py -v
+          fi
+          if [ -f tests/test_iso_profile.py ]; then
+            python3 tests/test_iso_profile.py -v
           fi

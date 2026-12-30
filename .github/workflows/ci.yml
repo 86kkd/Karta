@@ -38,8 +38,9 @@ jobs:
             iso/scripts/build-iso.sh \
             iso/scripts/test-iso-qemu.sh
 
-      - name: Check Python scripts syntax and run unit tests
+      - name: Check Python scripts syntax, workflow YAML, and unit tests
         run: |
+          python3 -c 'import glob, yaml; [yaml.safe_load(open(p, encoding="utf-8")) for p in sorted(glob.glob(".github/workflows/*.yml"))]'
           python3 -m py_compile scripts/karta-session scripts/*.py tools/stack-tuner/server.py
           python3 tests/test_karta_session_cli.py -v
           python3 tests/test_karta_try.py -v

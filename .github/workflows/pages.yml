@@ -23,12 +23,11 @@ jobs:
   build:
     name: Stage static site and showcase media
     runs-on: ubuntu-latest
+    outputs:
+      pages_enabled: ${{ steps.pages_status.outputs.enabled }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
 
       - name: Assemble _site artifact with showcase media
         run: |
@@ -53,7 +52,52 @@ jobs:
       - name: Validate site JavaScript syntax
         run: node --check _site/app.js
 
+      - name: Check GitHub Pages configuration
+        id: pages_status
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          body_file="$(mktemp)"
+          trap 'rm -f "$body_file"' EXIT
+          status="$(
+            curl -sS -o "$body_file" -w '%{http_code}' \
+              -H 'Accept: application/vnd.github+json' \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H 'X-GitHub-Api-Version: 2022-11-28' \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pages"
+          )"
+          if [ "$status" = "200" ]; then
+            build_type="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("build_type", ""))' "$body_file")"
+            if [ "$build_type" = "workflow" ]; then
+              echo "enabled=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            msg="GitHub Pages is enabled with build_type='${build_type}' instead of 'workflow' (GitHub Actions). Switch Settings -> Pages -> Build and deployment -> Source to 'GitHub Actions' to deploy."
+          elif [ "$status" = "404" ]; then
+            msg="GitHub Pages is not enabled on ${GITHUB_REPOSITORY} yet. Enable it once via Settings -> Pages -> Source: GitHub Actions (or run: gh api -X POST repos/${GITHUB_REPOSITORY}/pages -f build_type=workflow) to publish the showcase site."
+          else
+            echo "::error::Unexpected HTTP ${status} while querying GitHub Pages status for ${GITHUB_REPOSITORY}"
+            cat "$body_file" >&2 || true
+            exit 1
+          fi
+
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::${msg}"
+          {
+            echo "## GitHub Pages Deployment Skipped"
+            echo ""
+            echo "${msg}"
+            echo ""
+            echo "Static site staging (\`_site/\`) and JavaScript syntax checks passed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure GitHub Pages
+        if: steps.pages_status.outputs.enabled == 'true'
+        uses: actions/configure-pages@v5
+
       - name: Upload Pages artifact
+        if: steps.pages_status.outputs.enabled == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
@@ -65,6 +109,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: build
+    if: needs.build.outputs.pages_enabled == 'true'
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
