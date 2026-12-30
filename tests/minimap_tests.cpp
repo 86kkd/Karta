@@ -315,12 +315,50 @@ void run_minimap_tests() {
                 "secondary monitor renders slightly softer when docked");
     expect_near(overviewMonitorProminence(false, 1.0), 1.0, 1e-9,
                 "secondary monitor rises to full prominence during map focus");
-    expect_true(shouldDisplayOnMonitor(true, 0, 1) && shouldDisplayOnMonitor(true, 1, 1) && shouldDisplayOnMonitor(true, 2, 1),
+    expect_true(shouldDisplayOnMonitor(true, 0, false) && shouldDisplayOnMonitor(true, 1, false) && shouldDisplayOnMonitor(true, 2, false),
                 "overview displays synchronized minimap on every enabled monitor");
-    expect_true(shouldDisplayOnMonitor(false, 1, 1) && !shouldDisplayOnMonitor(false, 0, 1),
-                "desktop HUD remains scoped strictly to its action monitor");
-    expect_true(!shouldDisplayOnMonitor(true, -1, 0), "invalid monitor id is never displayed");
+    expect_true(shouldDisplayOnMonitor(false, 0, true) && shouldDisplayOnMonitor(false, 1, true) && shouldDisplayOnMonitor(false, 2, true),
+                "desktop HUD displays simultaneously on every enabled monitor when active");
+    expect_true(!shouldDisplayOnMonitor(false, 0, false) && !shouldDisplayOnMonitor(false, 1, false),
+                "inactive desktop HUD displays on no monitor");
+    expect_true(!shouldDisplayOnMonitor(true, -1, false) && !shouldDisplayOnMonitor(false, -1, true),
+                "invalid monitor id is never displayed");
     expect_eq(resolveDisplayMonitorId(true, 2, 0, 1), 2, "overview minimap follows focused target monitor");
     expect_eq(resolveDisplayMonitorId(true, -1, 0, 1), 0, "overview minimap falls back to origin monitor when selection lacks one");
     expect_eq(resolveDisplayMonitorId(false, 2, 0, 1), 1, "desktop HUD uses action monitor outside overview");
+
+    // Per-monitor workspace binding filtering prevents mixing landscape and portrait windows across monitors.
+    const std::vector<WorkspaceBinding> dualMonitorBindings = {
+        {.monitorId = 0, .workspaceId = 1, .special = false},
+        {.monitorId = 1, .workspaceId = 2, .special = false},
+        {.monitorId = 0, .workspaceId = -98, .special = true},
+        {.monitorId = 0, .workspaceId = Overview::INVALID_WORKSPACE_ID, .special = false},
+        {.monitorId = 0, .workspaceId = 1, .special = false}, // duplicate entry should deduplicate
+    };
+    expect_true(workspaceBindingBelongsToMonitor(dualMonitorBindings[0], 0),
+                "matching non-special workspace binding belongs to target monitor");
+    expect_true(!workspaceBindingBelongsToMonitor(dualMonitorBindings[1], 0),
+                "other monitor workspace binding is excluded from target monitor");
+    expect_true(!workspaceBindingBelongsToMonitor(dualMonitorBindings[2], 0),
+                "special workspace binding is excluded from minimap");
+    expect_true(!workspaceBindingBelongsToMonitor(dualMonitorBindings[3], 0),
+                "invalid workspace id binding is excluded from minimap");
+    expect_true(!workspaceBindingBelongsToMonitor(dualMonitorBindings[0], -1),
+                "invalid target monitor matches no workspace binding");
+
+    const auto mon0Workspaces = boundWorkspacesForMonitor(dualMonitorBindings, 0);
+    expect_eq(mon0Workspaces.size(), static_cast<size_t>(1), "monitor 0 selects only its own deduplicated non-special workspace");
+    expect_eq(mon0Workspaces[0], static_cast<WORKSPACEID>(1), "monitor 0 resolves workspace 1");
+    const auto mon1Workspaces = boundWorkspacesForMonitor(dualMonitorBindings, 1);
+    expect_eq(mon1Workspaces.size(), static_cast<size_t>(1), "monitor 1 selects only its own workspace");
+    expect_eq(mon1Workspaces[0], static_cast<WORKSPACEID>(2), "monitor 1 resolves workspace 2");
+    expect_true(boundWorkspacesForMonitor(dualMonitorBindings, 2).empty(),
+                "monitor with no bound workspace in a karta resolves empty workspace list");
+    expect_true(boundWorkspacesForMonitor(dualMonitorBindings, -1).empty(),
+                "invalid target monitor resolves empty workspace list");
+
+    expect_true(workspaceRuntimeMatchesMonitor(0, 0), "runtime workspace on matching monitor is accepted");
+    expect_true(!workspaceRuntimeMatchesMonitor(1, 0), "runtime workspace migrated to another monitor is rejected");
+    expect_true(workspaceRuntimeMatchesMonitor(-1, 0), "unmaterialized runtime workspace falls back to repository monitor binding");
+    expect_true(!workspaceRuntimeMatchesMonitor(0, -1), "invalid target monitor rejects runtime workspace");
 }

@@ -223,14 +223,14 @@ Karta renders two synchronized map surfaces with live window thumbnails (both co
 
 ### 1. Desktop Direct-Switch HUD (`KARTA WORKSPACES`)
 
-- Appears **centered** on the focused monitor for **1.5 seconds** whenever you directly switch kartas or carry a window across kartas on the desktop, then fades out smoothly (if `move_focus` is triggered mid-display, it smoothly fades out within **160ms**).
-- Renders **large live-thumbnail cards** showing real window previews across all monitors in each karta, plus creation-order badge numbers and short app summaries.
+- Appears **centered** on **all enabled monitors simultaneously** for **1.5 seconds** whenever you directly switch kartas or carry a window across kartas on the desktop, then fades out smoothly (if `move_focus` is triggered mid-display, it smoothly fades out within **160ms**).
+- Renders **large live-thumbnail cards** on each monitor showing only the windows from that monitor's own bound Hyprland workspace in each karta (keeping landscape and portrait monitor layouts cleanly separated), plus creation-order badge numbers and short per-monitor app summaries.
 - Highlights the destination with a **smoothly sliding gold outline** following your movement direction.
 - Mouse clicks pass straight through so it never gets in your way.
 
 ### 2. Overview Synchronized Dual-Monitor Dynamic Minimap (`KARTA MAP` / `KARTA WORKSPACES`)
 
-- While Overview is open, **every enabled monitor renders a synchronized Karta minimap simultaneously** (the desktop direct-switch HUD remains scoped to the action monitor). The focused monitor renders at full contrast while secondary monitors stay slightly softer in window-focus mode and rise to full clarity during map-focus mode.
+- While Overview is open, **every enabled monitor renders a synchronized Karta minimap simultaneously**, with each monitor showing only the windows from its own bound Hyprland workspace in each karta. The focused monitor renders at full contrast while secondary monitors stay slightly softer in window-focus mode and rise to full clarity during map-focus mode.
 - **Focus-driven dynamic attention shift (zero distortion to intra-karta window geometry):**
   - **Initial docked state (on opening Overview):** The minimap starts cleanly anchored in the **top-right corner** of every monitor with dedicated card label strips, while the current karta's window previews stay at 100% brightness and exact relative positions.
   - **Window-focus state (on `move_focus`):** The minimap smoothly **hides** on all monitors and removes backdrop dimming, giving 100% unobstructed view of windows inside the current karta.

@@ -85,14 +85,36 @@ void damage_monitor_safe(const PHLMONITOR& monitor) {
         g_pHyprRenderer->damageMonitor(monitor);
 }
 
-void damage_all_enabled_monitors(bool scheduleFrames) {
+void damage_all_enabled_monitors(bool scheduleFrames, int excludingMonitorId = INVALID_MONITOR_ID) {
     for (const auto& monitor : KartaCore::HyprlandRuntime::monitors()) {
         if (!monitor || !monitor->m_enabled)
+            continue;
+        if (excludingMonitorId != INVALID_MONITOR_ID && static_cast<int>(monitor->m_id) == excludingMonitorId)
             continue;
         damage_monitor_safe(monitor);
         if (scheduleFrames)
             monitor->scheduleFrame();
     }
+}
+
+void reset_internal(int excludingMonitorId) {
+    if (minimapStateSlot().hasInstance()) {
+        auto& state = minimapStateSlot().get();
+        damage_all_enabled_monitors(true, excludingMonitorId);
+        if (state.hudTimer) {
+            if (g_pEventLoopManager)
+                g_pEventLoopManager->removeTimer(state.hudTimer);
+            state.hudTimer.reset();
+        }
+        if (state.attention.timer) {
+            if (g_pEventLoopManager)
+                g_pEventLoopManager->removeTimer(state.attention.timer);
+            state.attention.timer.reset();
+        }
+        minimapStateSlot().reset();
+    }
+    if (!is_overview_active() && renderStateSlot().hasInstance())
+        renderState().clearTextCache();
 }
 
 bool attention_transition_active(const OverviewAttentionState& attention, steady_tp now) {
@@ -253,8 +275,9 @@ struct KartaWindowSet {
     std::string                  summary;
 };
 
-std::unordered_map<int, KartaWindowSet> collect_all_karta_windows(
+std::unordered_map<int, KartaWindowSet> collect_karta_windows_for_monitor(
     const std::vector<KartaLayoutState::KartaWorkspaceRecord>& records,
+    int monitorId,
     size_t maxSummaryNames) {
     std::unordered_map<int, KartaWindowSet> resultByKarta;
     std::unordered_map<WORKSPACEID, std::vector<int>> workspaceToKartas;
@@ -264,18 +287,36 @@ std::unordered_map<int, KartaWindowSet> collect_all_karta_windows(
 
     for (const auto& record : records) {
         resultByKarta.emplace(record.kartaId, KartaWindowSet{});
+        if (monitorId < 0)
+            continue;
+
+        std::vector<WorkspaceBinding> bindings;
+        bindings.reserve(record.members.size());
         for (const auto& member : record.members) {
-            if (member.special || member.workspaceId == WORKSPACE_INVALID)
-                continue;
-            workspaceToKartas[member.workspaceId].push_back(record.kartaId);
-            if (!snapshottedWorkspaces.insert(member.workspaceId).second)
+            bindings.push_back({
+                .monitorId = member.monitorId,
+                .workspaceId = member.workspaceId,
+                .special = member.special,
+            });
+        }
+
+        for (const auto workspaceId : boundWorkspacesForMonitor(bindings, monitorId)) {
+            const auto workspace = KartaCore::HyprlandRuntime::workspaceById(workspaceId);
+            const int runtimeMonitorId = (workspace && workspace->monitorID() != MONITOR_INVALID)
+                ? static_cast<int>(workspace->monitorID())
+                : INVALID_MONITOR_ID;
+            if (!workspaceRuntimeMatchesMonitor(runtimeMonitorId, monitorId))
                 continue;
 
-            if (const auto workspace = KartaCore::HyprlandRuntime::workspaceById(member.workspaceId)) {
+            workspaceToKartas[workspaceId].push_back(record.kartaId);
+            if (!snapshottedWorkspaces.insert(workspaceId).second)
+                continue;
+
+            if (workspace) {
                 if (const auto lastFocused = workspace->getLastFocusedWindow())
                     activeWindows.insert(lastFocused.get());
             }
-            if (const auto* layout = KartaLayoutInternal::get_karta_for_workspace(member.workspaceId)) {
+            if (const auto* layout = KartaLayoutInternal::get_karta_for_workspace(workspaceId)) {
                 const auto snapshot = layout->buildOverviewSnapshot();
                 for (const auto& entry : snapshot.windows) {
                     if (entry.window && entry.box.w > 1.0 && entry.box.h > 1.0)
@@ -688,8 +729,28 @@ void handleMonitorRemoved(int monitorId) {
             set_attention_target(state, 0.0, now);
         }
     }
-    if (!is_overview_active() && state.hudMonitor == monitorId)
-        reset();
+    if (!is_overview_active() && state.hudMonitor == monitorId) {
+        if (!state.switchedAt) {
+            state.hudMonitor = INVALID_MONITOR_ID;
+            return;
+        }
+        int replacementMonitorId = INVALID_MONITOR_ID;
+        for (const auto& monitor : KartaCore::HyprlandRuntime::monitors()) {
+            if (!monitor || !monitor->m_enabled)
+                continue;
+            const int candidateId = static_cast<int>(monitor->m_id);
+            if (candidateId != monitorId) {
+                replacementMonitorId = candidateId;
+                break;
+            }
+        }
+        if (replacementMonitorId != INVALID_MONITOR_ID) {
+            state.hudMonitor = replacementMonitorId;
+            damage_all_enabled_monitors(true, monitorId);
+        } else {
+            reset_internal(monitorId);
+        }
+    }
 }
 
 void notifyDesktopWindowFocus() {
@@ -705,8 +766,10 @@ void notifyDesktopWindowFocus() {
         state.switchedAt.reset();
         state.desktopFromKarta = INVALID_KARTA_ID;
         state.desktopFromTile.reset();
+        state.hudMonitor = INVALID_MONITOR_ID;
         if (state.hudTimer)
             state.hudTimer->updateTimeout(std::nullopt);
+        damage_all_enabled_monitors(true);
         return;
     }
 
@@ -714,23 +777,27 @@ void notifyDesktopWindowFocus() {
     state.desktopDismissFromOpacity = currentAlpha;
     if (state.hudTimer)
         state.hudTimer->updateTimeout(std::chrono::milliseconds(16));
-    if (const auto output = KartaCore::HyprlandRuntime::monitorById(state.hudMonitor)) {
-        damage_monitor_safe(output);
-        output->scheduleFrame();
-    }
+    damage_all_enabled_monitors(true);
     spdlog::debug("karta_minimap: desktop HUD dismissed early monitor={}", state.hudMonitor);
 }
 
 void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>> fromTile) {
     if (fromKarta == toKarta || fromKarta < 0 || toKarta < 0)
         return;
-    const auto monitor = KartaCore::monitorForKeyboardAction();
+    auto monitor = KartaCore::monitorForKeyboardAction();
+    if (!monitor || !monitor->m_enabled) {
+        monitor = nullptr;
+        for (const auto& candidate : KartaCore::HyprlandRuntime::monitors()) {
+            if (candidate && candidate->m_enabled) {
+                monitor = candidate;
+                break;
+            }
+        }
+    }
     if (!monitor)
         return;
 
     auto& state = minimapStateSlot().get();
-    if (const auto old = KartaCore::HyprlandRuntime::monitorById(state.hudMonitor))
-        damage_monitor_safe(old);
     state.hudMonitor = static_cast<int>(monitor->m_id);
     state.desktopFromKarta = fromKarta;
     state.desktopFromTile = std::move(fromTile);
@@ -766,6 +833,7 @@ void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>>
                 current.desktopDismissFromOpacity = 1.0;
                 current.desktopFromKarta = INVALID_KARTA_ID;
                 current.desktopFromTile.reset();
+                current.hudMonitor = INVALID_MONITOR_ID;
                 timer->updateTimeout(std::nullopt);
                 if (!is_overview_active() && renderStateSlot().hasInstance())
                     renderState().clearTextCache();
@@ -776,40 +844,18 @@ void notifySwitch(int fromKarta, int toKarta, std::optional<std::pair<int, int>>
                 const auto sleepMs = std::chrono::duration_cast<std::chrono::milliseconds>(fadeStart - elapsed);
                 timer->updateTimeout(std::max(std::chrono::milliseconds(16), sleepMs));
             }
-            if (const auto output = KartaCore::HyprlandRuntime::monitorById(monitorId)) {
-                damage_monitor_safe(output);
-                output->scheduleFrame();
-            }
+            damage_all_enabled_monitors(true);
         }, nullptr);
         g_pEventLoopManager->addTimer(state.hudTimer);
     }
     if (state.hudTimer)
         state.hudTimer->updateTimeout(std::chrono::milliseconds(16));
-    damage_monitor_safe(monitor);
-    monitor->scheduleFrame();
+    damage_all_enabled_monitors(true);
     spdlog::debug("karta_minimap: switch from={} to={} monitor={}", fromKarta, toKarta, state.hudMonitor);
 }
 
 void reset() {
-    if (minimapStateSlot().hasInstance()) {
-        auto& state = minimapStateSlot().get();
-        if (const auto monitor = KartaCore::HyprlandRuntime::monitorById(state.hudMonitor))
-            damage_monitor_safe(monitor);
-        damage_all_enabled_monitors(false);
-        if (state.hudTimer) {
-            if (g_pEventLoopManager)
-                g_pEventLoopManager->removeTimer(state.hudTimer);
-            state.hudTimer.reset();
-        }
-        if (state.attention.timer) {
-            if (g_pEventLoopManager)
-                g_pEventLoopManager->removeTimer(state.attention.timer);
-            state.attention.timer.reset();
-        }
-        minimapStateSlot().reset();
-    }
-    if (!is_overview_active() && renderStateSlot().hasInstance())
-        renderState().clearTextCache();
+    reset_internal(INVALID_MONITOR_ID);
 }
 
 double alpha(steady_tp now) {
@@ -832,11 +878,11 @@ bool visible(const PHLMONITOR& monitor, steady_tp now) {
     if (!monitor || !monitor->m_enabled)
         return false;
     const bool overviewActive = is_overview_active();
-    const int hudMonitorId = minimapStateSlot().hasInstance() ? minimapStateSlot().get().hudMonitor : INVALID_MONITOR_ID;
+    const bool desktopHudActive = minimapStateSlot().hasInstance() && minimapStateSlot().get().switchedAt.has_value();
     return *layoutName == "karta"
         && (!g_pSessionLockManager || !g_pSessionLockManager->isSessionLocked())
         && karta::plugin_config::kartaMap()
-        && shouldDisplayOnMonitor(overviewActive, static_cast<int>(monitor->m_id), hudMonitorId)
+        && shouldDisplayOnMonitor(overviewActive, static_cast<int>(monitor->m_id), desktopHudActive)
         && alpha(now) > 0;
 }
 
@@ -873,7 +919,7 @@ RenderMap renderMapForMonitor(const PHLMONITOR& monitor, steady_tp now) {
     const size_t maxSummaryNames = (!inOverview || focusWeight >= 0.5) ? 2 : 1;
     auto& repository = KartaLayoutState::kartaRepository();
     const auto records = repository.kartas();
-    const auto windowsByKarta = collect_all_karta_windows(records, maxSummaryNames);
+    const auto windowsByKarta = collect_karta_windows_for_monitor(records, static_cast<int>(monitor->m_id), maxSummaryNames);
 
     CachedMonitorPanels panelBounds{};
     renderMap.map = build_map_layout_readonly(monitor,

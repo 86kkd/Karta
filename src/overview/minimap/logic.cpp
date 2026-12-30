@@ -470,4 +470,23 @@ double overviewMonitorProminence(bool focusedMonitor, double focusWeight) {
         return 1.0;
     return 0.86 + 0.14 * std::clamp(focusWeight, 0.0, 1.0);
 }
+bool workspaceBindingBelongsToMonitor(const WorkspaceBinding& binding, int monitorId) {
+    return monitorId >= 0 &&
+           !binding.special &&
+           binding.workspaceId != Overview::INVALID_WORKSPACE_ID &&
+           binding.monitorId == monitorId;
+}
+std::vector<WORKSPACEID> boundWorkspacesForMonitor(const std::vector<WorkspaceBinding>& bindings, int monitorId) {
+    std::vector<WORKSPACEID> result;
+    if (monitorId < 0)
+        return result;
+    result.reserve(bindings.size());
+    for (const auto& binding : bindings) {
+        if (!workspaceBindingBelongsToMonitor(binding, monitorId))
+            continue;
+        if (std::find(result.begin(), result.end(), binding.workspaceId) == result.end())
+            result.push_back(binding.workspaceId);
+    }
+    return result;
+}
 } // namespace Overview::Minimap

@@ -66,16 +66,26 @@ double opacity(bool overview, double elapsedMs);
 double desktopHudOpacity(double elapsedMs, double dismissElapsedMs = -1.0, double dismissFromOpacity = 1.0);
 double overviewBackdropDimAlpha(double focusWeight);
 double overviewMonitorProminence(bool focusedMonitor, double focusWeight);
+struct WorkspaceBinding {
+    int         monitorId = Overview::INVALID_MONITOR_ID;
+    WORKSPACEID workspaceId = Overview::INVALID_WORKSPACE_ID;
+    bool        special = false;
+};
+bool workspaceBindingBelongsToMonitor(const WorkspaceBinding& binding, int monitorId);
+std::vector<WORKSPACEID> boundWorkspacesForMonitor(const std::vector<WorkspaceBinding>& bindings, int monitorId);
+inline bool workspaceRuntimeMatchesMonitor(int runtimeMonitorId, int targetMonitorId) {
+    if (targetMonitorId < 0)
+        return false;
+    return runtimeMonitorId < 0 || runtimeMonitorId == targetMonitorId;
+}
 inline int resolveDisplayMonitorId(bool overviewActive, int selectedMonitorId, int originMonitorId, int hudMonitorId) {
     if (!overviewActive)
         return hudMonitorId;
     return selectedMonitorId >= 0 ? selectedMonitorId : originMonitorId;
 }
-inline bool shouldDisplayOnMonitor(bool overviewActive, int monitorId, int hudMonitorId) {
+inline bool shouldDisplayOnMonitor(bool overviewActive, int monitorId, bool desktopHudActive) {
     if (monitorId < 0)
         return false;
-    if (overviewActive)
-        return true;
-    return monitorId == hudMonitorId;
+    return overviewActive || desktopHudActive;
 }
 } // namespace Overview::Minimap

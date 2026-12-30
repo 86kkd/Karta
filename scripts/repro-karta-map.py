@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Verify karta-map lifetime, top-right docked anchor, center elevation,
+"""Verify karta-map lifetime, multi-monitor desktop HUD, per-monitor workspace
+isolation (landscape vs portrait), top-right docked anchor, center elevation,
 hide-on-move-focus, backdrop dimming, and dual-monitor sync in isolated
 two-output Hyprland.
 
@@ -91,6 +92,46 @@ def gold_count(image, crop_box=None):
     return gold_metrics(image, crop_box)[0]
 
 
+def pink_count(image, crop_box=None):
+    """Count vivid pink/magenta pixels from MAP-A's landscape test client (#f080d8)."""
+    w, h = image.size
+    if crop_box is not None:
+        x0 = max(0, min(w, crop_box[0]))
+        y0 = max(0, min(h, crop_box[1]))
+        x1 = max(x0, min(w, crop_box[2]))
+        y1 = max(y0, min(h, crop_box[3]))
+    else:
+        x0, y0, x1, y1 = 0, 0, w, h
+    pixels = image.load()
+    count = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            r, g, b = pixels[x, y]
+            if r > 170 and b > 145 and g < 155 and (r - g) > 45 and (b - g) > 25:
+                count += 1
+    return count
+
+
+def green_count(image, crop_box=None):
+    """Count vivid emerald-green pixels from MAP-B's portrait test client (#20e050)."""
+    w, h = image.size
+    if crop_box is not None:
+        x0 = max(0, min(w, crop_box[0]))
+        y0 = max(0, min(h, crop_box[1]))
+        x1 = max(x0, min(w, crop_box[2]))
+        y1 = max(y0, min(h, crop_box[3]))
+    else:
+        x0, y0, x1, y1 = 0, 0, w, h
+    pixels = image.load()
+    count = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            r, g, b = pixels[x, y]
+            if g > 150 and r < 105 and b < 130 and (g - r) > 60 and (g - b) > 45:
+                count += 1
+    return count
+
+
 def mean_luma(image, crop_box):
     region = image.crop(crop_box)
     data = list(region.get_flattened_data())
@@ -159,31 +200,43 @@ with (run / 'hyprland.log').open('w') as log:
         move_cursor(20, 20, delay=.1)
         check(not ctl('configerrors').strip(), 'configuration loads')
 
-        # Populate Karta 1 with a bright client on MAP-A so Karta 1 is persistent
-        # and gives real live window thumbnails + measurable scrim dimming.
-        spawn_kitty('karta-bright-a', '#c8dcf0')
+        # Populate Karta 1 with a bright pink client on landscape MAP-A so Karta 1
+        # is persistent and gives real live window thumbnails + measurable scrim dimming
+        # + unambiguous color isolation from portrait MAP-B.
+        spawn_kitty('karta-bright-a', '#f080d8')
         # Exclude outer window selection outline border on MAP-A when measuring minimap cards.
         MAP_A_INNER = (50, 35, 975, 665)
         MAP_B_INNER = (30, 35, 875, 1165)
         # Bottom-left sample inside the bright window stays outside both top-right and centered panels.
         WIN_SAMPLE_A = (60, 560, 140, 640)
 
-        # 1. Desktop direct-switch HUD stays centered on action monitor only.
+        # 1. Desktop direct-switch HUD renders centered on ALL enabled monitors simultaneously,
+        #    with each monitor showing ONLY windows from its own bound Hyprland workspace.
         command('switch_workspace', 'r')
-        hud_count, hud_bbox = gold_metrics(screenshot('desktop-map', 'MAP-A'), MAP_A_INNER)
-        check(hud_count > 120 and hud_bbox is not None, 'switch shows desktop map')
-        check(abs(((hud_bbox[1] + hud_bbox[3]) * 0.5) - 350.0) < 120.0, 'desktop HUD centers vertically on action monitor')
-        check(gold_count(screenshot('desktop-other', 'MAP-B'), MAP_B_INNER) == 0, 'desktop HUD appears only on action monitor')
+        desktop_a_img = screenshot('desktop-map-a', 'MAP-A')
+        desktop_b_img = screenshot('desktop-map-b', 'MAP-B')
+        hud_count, hud_bbox = gold_metrics(desktop_a_img, MAP_A_INNER)
+        hud_b_count, hud_b_bbox = gold_metrics(desktop_b_img, MAP_B_INNER)
+        check(hud_count > 120 and hud_bbox is not None, 'switch shows desktop map on primary monitor')
+        check(abs(((hud_bbox[1] + hud_bbox[3]) * 0.5) - 350.0) < 120.0, 'desktop HUD centers vertically on primary monitor')
+        check(hud_b_count > 120 and hud_b_bbox is not None, 'switch shows desktop map simultaneously on secondary monitor')
+        check(abs(((hud_b_bbox[1] + hud_b_bbox[3]) * 0.5) - 600.0) < 160.0, 'desktop HUD centers vertically on secondary monitor')
+        check(pink_count(desktop_a_img, MAP_A_INNER) > 80, 'desktop HUD on MAP-A renders MAP-A window thumbnail')
+        check(pink_count(desktop_b_img, MAP_B_INNER) == 0, 'desktop HUD on empty MAP-B does not leak MAP-A window thumbnail')
         time.sleep(1.7)
-        check(gold_count(screenshot('desktop-expired', 'MAP-A'), MAP_A_INNER) == 0, 'desktop HUD disappears without input or stale pixels')
+        check(gold_count(screenshot('desktop-expired-a', 'MAP-A'), MAP_A_INNER) == 0 and
+              gold_count(screenshot('desktop-expired-b', 'MAP-B'), MAP_B_INNER) == 0,
+              'desktop HUD disappears on all monitors without input or stale pixels')
 
-        # 1b. Triggering move_focus mid-HUD fades the desktop HUD out within 160ms (well before 1.5s).
+        # 1b. Triggering move_focus mid-HUD fades the desktop HUD out within 160ms on ALL monitors.
         command('switch_workspace', 'l', delay=.10)
-        check(gold_count(screenshot('desktop-before-movefocus', 'MAP-A'), MAP_A_INNER) > 120,
-              'desktop HUD appears on switch back before move_focus')
+        check(gold_count(screenshot('desktop-before-movefocus-a', 'MAP-A'), MAP_A_INNER) > 120 and
+              gold_count(screenshot('desktop-before-movefocus-b', 'MAP-B'), MAP_B_INNER) > 120,
+              'desktop HUD appears on both monitors on switch back before move_focus')
         command('move_focus', 'r', delay=.24)
-        check(gold_count(screenshot('desktop-after-movefocus', 'MAP-A'), MAP_A_INNER) == 0,
-              'desktop move_focus smoothly fades out lingering desktop HUD within 160ms')
+        check(gold_count(screenshot('desktop-after-movefocus-a', 'MAP-A'), MAP_A_INNER) == 0 and
+              gold_count(screenshot('desktop-after-movefocus-b', 'MAP-B'), MAP_B_INNER) == 0,
+              'desktop move_focus smoothly fades out lingering desktop HUD on all monitors within 160ms')
         lua('hl.dispatch(hl.dsp.focus({monitor="MAP-A"}))')
         initial = repository()
 
@@ -339,17 +392,20 @@ with (run / 'hyprland.log').open('w') as log:
               'accept dismisses overview map on both monitors without starting a HUD')
 
         command('switch_workspace', '1')
-        check(gold_count(screenshot('direct-switch-after-overview', 'MAP-A'), MAP_A_INNER) > 120,
-              'direct switch still shows desktop HUD')
+        check(gold_count(screenshot('direct-switch-after-overview-a', 'MAP-A'), MAP_A_INNER) > 120 and
+              gold_count(screenshot('direct-switch-after-overview-b', 'MAP-B'), MAP_B_INNER) > 120,
+              'direct switch still shows desktop HUD on both monitors')
         command('toggle_overview')
         command('cancel_overview')
-        check(gold_count(screenshot('cancel-during-hud', 'MAP-A'), MAP_A_INNER) == 0,
-              'cancel clears a pre-existing desktop HUD timer')
+        check(gold_count(screenshot('cancel-during-hud-a', 'MAP-A'), MAP_A_INNER) == 0 and
+              gold_count(screenshot('cancel-during-hud-b', 'MAP-B'), MAP_B_INNER) == 0,
+              'cancel clears a pre-existing desktop HUD timer on both monitors')
         command('switch_workspace', 'r')
         command('toggle_overview')
         command('toggle_overview', 'accept')
-        check(gold_count(screenshot('accept-during-hud', 'MAP-A'), MAP_A_INNER) == 0,
-              'accept clears a pre-existing desktop HUD timer')
+        check(gold_count(screenshot('accept-during-hud-a', 'MAP-A'), MAP_A_INNER) == 0 and
+              gold_count(screenshot('accept-during-hud-b', 'MAP-B'), MAP_B_INNER) == 0,
+              'accept clears a pre-existing desktop HUD timer on both monitors')
 
         command('switch_workspace', '1')
         time.sleep(1.7)
@@ -366,6 +422,64 @@ with (run / 'hyprland.log').open('w') as log:
               gold_count(screenshot('overview-enabled-b', 'MAP-B'), MAP_B_INNER) > 120,
               'configuration restores overview map on both monitors')
         command('cancel_overview')
+
+        # 9. Dual-monitor per-monitor workspace isolation (landscape pink on MAP-A,
+        #    portrait emerald-green on MAP-B in Karta 1): neither desktop HUD nor
+        #    Overview minimap ever combines landscape and portrait windows in one cell.
+        lua('hl.dispatch(hl.dsp.focus({monitor="MAP-B"}))')
+        spawn_kitty('karta-green-b', '#20e050')
+        lua('hl.dispatch(hl.dsp.focus({monitor="MAP-A"}))')
+
+        # 9a. Desktop switch to empty Karta 2: both monitors display centered HUD,
+        #     each showing ONLY its own bound workspace's window thumbnail.
+        command('switch_workspace', 'r')
+        iso_desk_a = screenshot('isolated-desktop-a', 'MAP-A')
+        iso_desk_b = screenshot('isolated-desktop-b', 'MAP-B')
+        check(gold_count(iso_desk_a, MAP_A_INNER) > 120 and gold_count(iso_desk_b, MAP_B_INNER) > 120,
+              'dual-populated desktop switch displays HUD on both landscape and portrait monitors')
+        check(pink_count(iso_desk_a, MAP_A_INNER) > 80 and green_count(iso_desk_a, MAP_A_INNER) == 0,
+              'desktop HUD on landscape MAP-A shows only MAP-A pink window (0 portrait green pixels)')
+        check(green_count(iso_desk_b, MAP_B_INNER) > 80 and pink_count(iso_desk_b, MAP_B_INNER) == 0,
+              'desktop HUD on portrait MAP-B shows only MAP-B green window (0 landscape pink pixels)')
+        time.sleep(1.7)
+
+        # 9b. Overview minimap (centered map-focus AND docked top-right) on empty Karta 2:
+        #     each monitor's Karta 1 cell shows ONLY its own bound workspace's window.
+        command('switch_workspace', '1')
+        time.sleep(1.7)
+        command('toggle_overview')
+        command('focus_monitor', 'r', delay=.28)
+        iso_ov_focused_a = screenshot('isolated-overview-focused-a', 'MAP-A')
+        iso_ov_focused_b = screenshot('isolated-overview-focused-b', 'MAP-B')
+        check(pink_count(iso_ov_focused_a, MAP_A_INNER) > 80 and green_count(iso_ov_focused_a, MAP_A_INNER) == 0,
+              'focused Overview minimap on landscape MAP-A shows only MAP-A pink window (0 portrait green pixels)')
+        check(green_count(iso_ov_focused_b, MAP_B_INNER) > 80 and pink_count(iso_ov_focused_b, MAP_B_INNER) == 0,
+              'focused Overview minimap on portrait MAP-B shows only MAP-B green window (0 landscape pink pixels)')
+        time.sleep(1.3)
+        iso_ov_docked_a = screenshot('isolated-overview-docked-a', 'MAP-A')
+        iso_ov_docked_b = screenshot('isolated-overview-docked-b', 'MAP-B')
+        check(pink_count(iso_ov_docked_a, MAP_A_INNER) > 30 and green_count(iso_ov_docked_a, MAP_A_INNER) == 0,
+              'docked Overview minimap on landscape MAP-A shows only MAP-A pink window (0 portrait green pixels)')
+        check(green_count(iso_ov_docked_b, MAP_B_INNER) > 30 and pink_count(iso_ov_docked_b, MAP_B_INNER) == 0,
+              'docked Overview minimap on portrait MAP-B shows only MAP-B green window (0 landscape pink pixels)')
+        command('cancel_overview')
+
+        # 9c. Removing the action monitor mid-HUD preserves and cleanly expires the
+        #     desktop HUD on remaining enabled monitors.
+        ctl('output', 'create', 'headless', 'MAP-C')
+        lua('hl.monitor({output="MAP-C",mode="600x400@60",position="1600x0",scale=1})')
+        lua('hl.dispatch(hl.dsp.focus({monitor="MAP-C"}))')
+        command('switch_workspace', 'r', delay=.10)
+        ctl('output', 'remove', 'MAP-C')
+        time.sleep(.15)
+        check(gold_count(screenshot('hud-after-remove-c-a', 'MAP-A'), MAP_A_INNER) > 120 and
+              gold_count(screenshot('hud-after-remove-c-b', 'MAP-B'), MAP_B_INNER) > 120,
+              'removing action monitor mid-HUD preserves desktop HUD on remaining monitors')
+        time.sleep(1.7)
+        check(gold_count(screenshot('hud-expired-after-remove-c-a', 'MAP-A'), MAP_A_INNER) == 0 and
+              gold_count(screenshot('hud-expired-after-remove-c-b', 'MAP-B'), MAP_B_INNER) == 0,
+              're-homed desktop HUD expires cleanly on remaining monitors')
+
         lua('hl.config({general={layout="dwindle"}})')
         ctl('plugin', 'unload', str(plugin))
         check(gold_count(screenshot('unloaded-a', 'MAP-A')) == 0 and
