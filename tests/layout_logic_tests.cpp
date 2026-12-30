@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -9,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/layout_math.h"
 #include "core/layout_profile.h"
 #include "layout/karta/dispatch_runtime.h"
 #include "layout/karta/handoff_state.h"
@@ -864,6 +866,143 @@ void test_synthetic_preview_insertion_logic() {
     expect_eq(findTile(missingAnchorTiles, 1).tileX, 0, "missing anchor does not shift unrelated tiles");
 }
 
+void test_pointer_focus_and_viewport_overflow_logic() {
+    using KartaCore::stack_overflows_viewport_in_direction;
+    using KartaLayoutInternal::focus_reason_preserves_viewport;
+
+    // Pointer-driven Hyprland focus reasons preserve the current lane viewport.
+    expect_true(focus_reason_preserves_viewport(Desktop::FOCUS_REASON_FFM),
+                "FFM focus preserves the monitor viewport");
+    expect_true(focus_reason_preserves_viewport(Desktop::FOCUS_REASON_CLICK),
+                "click focus preserves the monitor viewport");
+    expect_true(focus_reason_preserves_viewport(Desktop::FOCUS_REASON_CLICK_DOWN),
+                "click-down focus preserves the monitor viewport");
+    expect_true(focus_reason_preserves_viewport(Desktop::FOCUS_REASON_CLICK_UP),
+                "click-up focus preserves the monitor viewport");
+
+    // Non-pointer focus reasons keep normal viewport reveal semantics.
+    for (const auto reason : {
+             Desktop::FOCUS_REASON_UNKNOWN,
+             Desktop::FOCUS_REASON_KEYBIND,
+             Desktop::FOCUS_REASON_DISPATCH_FOCUSWINDOW,
+             Desktop::FOCUS_REASON_DISPATCH_MOVEWINDOWINTOGROUP,
+             Desktop::FOCUS_REASON_DESKTOP_STATE_CHANGE,
+             Desktop::FOCUS_REASON_SWITCH_TO_WINDOW_SOFT,
+             Desktop::FOCUS_REASON_SWITCH_TO_WINDOW_HARD,
+             Desktop::FOCUS_REASON_GROUP_CURRENT_WINDOW_CHANGE,
+             Desktop::FOCUS_REASON_WORKSPACE_CHANGE,
+             Desktop::FOCUS_REASON_TOGGLE_SPECIAL_WORKSPACE,
+             Desktop::FOCUS_REASON_UNMAP_WINDOW_TILING,
+             Desktop::FOCUS_REASON_UNMAP_WINDOW_FLOATING,
+             Desktop::FOCUS_REASON_UNMAP_GROUPED_WINDOW,
+             Desktop::FOCUS_REASON_NEW_WINDOW,
+             Desktop::FOCUS_REASON_GHOSTS,
+             Desktop::FOCUS_REASON_OTHER,
+         }) {
+        expect_true(!focus_reason_preserves_viewport(reason),
+                    "non-pointer focus reason reveals the active stack into the viewport");
+    }
+
+    // Row mode (landscape 1920px viewport [0, 1920]):
+    // 1. Fullsize stack peeking on right [960, 2880] -> Right reveals, Left moves back.
+    expect_true(stack_overflows_viewport_in_direction(960.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "row right-peeking fullsize stack overflows right");
+    expect_true(!stack_overflows_viewport_in_direction(960.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "row right-peeking fullsize stack does not overflow left");
+    expect_true(!stack_overflows_viewport_in_direction(960.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Up),
+                "row orthogonal Up direction never triggers horizontal overflow reveal");
+    expect_true(!stack_overflows_viewport_in_direction(960.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Down),
+                "row orthogonal Down direction never triggers horizontal overflow reveal");
+    expect_true(!stack_overflows_viewport_in_direction(960.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Begin),
+                "Begin does not trigger directional overflow reveal");
+    expect_true(!stack_overflows_viewport_in_direction(960.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::End),
+                "End does not trigger directional overflow reveal");
+
+    // 2. Fullsize stack already revealed [0, 1920] -> neither Left nor Right overflows.
+    expect_true(!stack_overflows_viewport_in_direction(0.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "row revealed fullsize stack allows advancing right");
+    expect_true(!stack_overflows_viewport_in_direction(0.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "row revealed fullsize stack allows advancing left");
+
+    // 3. Fullsize stack peeking on left [-960, 960] -> Left reveals, Right moves forward.
+    expect_true(stack_overflows_viewport_in_direction(-960.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "row left-peeking fullsize stack overflows left");
+    expect_true(!stack_overflows_viewport_in_direction(-960.0, 1920.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "row left-peeking fullsize stack does not overflow right");
+
+    // 4. Partially clipped half-screen stacks on either edge.
+    expect_true(stack_overflows_viewport_in_direction(1200.0, 960.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "row right-clipped half-screen stack overflows right");
+    expect_true(!stack_overflows_viewport_in_direction(1200.0, 960.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "row right-clipped half-screen stack does not overflow left");
+    expect_true(stack_overflows_viewport_in_direction(-240.0, 960.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "row left-clipped half-screen stack overflows left");
+    expect_true(!stack_overflows_viewport_in_direction(-240.0, 960.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "row left-clipped half-screen stack does not overflow right");
+
+    // 5. Fully visible half-screen stacks (left half and right half).
+    expect_true(!stack_overflows_viewport_in_direction(0.0, 960.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "row left-half visible stack does not overflow left");
+    expect_true(!stack_overflows_viewport_in_direction(0.0, 960.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "row left-half visible stack does not overflow right");
+    expect_true(!stack_overflows_viewport_in_direction(960.0, 960.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "row right-half visible stack does not overflow left");
+    expect_true(!stack_overflows_viewport_in_direction(960.0, 960.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "row right-half visible stack does not overflow right");
+
+    // 6. Non-zero viewport origin (second monitor + reserved margin) and rounding boundaries.
+    expect_true(stack_overflows_viewport_in_direction(2900.0, 1880.0, 1960.0, 1880.0, Mode::Row, Direction::Right),
+                "offset viewport detects right-peeking fullsize stack");
+    expect_true(!stack_overflows_viewport_in_direction(1960.0, 1880.0, 1960.0, 1880.0, Mode::Row, Direction::Right),
+                "offset viewport clears overflow once aligned at viewport start");
+    expect_true(!stack_overflows_viewport_in_direction(-0.4, 960.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "sub-half-pixel left rounding noise does not trigger overflow");
+    expect_true(stack_overflows_viewport_in_direction(-0.6, 960.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "more than half-pixel left clip triggers overflow");
+    expect_true(!stack_overflows_viewport_in_direction(960.4, 960.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "sub-half-pixel right rounding noise does not trigger overflow");
+    expect_true(stack_overflows_viewport_in_direction(960.6, 960.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "more than half-pixel right clip triggers overflow");
+
+    // 7. Oversized stack overflowing both sides reveals in either direction, then stops once pinned.
+    expect_true(stack_overflows_viewport_in_direction(-100.0, 2120.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "unpinned oversized stack overflows left");
+    expect_true(stack_overflows_viewport_in_direction(-100.0, 2120.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "unpinned oversized stack overflows right");
+    expect_true(!stack_overflows_viewport_in_direction(0.0, 2120.0, 0.0, 1920.0, Mode::Row, Direction::Left),
+                "oversized stack pinned at viewport start allows moving left");
+    expect_true(!stack_overflows_viewport_in_direction(0.0, 2120.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "oversized stack pinned at viewport start does not trap forward focus");
+
+    // 8. Column mode (portrait viewport [37, 1920], span 1883).
+    expect_true(stack_overflows_viewport_in_direction(978.5, 1883.0, 37.0, 1883.0, Mode::Column, Direction::Down),
+                "column bottom-peeking fullsize stack overflows down");
+    expect_true(!stack_overflows_viewport_in_direction(978.5, 1883.0, 37.0, 1883.0, Mode::Column, Direction::Up),
+                "column bottom-peeking fullsize stack does not overflow up");
+    expect_true(!stack_overflows_viewport_in_direction(978.5, 1883.0, 37.0, 1883.0, Mode::Column, Direction::Left),
+                "column orthogonal Left direction never triggers vertical overflow reveal");
+    expect_true(!stack_overflows_viewport_in_direction(978.5, 1883.0, 37.0, 1883.0, Mode::Column, Direction::Right),
+                "column orthogonal Right direction never triggers vertical overflow reveal");
+    expect_true(stack_overflows_viewport_in_direction(-904.5, 1883.0, 37.0, 1883.0, Mode::Column, Direction::Up),
+                "column top-peeking fullsize stack overflows up");
+    expect_true(!stack_overflows_viewport_in_direction(-904.5, 1883.0, 37.0, 1883.0, Mode::Column, Direction::Down),
+                "column top-peeking fullsize stack does not overflow down");
+    expect_true(!stack_overflows_viewport_in_direction(37.0, 1883.0, 37.0, 1883.0, Mode::Column, Direction::Down),
+                "column revealed fullsize stack allows moving down");
+    expect_true(stack_overflows_viewport_in_direction(1200.0, 941.5, 37.0, 1883.0, Mode::Column, Direction::Down),
+                "column bottom-clipped half-height stack overflows down");
+    expect_true(stack_overflows_viewport_in_direction(-100.0, 941.5, 37.0, 1883.0, Mode::Column, Direction::Up),
+                "column top-clipped half-height stack overflows up");
+
+    // 9. Degenerate / non-finite spans never trigger reveal.
+    expect_true(!stack_overflows_viewport_in_direction(0.0, 0.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "zero active span returns false");
+    expect_true(!stack_overflows_viewport_in_direction(0.0, 960.0, 0.0, 0.0, Mode::Row, Direction::Right),
+                "zero viewport span returns false");
+    expect_true(!stack_overflows_viewport_in_direction(std::numeric_limits<double>::quiet_NaN(), 960.0, 0.0, 1920.0, Mode::Row, Direction::Right),
+                "NaN active start returns false");
+}
+
 } // namespace
 
 void run_layout_logic_tests() {
@@ -875,4 +1014,5 @@ void run_layout_logic_tests() {
     test_switch_to_window_logic();
     test_workspace_controller_navigation_logic();
     test_synthetic_preview_insertion_logic();
+    test_pointer_focus_and_viewport_overflow_logic();
 }

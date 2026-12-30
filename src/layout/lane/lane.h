@@ -117,10 +117,13 @@ public:
     // owns windows and false when it becomes empty.
     bool remove_window(const PHLWINDOW &window);
     bool swapWindows(const PHLWINDOW &a, const PHLWINDOW &b);
-    void focus_window(const PHLWINDOW &window);
+    void focus_window(const PHLWINDOW &window, bool revealViewport = true);
     // Focus the stack at `stackIndex`, and the window at `windowIndex` inside
     // it when given; otherwise that stack keeps its own active window.
     void focus_position(size_t stackIndex, std::optional<size_t> windowIndex);
+    // Return true when the active stack extends off-screen along the lane axis
+    // in `direction` so keyboard focus can reveal it before leaving it.
+    bool active_stack_overflows_in_direction(Direction direction) const;
 
     // Command-facing stack and window operations.
     void apply_stack_width(KartaModel::StackWidth width);

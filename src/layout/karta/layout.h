@@ -16,6 +16,7 @@
 #include <string_view>
 #include <utility>
 
+#include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/layout/algorithm/TiledAlgorithm.hpp>
 #include <hyprland/src/layout/target/Target.hpp>
 #include <hyprland/src/helpers/signal/Signal.hpp>
@@ -81,7 +82,7 @@ public:
     // Integration hooks used by dispatchers, overview snapshots, and karta controller.
     bool isWindowTiled(const PHLWINDOW&);
     void recalculateMonitor(const int &monitor_id);
-    void onWindowFocusChange(const PHLWINDOW&);
+    void onWindowFocusChange(const PHLWINDOW&, Desktop::eFocusReason reason = Desktop::FOCUS_REASON_UNKNOWN);
     void prepareForActionContext();
     void prepareForOverviewSnapshot();
     KartaOverviewSnapshot buildOverviewSnapshot() const;
@@ -153,9 +154,11 @@ private:
     // Track hidden/visible transitions for special-workspace empty lanes and restore focus when they reappear.
     bool syncSpecialWorkspaceVisibilityState(const PHLMONITOR& visibleMonitor);
     // Sync active lane/window state from Hyprland's remembered workspace focus.
-    void syncActiveStateFromWorkspaceFocus();
+    void syncActiveStateFromWorkspaceFocus(bool preserveViewport = false);
     // Adopt the lane containing a newly focused window.
-    bool adoptFocusedLane(const PHLWINDOW& focusedWindow, const PHLMONITOR& fallbackMonitor = nullptr);
+    bool adoptFocusedLane(const PHLWINDOW& focusedWindow, const PHLMONITOR& fallbackMonitor = nullptr, bool preserveViewport = false);
+    // Apply a focus synchronization with an explicit viewport-preservation policy.
+    void applyWindowFocusChange(const PHLWINDOW& window, bool preserveViewport, Desktop::eFocusReason reason);
     // Resolve the target window/lane selected for a cross-monitor focus handoff.
     PHLWINDOW resolveCrossMonitorFocusTarget(KartaLayout *targetLayout, const PHLMONITOR& monitor, WORKSPACEID workspaceId, Direction direction, const PHLWINDOW& sourceWindow, Lane **targetLane, const char **selection);
     // Apply active-lane state and relayout on the destination karta after cross-monitor focus selection.
@@ -176,8 +179,9 @@ private:
     void focusAdjacentLane(Direction direction, LaneNode *sourceLaneNode, const PHLMONITOR& sourceMonitor, LaneNode *targetLaneNode);
     // Create a temporary empty lane used when focus moves into blank space.
     void createEphemeralLaneForFocus(Direction direction, const PHLMONITOR& sourceMonitor, Mode mode, LaneNode *anchor);
-    // Finish a successful local focus movement by logging and switching focus.
-    void finalizeLocalFocusMove(Direction direction, Lane *lane);
+    // Finish a successful local focus movement or viewport reveal by logging,
+    // syncing focus/pointer, and persisting layout geometry.
+    void finalizeLocalFocusMove(Direction direction, Lane *lane, const char *result = "moved", const char *context = "move_focus_local");
     // Switch Hyprland focus to a window and resync karta state if the switch fails.
     bool focusManagedWindow(const PHLWINDOW& window, bool warpCursor = false, const char *context = nullptr, bool suppressWorkspaceSync = false);
     // Drop an empty lane and resolve a valid replacement active lane.

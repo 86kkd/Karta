@@ -73,15 +73,25 @@ bool Lane::swapWindows(const PHLWINDOW &a, const PHLWINDOW &b) {
 }
 
 // Focus the stack and window that owns the given compositor window.
-void Lane::focus_window(const PHLWINDOW &window) {
+void Lane::focus_window(const PHLWINDOW &window, bool revealViewport) {
     auto *stack = getStackForWindow(window);
     auto *stackNode = getStackNode(stack);
     if (!stack || !stackNode)
         return;
 
+    const bool windowChangedInStack = stack->get_active_window() != window;
     stack->focus_window(window);
     active = stackNode;
-    recalculate_lane_geometry();
+    if (revealViewport) {
+        recalculate_lane_geometry();
+        return;
+    }
+
+    // Preserve the monitor's visible lane viewport (do not shift or pin stacks
+    // along the lane axis), while still fanning a card deck when pointer focus
+    // activates a different card inside that stack.
+    if (windowChangedInStack && stack->uses_deck())
+        stack->recalculate_stack_geometry(calculate_gap_x(stackNode), gap, max, full);
 }
 
 void Lane::focus_position(size_t stackIndex, std::optional<size_t> windowIndex) {

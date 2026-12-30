@@ -123,6 +123,11 @@ When a stack reaches **three or more windows**, Karta automatically switches it 
 - **Multi-window expanded stack:** Active window gets **90%** of the stack axis; with 2 windows, the other gets **10%**; with 3+ windows, the secondary gets **5%** and the remaining cards share **5%** (with cross-axis card scaling).
 - Focusing another window inside the expanded stack gives it the 90% region; calling `toggle_fullscreen()` again restores the stack's normal width and proportions cleanly.
 
+### Pointer Focus & Keyboard Viewport Scrolling
+
+- **Mouse focus never scrolls the lane:** Moving the pointer (`follow_mouse`) or clicking activates the window under the cursor for input (and fans the targeted card inside a card deck) without shifting the monitor's visible lane viewport.
+- **Keyboard `move_focus` reveals peeking stacks first:** If pointer focus lands on a stack that still extends off-screen (such as a partially visible fullsize stack), pressing `move_focus` toward the clipped side scrolls that stack fully into view instead of skipping past it to the neighbor. Pressing `move_focus` again then moves to the next stack, while pressing the opposite direction moves immediately.
+
 ---
 
 ## 4. Moving, Splitting, Swapping & Transfers

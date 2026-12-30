@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "layout_profile.h"
+
 namespace KartaCore {
 
 double choose_anchor_x(bool has_next, bool has_prev, double active_width, double next_width,
@@ -77,6 +79,35 @@ OverviewProjection compute_overview_projection(std::span<const OverviewRect> ite
     const auto offset = Hyprutils::Math::Vector2D(0.5 * (visible_box.w - width * scale),
                                                   0.5 * (visible_box.h - height * scale));
     return OverviewProjection{bmin, bmax, width, height, scale, offset};
+}
+
+bool stack_overflows_viewport_in_direction(double active_start, double active_span,
+                                           double viewport_start, double viewport_span,
+                                           Mode mode, Direction direction) {
+    if (!std::isfinite(active_start) || !std::isfinite(active_span) ||
+        !std::isfinite(viewport_start) || !std::isfinite(viewport_span) ||
+        active_span <= 0.0 || viewport_span <= 0.0)
+        return false;
+
+    const auto backward = local_item_backward_direction(mode);
+    const auto forward = local_item_forward_direction(mode);
+    if (direction != backward && direction != forward)
+        return false;
+
+    const double roundedStart = std::round(active_start);
+    const double roundedEnd = std::round(active_start + active_span);
+    const double roundedViewportStart = std::round(viewport_start);
+    const double roundedViewportEnd = std::round(viewport_start + viewport_span);
+
+    if (direction == backward)
+        return roundedStart < roundedViewportStart;
+
+    // An oversized stack already pinned at viewport_start cannot be shifted any
+    // further by lane relayout, so let forward focus advance instead of looping.
+    if (active_span >= viewport_span && roundedStart == roundedViewportStart)
+        return false;
+
+    return roundedEnd > roundedViewportEnd;
 }
 
 } // namespace KartaCore

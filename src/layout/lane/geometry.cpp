@@ -202,6 +202,29 @@ void Lane::toggle_fullscreen_active_window() {
                  mode == Mode::Column ? "column" : "row");
 }
 
+// Return true when the active stack extends past the visible lane viewport in
+// `direction` along the primary lane axis.
+bool Lane::active_stack_overflows_in_direction(Direction direction) const {
+    if (!active || !active->data())
+        return false;
+
+    auto *activeStack = active->data().get();
+    if (!activeStack->get_init())
+        return false;
+
+    if (const auto activeWindow = activeStack->get_active_window();
+        KartaCore::HyprlandRuntime::windowIsFullscreen(activeWindow))
+        return false;
+
+    return KartaCore::stack_overflows_viewport_in_direction(
+        stack_primary_origin(activeStack, mode),
+        stack_primary_span(activeStack, mode),
+        box_primary_origin(max, mode),
+        box_primary_span(max, mode),
+        mode,
+        direction);
+}
+
 // Main geometry pass for a lane: keep the active stack visible and reposition
 // neighbors around it.
 void Lane::recalculate_lane_geometry() {

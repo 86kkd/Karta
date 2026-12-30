@@ -5,6 +5,7 @@
 
 #include <hyprland/src/SharedDefs.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
+#include <hyprland/src/desktop/state/FocusState.hpp>
 
 #include "core/types.h"
 
@@ -55,5 +56,8 @@ bool focus_monitor_workspace(const DispatcherRuntime& runtime,
                              const char* context = nullptr,
                              bool warp_cursor = false);
 bool switch_to_window(const DispatcherRuntime& runtime, const PHLWINDOW& window, bool warp_cursor = false);
+// Return true when a focus change came from pointer hover or click and should
+// preserve the current lane viewport instead of scrolling the stack into view.
+bool focus_reason_preserves_viewport(Desktop::eFocusReason reason);
 
 } // namespace KartaLayoutInternal

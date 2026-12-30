@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <string>
 
 #include <spdlog/spdlog.h>
@@ -227,6 +228,14 @@ bool switch_to_window(const DispatcherRuntime& runtime, const PHLWINDOW& window,
         runtime.warpCursorToWindow(window);
 
     return true;
+}
+
+bool focus_reason_preserves_viewport(Desktop::eFocusReason reason) {
+    const auto bits = static_cast<uint32_t>(reason);
+    constexpr uint32_t pointerMask =
+        static_cast<uint32_t>(Desktop::FOCUS_REASON_FFM) |
+        static_cast<uint32_t>(Desktop::FOCUS_REASON_CLICK);
+    return (bits & pointerMask) != 0;
 }
 
 } // namespace KartaLayoutInternal

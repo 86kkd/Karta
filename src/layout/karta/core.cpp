@@ -58,8 +58,8 @@ KartaLayout::KartaLayout() {
     // Keep karta-local active-lane state aligned with Hyprland's focused
     // window. `resetRuntimeState` can tear this listener down when a karta is
     // detached from a workspace and later rebuild it on demand.
-    m_focusCallback = Event::bus()->m_events.window.active.listen([this](const PHLWINDOW& window, Desktop::eFocusReason) {
-        onWindowFocusChange(window);
+    m_focusCallback = Event::bus()->m_events.window.active.listen([this](const PHLWINDOW& window, Desktop::eFocusReason reason) {
+        onWindowFocusChange(window, reason);
     });
 }
 
@@ -91,8 +91,8 @@ void KartaLayout::ensureWorkspaceRuntime() {
     // to. Rebuild listeners lazily so command paths can safely call this before
     // touching workspace-bound state.
     if (!m_focusCallback) {
-        m_focusCallback = Event::bus()->m_events.window.active.listen([this](const PHLWINDOW& window, Desktop::eFocusReason) {
-            onWindowFocusChange(window);
+        m_focusCallback = Event::bus()->m_events.window.active.listen([this](const PHLWINDOW& window, Desktop::eFocusReason reason) {
+            onWindowFocusChange(window, reason);
         });
     }
 

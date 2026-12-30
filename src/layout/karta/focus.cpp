@@ -23,7 +23,12 @@
 #include "internal.h"
 
 // Synchronize the karta active lane/window with a concrete focused window.
-void KartaLayout::onWindowFocusChange(const PHLWINDOW& window)
+void KartaLayout::onWindowFocusChange(const PHLWINDOW& window, Desktop::eFocusReason reason)
+{
+    applyWindowFocusChange(window, KartaLayoutInternal::focus_reason_preserves_viewport(reason), reason);
+}
+
+void KartaLayout::applyWindowFocusChange(const PHLWINDOW& window, bool preserveViewport, Desktop::eFocusReason reason)
 {
     const auto myWorkspace = getLayoutWorkspace();
     const auto myWorkspaceId = myWorkspace ? KartaCore::HyprlandRuntime::workspaceId(myWorkspace) : WORKSPACE_INVALID;
@@ -78,11 +83,13 @@ void KartaLayout::onWindowFocusChange(const PHLWINDOW& window)
     const auto targetLaneIndex = laneIndexOf(lane);
     const bool laneChanged = beforeLane != lane;
     spdlog::info(
-        "onWindowFocusChange: window={} workspace={} monitor={} karta_ws={} lane_found=true lanes={} before_lane={} before_lane_index={} before_window={} target_lane={} target_lane_index={} target_window={} same_lane={}",
+        "onWindowFocusChange: window={} workspace={} monitor={} karta_ws={} reason={} preserve_viewport={} lane_found=true lanes={} before_lane={} before_lane_index={} before_window={} target_lane={} target_lane_index={} target_window={} same_lane={}",
         static_cast<const void*>(window.get()),
         windowWorkspaceId,
         window->monitorID(),
         myWorkspaceId,
+        static_cast<uint32_t>(reason),
+        preserveViewport,
         totalLanes,
         static_cast<const void*>(beforeLane),
         beforeLaneIndex,
@@ -94,7 +101,7 @@ void KartaLayout::onWindowFocusChange(const PHLWINDOW& window)
 
     setActiveLane(lane);
     if (!restoredGeometryActive || laneChanged || !lane->is_active(window))
-        lane->focus_window(window);
+        lane->focus_window(window, !preserveViewport || laneChanged);
 
     if (laneChanged) {
         // Drop an empty ephemeral lane left behind and page the newly focused
@@ -169,7 +176,7 @@ bool KartaLayout::syncSpecialWorkspaceVisibilityState(const PHLMONITOR& visibleM
 
 // Adopt the lane that owns Hyprland's current focused window, dropping a stale
 // empty temporary lane when necessary.
-bool KartaLayout::adoptFocusedLane(const PHLWINDOW& focusedWindow, const PHLMONITOR& fallbackMonitor)
+bool KartaLayout::adoptFocusedLane(const PHLWINDOW& focusedWindow, const PHLMONITOR& fallbackMonitor, bool preserveViewport)
 {
     if (!focusedWindow)
         return false;
@@ -189,13 +196,13 @@ bool KartaLayout::adoptFocusedLane(const PHLWINDOW& focusedWindow, const PHLMONI
     if (currentWindow == focusedWindow)
         return true;
 
-    onWindowFocusChange(focusedWindow);
+    applyWindowFocusChange(focusedWindow, preserveViewport, Desktop::FOCUS_REASON_UNKNOWN);
     return true;
 }
 
 // Pull remembered focus state from this layout's workspace and mirror it into the
 // plugin's active lane/window state.
-void KartaLayout::syncActiveStateFromWorkspaceFocus()
+void KartaLayout::syncActiveStateFromWorkspaceFocus(bool preserveViewport)
 {
     if (handoffState.isWorkspaceFocusSyncSuppressed())
         return;
@@ -220,7 +227,7 @@ void KartaLayout::syncActiveStateFromWorkspaceFocus()
     if (!managed || currentWindow == focusedWindow)
         return;
 
-    if (adoptFocusedLane(focusedWindow, getVisibleKartaMonitor()))
+    if (adoptFocusedLane(focusedWindow, getVisibleKartaMonitor(), preserveViewport))
         spdlog::info("syncActiveStateFromWorkspaceFocus: adopted focused lane karta_ws={} focused_window={}",
                      KartaCore::HyprlandRuntime::workspaceId(workspace),
                      static_cast<const void*>(focusedWindow.get()));
@@ -411,7 +418,7 @@ void KartaLayout::createEphemeralLaneForFocus(Direction direction, const PHLMONI
     persistSnapshot();
 }
 
-void KartaLayout::finalizeLocalFocusMove(Direction direction, Lane *lane) {
+void KartaLayout::finalizeLocalFocusMove(Direction direction, Lane *lane, const char *result, const char *context) {
     if (!lane)
         return;
 
@@ -420,13 +427,14 @@ void KartaLayout::finalizeLocalFocusMove(Direction direction, Lane *lane) {
                  layoutWorkspaceId(),
                  KartaCore::direction_name(direction),
                  static_cast<const void*>(after ? after.get() : nullptr),
-                 "moved");
+                 result ? result : "moved");
 
     // Keep the plugin's active-lane pointer in sync before handing focus back
     // to Hyprland. Command code assumes the model already points at the same
     // lane/window Hyprland is about to focus.
     setActiveLane(lane);
-    focusManagedWindow(after, true, "move_focus_local", true);
+    focusManagedWindow(after, true, context ? context : "move_focus_local", true);
+    persistSnapshot();
 }
 
 // Execute directional focus movement, including lane handoff, monitor handoff,
@@ -439,10 +447,10 @@ void KartaLayout::finalizeLocalFocusMove(Direction direction, Lane *lane) {
 void KartaLayout::moveFocus(Direction direction)
 {
     // Phase 1: snapshot the current lane/window/monitor state before any move.
-    // Both local focus changes and cross-monitor handoff decisions depend on
-    // the same source state, so keep that snapshot stable for the whole route.
+    // Preserve the viewport when syncing workspace focus here so a peeking
+    // pointer-focused stack is not scrolled before the overflow check below.
     if (KartaLayoutInternal::should_sync_workspace_focus_before_move(activeLane ? activeLane->data().get() : nullptr))
-        syncActiveStateFromWorkspaceFocus();
+        syncActiveStateFromWorkspaceFocus(true);
     auto lane = getActiveLane();
     const auto before = lane ? lane->get_active_window() : nullptr;
     const auto activeKartaMonitor = getVisibleKartaMonitor();
@@ -456,6 +464,16 @@ void KartaLayout::moveFocus(Direction direction)
                  static_cast<const void*>(before ? before.get() : nullptr));
     if (lane == nullptr) {
         KartaLayoutInternal::dispatch_builtin_movefocus(direction);
+        return;
+    }
+
+    // If pointer focus activated a stack that still extends off-screen in the
+    // requested lane direction (for example a peeking fullsize window), reveal
+    // that stack first instead of skipping past it to the next neighbor.
+    if (lane->active_stack_overflows_in_direction(direction)) {
+        clearRestoredGeometryState();
+        lane->recalculate_lane_geometry();
+        finalizeLocalFocusMove(direction, lane, "revealed", "move_focus_reveal");
         return;
     }
 
@@ -473,6 +491,7 @@ void KartaLayout::moveFocus(Direction direction)
     case KartaLayoutInternal::NeighborKind::NoOp:
         return;
     case KartaLayoutInternal::NeighborKind::LocalTarget:
+        clearRestoredGeometryState();
         lane->focus_position(next.stackIndex, next.windowIndex);
         finalizeLocalFocusMove(direction, lane);
         return;

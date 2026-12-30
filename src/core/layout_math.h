@@ -46,4 +46,11 @@ LocalRenderInterval rendered_local_interval(double local_pos, double local_size,
 OverviewProjection compute_overview_projection(std::span<const OverviewRect> items,
                                                const Box &visible_box);
 
+// Return true when the active stack extends past the visible viewport along
+// the lane's primary axis in `direction`, so keyboard move_focus can reveal it
+// before advancing to a neighbor.
+bool stack_overflows_viewport_in_direction(double active_start, double active_span,
+                                           double viewport_start, double viewport_span,
+                                           Mode mode, Direction direction);
+
 } // namespace KartaCore
