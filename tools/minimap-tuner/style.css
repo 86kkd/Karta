@@ -88,6 +88,7 @@ kbd {
 
 .monitor-canvas {
   position: relative;
+  flex: 0 0 auto;
   overflow: hidden;
   user-select: none;
   transform-origin: center center;
@@ -762,7 +763,7 @@ kbd {
 }
 
 /* Landscape viewports: sleek floating side drawer on the right */
-@media (min-aspect-ratio: 1 / 1) {
+@media (orientation: landscape) {
   .control-drawer {
     top: 14px;
     right: 14px;
@@ -785,7 +786,7 @@ kbd {
 }
 
 /* Portrait viewports (e.g. DP-2 1440x2560): unobtrusive bottom sheet below centered minimap */
-@media (max-aspect-ratio: 1 / 1) {
+@media (orientation: portrait) {
   .control-drawer {
     left: 16px;
     right: 16px;
@@ -838,7 +839,7 @@ kbd {
   overflow: hidden;
 }
 
-@media (min-aspect-ratio: 1 / 1) {
+@media (orientation: landscape) {
   .drawer-header {
     flex-wrap: wrap;
     row-gap: 8px;
@@ -948,7 +949,7 @@ kbd {
   gap: 7px;
 }
 
-@media (min-aspect-ratio: 1 / 1) {
+@media (orientation: landscape) {
   .metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1027,7 +1028,7 @@ kbd {
   gap: 6px;
 }
 
-@media (min-aspect-ratio: 1 / 1) {
+@media (orientation: landscape) {
   .preset-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1218,7 +1219,7 @@ input[type="range"]::-moz-range-thumb {
   gap: 10px 12px;
 }
 
-@media (max-aspect-ratio: 1 / 1) {
+@media (orientation: portrait) {
   .advanced-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }

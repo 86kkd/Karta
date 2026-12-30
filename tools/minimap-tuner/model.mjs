@@ -1050,10 +1050,7 @@ export function computeMinimapLayout({
   if (mode === 'OverviewCompact') {
     return placeGrid(grid, area, 'OverviewCompact', config, { forcePortrait });
   }
-  if (effectiveWeight < 1.0 && effectiveWeight > 0.0) {
-    return layoutOverview(grid, area, effectiveWeight, config, { forcePortrait });
-  }
-  return placeGrid(grid, area, 'OverviewFocused', config, { forcePortrait });
+  return layoutOverview(grid, area, effectiveWeight, config, { forcePortrait });
 }
 
 function attachMetrics(map) {

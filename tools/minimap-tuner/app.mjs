@@ -279,7 +279,7 @@ function windowThumbnailSvg(theme) {
 
 /* ==================== Backdrop Renderer ==================== */
 function renderBackdrop(backdropId, area) {
-  const key = `${backdropId}:${area.w > area.h ? 'land' : 'port'}`;
+  const key = `${backdropId}:${Math.round(area.w)}x${Math.round(area.h)}`;
   if (lastBackdropRendered === key) return;
   lastBackdropRendered = key;
 
@@ -642,9 +642,8 @@ function applyStageTransform(area) {
   canvas.style.height = `${area.h}px`;
 
   if (state.preview.stageMode === 'sim') {
-    const frame = $('viewport-frame');
-    const style = getComputedStyle(frame);
-    const padR = parseFloat(style.paddingRight) || 0;
+    const isLandscapeViewport = window.innerWidth > window.innerHeight;
+    const padR = state.drawerOpen && isLandscapeViewport ? 436 : 0;
     const availW = Math.max(240, window.innerWidth - padR - 48);
     const availH = Math.max(240, window.innerHeight - 64);
     const zoom = Math.min(availW / area.w, availH / area.h, 1.0);

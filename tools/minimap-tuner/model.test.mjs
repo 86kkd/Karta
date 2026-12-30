@@ -170,6 +170,25 @@ test('layoutOverview interpolates smoothly between compact and focused', () => {
   assertNear(mid.panel.h, (docked.panel.h + focused.panel.h) * 0.5, 1e-9);
   assertNear(mid.cells[0].box.w, (docked.cells[0].box.w + focused.cells[0].box.w) * 0.5, 1e-9);
   assertNear(mid.cells[0].previewBox.h, (docked.cells[0].previewBox.h + focused.cells[0].previewBox.h) * 0.5, 1e-9);
+
+  // computeMinimapLayout with OverviewFocused + focusWeight=0 must dock to OverviewCompact without jumping to center
+  const compactViaMode = computeMinimapLayout({
+    gridId: 'grid-4x3',
+    area,
+    mode: 'OverviewCompact',
+    config: DEFAULT_CONFIG,
+  });
+  const compactViaZeroWeight = computeMinimapLayout({
+    gridId: 'grid-4x3',
+    area,
+    mode: 'OverviewFocused',
+    focusWeight: 0.0,
+    config: DEFAULT_CONFIG,
+  });
+  assertNear(compactViaZeroWeight.panel.x, compactViaMode.panel.x, 1e-9);
+  assertNear(compactViaZeroWeight.panel.y, compactViaMode.panel.y, 1e-9);
+  assertNear(compactViaZeroWeight.panel.w, compactViaMode.panel.w, 1e-9);
+  assertNear(compactViaZeroWeight.panel.h, compactViaMode.panel.h, 1e-9);
 });
 
 test('all presets and grid presets stay strictly inside workarea bounds', () => {
