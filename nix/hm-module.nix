@@ -56,6 +56,7 @@ let
       "  enable_tab_and_wheel = ${luaBool cfg.preset.enableTabAndWheel},"
       "  enable_session_binds = ${luaBool cfg.preset.enableSessionBinds},"
       "  session_bin = ${luaString sessionBin},"
+      "  session_prompt_ui = ${luaString cfg.sessionRestore.promptUi},"
       "  layout_guard = ${luaBool cfg.preset.layoutGuard},"
       "  unbind_conflicts = ${luaBool cfg.preset.unbindConflicts},"
       "})"

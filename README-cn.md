@@ -321,7 +321,7 @@ hyprctl getoption general:layout
 - **为什么我新建的空白工作区切走之后不见了？**
   这是刻意设计的防杂乱机制：新建的空白 Karta 初始为临时页（地图上显示虚线与 `*`），只要在里面打开或移入任意窗口就会转正保留；如果保持空白就切走（或后续关闭了其中最后一个窗口并离开），Karta 会自动回收空页并紧凑排列剩余页面。
 - **为什么 `./scripts/karta-try` 默认用 `Ctrl + Alt` 而不是 `Super`？**
-  在嵌套 Hyprland 窗口里，外层宿主机仍会拦截 `Super`。`karta-try` 默认使用 `Ctrl + Alt` 避免冲突；如需在沙盒内使用 `Super`，传入 `--mod SUPER` 即可。
+  在嵌套 Hyprland 窗口里，外层宿主机仍会拦截 `Super`。`karta-try` 默认使用 `Ctrl + Alt`（并始终同时绑定方向键，避免宿主机 `Ctrl + Alt + L` 锁屏冲突）；如需切换修饰键，传入 `--mod ALT` 或 `--mod SUPER` 即可。
 - **如何让 Firefox 多个窗口在重启后精准回到各自的 Karta？**
   在 Firefox 的 **Settings → General → Startup** 勾选 **「Open previous windows and tabs / 打开先前的窗口和标签页」**（`browser.startup.page = 3`）。重启后 Firefox 会自动还原全部窗口和标签页，`karta-session` 则在页面标题加载完成后将它们自动重排归位。
 - **为什么旧教程里的 `karta:movefocus` 不生效？**

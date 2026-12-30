@@ -228,6 +228,7 @@ hl = {
     monitor = noop,
     env = noop,
     config = noop,
+    window_rule = noop,
     get_config = function() return "karta" end,
     curve = noop,
     animation = noop,
@@ -236,6 +237,7 @@ hl = {
     on = noop,
     exec_cmd = noop,
     dispatch = noop,
+    notification = { create = noop },
     dsp = {
         exec_cmd = dsp("exec_cmd"),
         exit = dsp("exit"),

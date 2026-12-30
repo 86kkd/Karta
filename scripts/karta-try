@@ -24,10 +24,11 @@ Options:
   --monitors MODE        single | dual (default: single)
                          `dual` creates landscape (auto row) + portrait (auto col)
                          virtual outputs to showcase synced 2D Karta workspaces
-  --nav STYLE            hjkl | arrows (default: hjkl)
-  --mod KEY              CTRL_ALT | SUPER (default: CTRL_ALT)
+  --nav STYLE            hjkl | arrows (default: hjkl; arrows also work as aliases)
+  --mod KEY              CTRL_ALT | ALT | SUPER (default: CTRL_ALT)
                          Defaults to CTRL + ALT inside nested sessions so chords
                          do not collide with your outer desktop's SUPER bindings
+                         (use ALT if your outer desktop grabs Ctrl+Alt+L to lock)
   --terminal APP         auto | kitty | alacritty | foot | ghostty (default: auto)
   --size WxH             Nested window canvas size (default: 1440x900)
   --no-tour              Skip auto-opening the walkthrough and demo windows
@@ -124,7 +125,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --mod)
-            [[ $# -ge 2 ]] || die "--mod requires CTRL_ALT or SUPER"
+            [[ $# -ge 2 ]] || die "--mod requires CTRL_ALT, ALT, or SUPER"
             MOD_CHOICE="$2"
             shift 2
             ;;
@@ -192,6 +193,16 @@ case "$MOD_NORM" in
         EXIT_LABEL="Ctrl+Alt+Shift+Q"
         TERM_LABEL="Ctrl+Alt+Return"
         ;;
+    ALT)
+        MOD_CHOICE="ALT"
+        MOD_LUA="ALT"
+        MOD_LABEL="Alt"
+        MOVE_LABEL="Alt+Shift"
+        SWAP_LABEL="Alt+Super"
+        MON_LABEL="Alt+Ctrl"
+        EXIT_LABEL="Alt+Shift+Q"
+        TERM_LABEL="Alt+Return"
+        ;;
     SUPER)
         MOD_CHOICE="SUPER"
         MOD_LUA="SUPER"
@@ -203,7 +214,7 @@ case "$MOD_NORM" in
         TERM_LABEL="Super+Return"
         ;;
     *)
-        die "invalid --mod value '$MOD_CHOICE' (expected: CTRL_ALT or SUPER)"
+        die "invalid --mod value '$MOD_CHOICE' (expected: CTRL_ALT, ALT, or SUPER)"
         ;;
 esac
 
@@ -428,7 +439,7 @@ terminal_inline_cmd() {
     local body="$2"
     case "$RESOLVED_TERMINAL" in
         kitty)
-            printf 'kitty --title %s sh -c %s' \
+            printf 'kitty -o remember_window_size=no --title %s sh -c %s' \
                 "$(shell_quote "$title")" \
                 "$(shell_quote "$body")"
             ;;
@@ -489,14 +500,16 @@ EOF
     cat <<EOF
 
 -- Dark-aurora theme + Karta layout defaults
-hl.config({
+local _karta_cfg = {
   general = {
     layout = "karta",
     gaps_in = 8,
     gaps_out = 14,
     border_size = 3,
-    ["col.active_border"] = "rgb(89b4fa)",
-    ["col.inactive_border"] = "rgb(45475a)",
+    col = {
+      active_border = "rgb(89b4fa)",
+      inactive_border = "rgb(45475a)",
+    },
   },
   decoration = {
     rounding = 12,
@@ -518,20 +531,31 @@ hl.config({
     force_default_wallpaper = 0,
     background_color = "rgb(0d101b)",
   },
-  plugin = {
+}
+if hl.plugin and hl.plugin.karta then
+  _karta_cfg.plugin = {
     karta = {
       column_default_width = "2",
       focus_wrap = 0,
       karta_map = 1,
     },
-  },
+  }
+end
+hl.config(_karta_cfg)
+
+-- Ignore client maximize requests (e.g. kitty remember_window_size) so demo
+-- windows never open maximized and block Karta layout dispatchers.
+hl.window_rule({
+  name = "suppress-maximize-events",
+  match = { class = ".*" },
+  suppress_event = "maximize",
 })
 
 hl.curve("smooth", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })
-hl.animation({ leaf = "windows", enabled = 1, speed = 5, bezier = "smooth", style = "slide" })
-hl.animation({ leaf = "windowsMove", enabled = 1, speed = 5, bezier = "smooth", style = "slide" })
-hl.animation({ leaf = "workspaces", enabled = 1, speed = 5, bezier = "smooth", style = "slide" })
-hl.animation({ leaf = "fade", enabled = 1, speed = 4, bezier = "smooth" })
+hl.animation({ leaf = "windows", enabled = true, speed = 5, bezier = "smooth", style = "slide" })
+hl.animation({ leaf = "windowsMove", enabled = true, speed = 5, bezier = "smooth", style = "slide" })
+hl.animation({ leaf = "workspaces", enabled = true, speed = 5, bezier = "smooth", style = "slide" })
+hl.animation({ leaf = "fade", enabled = true, speed = 4, bezier = "smooth" })
 
 EOF
 
@@ -539,7 +563,7 @@ EOF
         cat <<EOF
 -- Load portable Karta preset (mod = ${MOD_LUA}, nav = ${NAV})
 local karta_preset = dofile($(lua_quote "$PRESET_PATH"))
-karta_preset.setup({
+local karta_res = karta_preset.setup({
   mod = $(lua_quote "$MOD_LUA"),
   nav = $(lua_quote "$NAV"),
   spaces = "nm",
@@ -554,10 +578,30 @@ karta_preset.setup({
   unbind_conflicts = true,
 })
 EOF
-    else
-        local nav_lua move_mod_lua swap_mod_lua mon_mod_lua
         if [[ "$NAV" == "hjkl" ]]; then
-            nav_lua='{ { "H", "l" }, { "J", "d" }, { "K", "u" }, { "L", "r" } }'
+            cat <<'EOF'
+-- Always alias arrow keys alongside HJKL so nested scrolling works even if the
+-- outer desktop intercepts Ctrl+Alt+L (screen lock).
+local _m = karta_res.modifiers
+for _, spec in ipairs({ { "LEFT", "l" }, { "DOWN", "d" }, { "UP", "u" }, { "RIGHT", "r" } }) do
+  local key, dir = spec[1], spec[2]
+  hl.unbind(_m.base .. " + " .. key)
+  hl.bind(_m.base .. " + " .. key, function() hl.plugin.karta.move_focus(dir) end, { description = "focus window " .. dir .. " (karta arrows)" })
+  hl.unbind(_m.move .. " + " .. key)
+  hl.bind(_m.move .. " + " .. key, function() hl.plugin.karta.move_window(dir) end, { description = "move window " .. dir .. " (karta arrows)" })
+  hl.unbind(_m.swap .. " + " .. key)
+  hl.bind(_m.swap .. " + " .. key, function() hl.plugin.karta.swap_window(dir) end, { description = "swap window " .. dir .. " (karta arrows)" })
+  hl.unbind(_m.monitor .. " + " .. key)
+  hl.bind(_m.monitor .. " + " .. key, function() hl.plugin.karta.focus_monitor(dir) end, { description = "focus monitor " .. dir .. " (karta arrows)" })
+  hl.unbind(_m.monitor_move .. " + " .. key)
+  hl.bind(_m.monitor_move .. " + " .. key, function() hl.plugin.karta.move_window_to_monitor(dir) end, { description = "move window to monitor " .. dir .. " (karta arrows)" })
+end
+EOF
+        fi
+    else
+        local nav_lua move_mod_lua swap_mod_lua mon_mod_lua mon_move_mod_lua
+        if [[ "$NAV" == "hjkl" ]]; then
+            nav_lua='{ { "H", "l" }, { "J", "d" }, { "K", "u" }, { "L", "r" }, { "LEFT", "l" }, { "DOWN", "d" }, { "UP", "u" }, { "RIGHT", "r" } }'
         else
             nav_lua='{ { "LEFT", "l" }, { "DOWN", "d" }, { "UP", "u" }, { "RIGHT", "r" } }'
         fi
@@ -566,6 +610,11 @@ EOF
             swap_mod_lua="ALT + SHIFT"
             mon_mod_lua="CTRL + ALT + SUPER"
             mon_move_mod_lua="CTRL + ALT + SUPER + SHIFT"
+        elif [[ "$MOD_CHOICE" == "ALT" ]]; then
+            move_mod_lua="ALT + SHIFT"
+            swap_mod_lua="ALT + SUPER"
+            mon_mod_lua="ALT + CTRL"
+            mon_move_mod_lua="ALT + CTRL + SHIFT"
         else
             move_mod_lua="SUPER + ALT"
             swap_mod_lua="SUPER + SHIFT"
@@ -594,6 +643,10 @@ hl.bind($(lua_quote "$MOD_LUA") .. " + tab", function() hl.plugin.karta.switch_w
 hl.bind($(lua_quote "$MOD_LUA") .. " + SHIFT + tab", function() hl.plugin.karta.switch_workspace("l") end)
 hl.bind($(lua_quote "$MOD_LUA") .. " + mouse_down", function() hl.plugin.karta.switch_workspace("r") end)
 hl.bind($(lua_quote "$MOD_LUA") .. " + mouse_up", function() hl.plugin.karta.switch_workspace("l") end)
+for number = 1, 10 do
+  local target = tostring(number)
+  hl.bind($(lua_quote "$MOD_LUA") .. " + code:" .. tostring(number + 9), function() hl.plugin.karta.switch_workspace(target) end)
+end
 EOF
     fi
 
@@ -664,6 +717,7 @@ write_sandbox_assets() {
     cat >"$run_dir/kitty.conf" <<'EOF'
 font_size 11.0
 window_padding_width 14
+remember_window_size no
 background #181825
 foreground #cdd6f4
 background_opacity 0.96
@@ -687,8 +741,12 @@ render_guide() {
     printf '\033[1;38;5;117m  TRY THESE 5 QUICK ACTIONS:\033[0m\n\n'
 
     printf '  \033[1;38;5;111m[1] Scroll the Lane\033[0m\n'
-    printf '      \033[1;38;5;222m%s + %s\033[0m  → glide between windows without shrinking them\n\n' \
+    printf '      \033[1;38;5;222m%s + %s\033[0m  → glide between windows without shrinking them\n' \
         $(shell_quote "$MOD_LABEL") $(shell_quote "$NAV_LR")
+    if [[ $(shell_quote "$NAV") == "hjkl" ]]; then
+        printf '      \033[38;5;245m(Arrow keys also work — handy if your outer desktop grabs Ctrl+Alt+L to lock)\033[0m\n'
+    fi
+    printf '\n'
 
     printf '  \033[1;38;5;183m[2] Stack 3 Windows into Fanned Cards\033[0m\n'
     printf '      Focus Card 2, press \033[1;38;5;222m%s + %s\033[0m (joins Stack 1).\n' \
@@ -820,21 +878,64 @@ EOF
 hyprctl eval "hl.dispatch(hl.dsp.focus({ monitor = 'WAYLAND-2' }))" >/dev/null 2>&1 || true
 sleep 0.15
 $cmd_c4 >/dev/null 2>&1 &
-sleep 0.25
-hyprctl eval "hl.dispatch(hl.dsp.focus({ monitor = 'WAYLAND-1' }))" >/dev/null 2>&1 || true
+for _ in \$(seq 1 30); do
+    if hyprctl clients 2>/dev/null | grep -Fq "Karta Demo · Card 4"; then
+        break
+    fi
+    sleep 0.1
+done
+hyprctl eval "hl.dispatch(hl.dsp.focus({ monitor = 'WAYLAND-1' })); hl.dispatch(hl.dsp.focus({ window = 'title:^Karta Guided Tour$' }))" >/dev/null 2>&1 || true
 EOF
         else
             cat >>"$run_dir/start-tour.sh" <<EOF
 $cmd_c4 >/dev/null 2>&1 &
-sleep 0.25
-hyprctl eval "hl.plugin.karta.move_focus('l')" >/dev/null 2>&1 || true
-hyprctl eval "hl.plugin.karta.move_focus('l')" >/dev/null 2>&1 || true
-hyprctl eval "hl.plugin.karta.move_focus('l')" >/dev/null 2>&1 || true
+for _ in \$(seq 1 30); do
+    if hyprctl clients 2>/dev/null | grep -Fq "Karta Demo · Card 4"; then
+        break
+    fi
+    sleep 0.1
+done
+hyprctl eval "hl.dispatch(hl.dsp.focus({ window = 'title:^Karta Guided Tour$' }))" >/dev/null 2>&1 || true
 EOF
         fi
     fi
 
     chmod +x "$run_dir/start-tour.sh"
+}
+
+warn_outer_bind_collisions() {
+    [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || return 0
+    command -v hyprctl >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+
+    local expected_mask=12
+    case "$MOD_CHOICE" in
+        CTRL_ALT) expected_mask=12 ;;
+        ALT)      expected_mask=8 ;;
+        SUPER)    expected_mask=64 ;;
+    esac
+
+    local collisions
+    collisions="$(
+        hyprctl binds -j 2>/dev/null | jq -r --argjson mask "$expected_mask" --arg nav "$NAV" '
+            (if $nav == "hjkl" then ["H","J","K","L"] else ["LEFT","DOWN","UP","RIGHT"] end)
+            + ["N","M","COMMA","PERIOD","I","F","ESCAPE","RETURN"] as $keys
+            | .[]
+            | select((.modmask // 0) == $mask)
+            | select(((.key // "") | ascii_upcase) as $k | ($keys | index($k)) != null)
+            | "\(.key)\(if (.description // "") != "" then " (" + .description + ")" else "" end)"
+        ' 2>/dev/null | sort -u || true
+    )"
+    if [[ -n "$collisions" ]]; then
+        local joined
+        joined="$(printf '%s\n' "$collisions" | paste -sd ', ' -)"
+        printf '  Warning:  outer Hyprland intercepts %s + [%s]\n' "$MOD_LABEL" "$joined"
+        if [[ "$NAV" == "hjkl" ]]; then
+            printf '  Tip:      Arrow keys (%s + Arrows) are also bound, or pass --mod ALT to avoid collisions.\n' "$MOD_LABEL"
+        else
+            printf '  Tip:      Pass --mod ALT (or --mod CTRL_ALT) to avoid outer Hyprland collisions.\n'
+        fi
+    fi
 }
 
 arrange_outer_hyprland_windows() {
@@ -861,7 +962,7 @@ arrange_outer_hyprland_windows() {
             read -r outer_x outer_y outer_w outer_h < <(
                 hyprctl monitors -j 2>/dev/null | jq -r '
                     (map(select(.focused == true)) | .[0]) // .[0]
-                    | "\(.x // 0) \(.y // 0) \(.width // 1920) \(.height // 1080)"
+                    | "\(.x // 0) \(.y // 0) \(((.width // 1920) / (.scale // 1)) | floor) \(((.height // 1080) / (.scale // 1)) | floor)"
                 ' 2>/dev/null || printf '0 0 1920 1080\n'
             )
             local pair_gap=20
@@ -872,21 +973,33 @@ arrange_outer_hyprland_windows() {
             (( land_y < outer_y + 16 )) && land_y=$(( outer_y + 16 ))
             local port_y=$(( outer_y + (outer_h - PORTRAIT_H) / 2 ))
             (( port_y < outer_y + 16 )) && port_y=$(( outer_y + 16 ))
+            local single_x=$(( outer_x + (outer_w - WIN_WIDTH) / 2 ))
+            (( single_x < outer_x + 16 )) && single_x=$(( outer_x + 16 ))
+            local single_y=$(( outer_y + (outer_h - WIN_HEIGHT) / 2 ))
+            (( single_y < outer_y + 16 )) && single_y=$(( outer_y + 16 ))
 
-            local entry addr title
+            local entry addr title primary_addr=""
             for entry in "${matched[@]}"; do
                 addr="${entry%%|*}"
                 title="${entry#*|}"
                 if [[ "$MONITORS" == "dual" ]]; then
                     if [[ "$title" == *"WAYLAND-1"* ]]; then
+                        primary_addr="$addr"
                         hyprctl eval "hl.dispatch(hl.dsp.window.float({ window = 'address:${addr}', action = 'set' })); hl.dispatch(hl.dsp.window.resize({ window = 'address:${addr}', x = ${LANDSCAPE_W}, y = ${LANDSCAPE_H}, relative = false })); hl.dispatch(hl.dsp.window.move({ window = 'address:${addr}', x = ${pair_x}, y = ${land_y}, relative = false }))" >/dev/null 2>&1 || true
                     elif [[ "$title" == *"WAYLAND-2"* ]]; then
                         hyprctl eval "hl.dispatch(hl.dsp.window.float({ window = 'address:${addr}', action = 'set' })); hl.dispatch(hl.dsp.window.resize({ window = 'address:${addr}', x = ${PORTRAIT_W}, y = ${PORTRAIT_H}, relative = false })); hl.dispatch(hl.dsp.window.move({ window = 'address:${addr}', x = $(( pair_x + LANDSCAPE_W + pair_gap )), y = ${port_y}, relative = false }))" >/dev/null 2>&1 || true
                     fi
                 else
-                    hyprctl eval "hl.dispatch(hl.dsp.window.float({ window = 'address:${addr}', action = 'set' })); hl.dispatch(hl.dsp.window.resize({ window = 'address:${addr}', x = ${WIN_WIDTH}, y = ${WIN_HEIGHT}, relative = false })); hl.dispatch(hl.dsp.window.center())" >/dev/null 2>&1 || true
+                    primary_addr="$addr"
+                    hyprctl eval "hl.dispatch(hl.dsp.window.float({ window = 'address:${addr}', action = 'set' })); hl.dispatch(hl.dsp.window.resize({ window = 'address:${addr}', x = ${WIN_WIDTH}, y = ${WIN_HEIGHT}, relative = false })); hl.dispatch(hl.dsp.window.move({ window = 'address:${addr}', x = ${single_x}, y = ${single_y}, relative = false }))" >/dev/null 2>&1 || true
                 fi
             done
+            # Floating the nested compositor removes it from outer tiling, which can
+            # shift outer focus back to the launching terminal. Refocus the sandbox
+            # window explicitly so keyboard shortcuts immediately reach nested Hyprland.
+            if [[ -n "$primary_addr" ]]; then
+                hyprctl eval "hl.dispatch(hl.dsp.focus({ window = 'address:${primary_addr}' })); hl.dispatch(hl.dsp.window.bring_to_top())" >/dev/null 2>&1 || true
+            fi
             return 0
         fi
         sleep 0.25
@@ -948,11 +1061,14 @@ else
 fi
 printf '  Nav:      %s (%s)\n' "$NAV" "$NAV_ALL"
 if [[ "$MOD_CHOICE" == "CTRL_ALT" ]]; then
-    printf '  Modifier: CTRL + ALT (default in nested sessions to avoid outer SUPER collisions; pass --mod SUPER to override)\n'
+    printf '  Modifier: CTRL + ALT (default in nested sessions to avoid outer SUPER collisions; pass --mod ALT or --mod SUPER to override)\n'
+elif [[ "$MOD_CHOICE" == "ALT" ]]; then
+    printf '  Modifier: ALT (avoids outer SUPER and Ctrl+Alt+L collisions)\n'
 else
-    printf '  Modifier: SUPER (note: outer Hyprland SUPER bindings may intercept chords; pass --mod CTRL_ALT to avoid collisions)\n'
+    printf '  Modifier: SUPER (note: outer Hyprland SUPER bindings may intercept chords; pass --mod CTRL_ALT or --mod ALT to avoid collisions)\n'
 fi
 printf '  Terminal: %s | Exit: %s\n' "$RESOLVED_TERMINAL" "$EXIT_LABEL"
+warn_outer_bind_collisions
 
 arrange_outer_hyprland_windows "$CONFIG_PATH" &
 ARRANGER_PID=$!

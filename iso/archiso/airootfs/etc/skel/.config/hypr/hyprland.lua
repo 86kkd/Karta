@@ -48,7 +48,7 @@ hl.env("HYPRCURSOR_SIZE", "24")
 -----------------------
 
 -- Dark-Aurora Catppuccin-inspired palette matching Karta's showcase identity.
-hl.config({
+local live_config = {
     general = {
         layout = "karta",
         gaps_in = 8,
@@ -95,7 +95,9 @@ hl.config({
     },
 
     cursor = {
-        no_hardware_cursors = in_vm or swrender,
+        -- Use 1 (disable HW cursors) in VM/swrender, or 2 (Hyprland auto) on bare metal
+        -- so NVIDIA GPUs do not crash forcing hardware cursors (0/false).
+        no_hardware_cursors = (in_vm or swrender) and 1 or 2,
         inactive_timeout = 5,
     },
 
@@ -105,14 +107,26 @@ hl.config({
         force_default_wallpaper = 0,
         background_color = "rgb(0d101b)",
     },
+}
 
-    plugin = {
+if hl.plugin and hl.plugin.karta then
+    live_config.plugin = {
         karta = {
             column_default_width = "2",
             focus_wrap = 0,
             karta_map = 1,
         },
-    },
+    }
+end
+
+hl.config(live_config)
+
+-- Suppress client maximize requests so tiled apps never enter native maximize
+-- (fullscreen: 1) and block Karta layout dispatchers.
+hl.window_rule({
+    name = "suppress-maximize-events",
+    match = { class = ".*" },
+    suppress_event = "maximize",
 })
 
 hl.curve("smooth", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })

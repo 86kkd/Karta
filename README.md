@@ -321,7 +321,7 @@ Save your work before updating: replacing a layout plugin reloads it and may rep
 - **Why did my new empty workspace disappear when I switched away?**
   That's by design! Newly created kartas stay temporary (marked with `*` on the Karta Map) until at least one window is opened or moved into them. Empty kartas are automatically recycled when you leave, keeping your 2D map tidy.
 - **Why does `./scripts/karta-try` use `Ctrl + Alt` instead of `Super`?**
-  Inside a nested Hyprland window, your outer compositor still grabs `Super`. `karta-try` defaults to `Ctrl + Alt` so both sessions stay usable; pass `--mod SUPER` if you want `Super` inside the sandbox.
+  Inside a nested Hyprland window, your outer compositor still grabs `Super`. `karta-try` defaults to `Ctrl + Alt` (and always aliases arrow keys alongside `H/J/K/L` in case your outer desktop binds `Ctrl + Alt + L` to lock screen); pass `--mod ALT` or `--mod SUPER` to switch modifiers.
 - **How do I get Firefox multi-window restore to work across reboots?**
   Enable **Settings → General → Startup → Open previous windows and tabs** (`browser.startup.page = 3`) in Firefox. On restore, Firefox reopens its windows and `karta-session` sorts them back to their saved kartas and card stacks once page titles settle.
 - **Why aren't `karta:movefocus` dispatchers working?**

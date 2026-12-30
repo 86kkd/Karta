@@ -43,6 +43,7 @@ local state = {
   loaded_plugins = {},
   monitors = {},
   configs = {},
+  window_rules = {},
   curves = {},
   animations = {},
   bindings = {},
@@ -73,6 +74,9 @@ hl = {
     if tbl and tbl.general and tbl.general.layout then
       state.layout = tbl.general.layout
     end
+  end,
+  window_rule = function(spec)
+    state.window_rules[#state.window_rules + 1] = spec
   end,
   get_config = function(key)
     if key == "general.layout" then
@@ -129,9 +133,19 @@ chunk()
 assert(#state.loaded_plugins == 1, "expected exactly 1 hl.plugin.load call")
 assert(state.layout == "karta", "expected general.layout = 'karta'")
 assert(#state.configs >= 1, "expected hl.config to be called")
-assert(state.configs[1].general["col.active_border"] ~= nil, "expected dark-aurora active border")
+assert(state.configs[1].general.col ~= nil and state.configs[1].general.col.active_border ~= nil, "expected dark-aurora active border")
 assert(state.configs[1].plugin.karta.column_default_width == "2", "expected karta plugin config")
 assert(#state.curves >= 1 and #state.animations >= 1, "expected animation curves & leaves")
+for _, anim in ipairs(state.animations) do
+  assert(type(anim.enabled) == "boolean", "animation.enabled must be boolean")
+end
+local has_suppress_max = false
+for _, rule in ipairs(state.window_rules) do
+  if rule.suppress_event == "maximize" then
+    has_suppress_max = true
+  end
+end
+assert(has_suppress_max, "expected suppress-maximize-events window rule")
 
 -- 3. Verify monitor definitions
 local by_output = {}
@@ -177,11 +191,23 @@ end
 
 -- 5. Exercise core bindings (nav, stack move, swap, 2D karta, overview, fullscreen, terminal, exit)
 local left_key = expected_nav == "arrows" and "LEFT" or "H"
-local move_mod = expected_mod == "CTRL + ALT" and "CTRL + ALT + SHIFT" or "SUPER + ALT"
-local swap_mod = expected_mod == "CTRL + ALT" and "ALT + SHIFT" or "SUPER + SHIFT"
+local move_mod = expected_mod == "CTRL + ALT" and "CTRL + ALT + SHIFT"
+  or (expected_mod == "ALT" and "ALT + SHIFT" or "SUPER + ALT")
+local swap_mod = expected_mod == "CTRL + ALT" and "ALT + SHIFT"
+  or (expected_mod == "ALT" and "ALT + SUPER" or "SUPER + SHIFT")
 
 press(expected_mod .. " + " .. left_key)
 assert(#state.calls == 1 and state.calls[1].name == "move_focus" and state.calls[1].args == "l")
+
+if expected_nav == "hjkl" then
+  -- Arrow keys must also work as aliases alongside HJKL.
+  press(expected_mod .. " + LEFT")
+  assert(#state.calls == 1 and state.calls[1].name == "move_focus" and state.calls[1].args == "l")
+  press(expected_mod .. " + RIGHT")
+  assert(#state.calls == 1 and state.calls[1].name == "move_focus" and state.calls[1].args == "r")
+  press(move_mod .. " + LEFT")
+  assert(#state.calls == 1 and state.calls[1].name == "move_window" and state.calls[1].args == "l")
+end
 
 press(move_mod .. " + " .. left_key)
 assert(#state.calls == 1 and state.calls[1].name == "move_window" and state.calls[1].args == "l")
@@ -349,6 +375,8 @@ class KartaTryTests(unittest.TestCase):
         combos = [
             ("single", "hjkl", "CTRL_ALT", "CTRL + ALT", "1440x900", True, "kitty"),
             ("dual", "hjkl", "CTRL_ALT", "CTRL + ALT", "1440x900", True, "kitty"),
+            ("single", "hjkl", "ALT", "ALT", "1440x900", True, "kitty"),
+            ("dual", "arrows", "ALT", "ALT", "1440x900", True, "foot"),
             ("single", "arrows", "SUPER", "SUPER", "1280x800", True, "alacritty"),
             ("dual", "arrows", "SUPER", "SUPER", "1600x900", True, "foot"),
             ("single", "hjkl", "CTRL_ALT", "CTRL + ALT", "1440x900", False, "ghostty"),
@@ -535,6 +563,10 @@ guide_out = subprocess.run(
 for marker in ("Scroll", "Stack 3", "Expand", "2D", "Overview", "Ctrl+Alt"):
     assert marker in guide_out, f"missing {marker!r} in tour guide output"
 
+# Verify kitty.conf disables remember_window_size so kitty never starts maximized.
+kitty_conf = (run_dir / "kitty.conf").read_text(encoding="utf-8")
+assert "remember_window_size no" in kitty_conf, "kitty.conf must set remember_window_size no"
+
 # Validate generated live hyprland.lua syntax and execution against mock hl.
 lua_text = cfg.read_text(encoding="utf-8")
 lua_env = dict(os.environ, KARTA_CFG=str(cfg))
@@ -548,17 +580,17 @@ subprocess.run(
         "lua5.4",
         "-e",
         (
-            "local loaded, bound, started = {}, {}, {} "
+            "local loaded, bound, started, wrules = {}, {}, {}, {} "
             "hl = { "
             "  plugin = { load = function(p) loaded[#loaded+1]=p end, karta = setmetatable({}, {__index=function() return function() end end}) }, "
-            "  monitor = function() end, config = function() end, curve = function() end, animation = function() end, "
+            "  monitor = function() end, config = function() end, window_rule = function(r) wrules[#wrules+1]=r end, curve = function() end, animation = function() end, "
             "  unbind = function() end, bind = function(k, fn) bound[k]=fn end, "
             "  on = function(ev, fn) if ev=='hyprland.start' then started[#started+1]=fn end end, "
             "  exec_cmd = function(c) started.last_cmd = c end, dispatch = function() end, "
             "  dsp = { exit = function() return {} end }, "
             "} "
             "assert(loadfile(os.getenv('KARTA_CFG')))() "
-            "assert(#loaded == 1 and #started == 1) "
+            "assert(#loaded == 1 and #started == 1 and #wrules >= 1) "
             "started[1]() "
             "assert(started.last_cmd and started.last_cmd:find('start-tour.sh', 1, true))"
         ),
@@ -603,6 +635,72 @@ pathlib.Path(__REPORT_FILE__).write_text(
                 f"mktemp run_dir {report['run_dir']} was not cleaned up on exit",
             )
             self.assertFalse((fake_home / ".config" / "hypr").exists())
+
+    def test_real_hyprland_verify_config_when_available(self) -> None:
+        import shutil
+
+        if not shutil.which("Hyprland"):
+            self.skipTest("Hyprland binary not installed in test environment")
+
+        cases = [
+            ["--dump-config", "--monitors", "single", "--nav", "hjkl", "--mod", "CTRL_ALT"],
+            ["--dump-config", "--monitors", "dual", "--nav", "arrows", "--mod", "SUPER"],
+            ["--dump-config", "--monitors", "single", "--nav", "hjkl", "--mod", "ALT"],
+        ]
+        with tempfile.TemporaryDirectory(prefix="karta-hv-") as tmp:
+            tmp_path = Path(tmp)
+            xdg = tmp_path / "x"
+            xdg.mkdir(mode=0o700)
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = str(xdg)
+            env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+
+            for idx, argv in enumerate(cases):
+                with self.subTest(argv=argv):
+                    dumped = self.run_cli(argv)
+                    self.assertEqual(dumped.returncode, 0, dumped.stderr)
+                    cfg = tmp_path / f"case_{idx}.lua"
+                    cfg.write_text(dumped.stdout, encoding="utf-8")
+                    res = subprocess.run(
+                        ["Hyprland", "--verify-config", "-c", str(cfg)],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        res.returncode,
+                        0,
+                        f"Hyprland --verify-config failed for {argv}:\n{res.stdout}\n{res.stderr}",
+                    )
+                    self.assertIn("config ok", res.stdout)
+
+            # Also verify minimal preset configs directly against real Hyprland.
+            preset_path = (REPO_ROOT / "examples" / "karta-preset.lua").as_posix()
+            for name, body in (
+                ("default", f'local k = dofile("{preset_path}")\nk.setup()\n'),
+                ("ctrl_alt", f'local k = dofile("{preset_path}")\nk.setup({{ mod = "CTRL + ALT" }})\n'),
+                ("arrows", f'local k = dofile("{preset_path}")\nk.setup({{ nav = "arrows" }})\n'),
+                ("layout_guard_karta", f'hl.config({{ general = {{ layout = "karta" }} }})\nlocal k = dofile("{preset_path}")\nk.setup({{ layout_guard = true }})\n'),
+                ("layout_guard_dwindle", f'hl.config({{ general = {{ layout = "dwindle" }} }})\nlocal k = dofile("{preset_path}")\nk.setup({{ layout_guard = true }})\n'),
+                ("session_binds", f'local k = dofile("{preset_path}")\nk.setup({{ enable_session_binds = true }})\n'),
+            ):
+                with self.subTest(preset=name):
+                    cfg = tmp_path / f"preset_{name}.lua"
+                    cfg.write_text(body, encoding="utf-8")
+                    res = subprocess.run(
+                        ["Hyprland", "--verify-config", "-c", str(cfg)],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        res.returncode,
+                        0,
+                        f"Hyprland --verify-config failed for preset {name}:\n{res.stdout}\n{res.stderr}",
+                    )
+                    self.assertIn("config ok", res.stdout)
 
 
 if __name__ == "__main__":

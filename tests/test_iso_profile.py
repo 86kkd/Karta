@@ -128,6 +128,7 @@ assert(fn, "loadfile failed: " .. tostring(err))
 
 local loaded_plugins = {}
 local configs = {}
+local window_rules = {}
 local bindings = {}
 local starts = {}
 local execs = {}
@@ -159,6 +160,7 @@ hl = {
     monitor = function(_) end,
     env = function(_, _) end,
     config = function(tbl) configs[#configs + 1] = tbl end,
+    window_rule = function(spec) window_rules[#window_rules + 1] = spec end,
     get_config = function(_) return "karta" end,
     curve = function(_, _) end,
     animation = function(_) end,
@@ -200,6 +202,15 @@ assert(configs[1].plugin.karta.focus_wrap == 0)
 local expected_sw = os.getenv("KARTA_LIVE_SWRENDER") == "1"
 assert(configs[1].decoration.blur.enabled == (not expected_sw), "blur toggle mismatch for swrender")
 assert(configs[1].decoration.shadow.enabled == (not expected_sw), "shadow toggle mismatch for swrender")
+local expected_hw = expected_sw and 1 or 2
+assert(configs[1].cursor.no_hardware_cursors == expected_hw, "no_hardware_cursors must be 1 in VM/swrender or 2 (auto) on bare metal")
+local has_suppress_max = false
+for _, rule in ipairs(window_rules) do
+    if rule.suppress_event == "maximize" then
+        has_suppress_max = true
+    end
+end
+assert(has_suppress_max, "expected suppress-maximize-events window rule in ISO hyprland.lua")
 
 -- Verify core Karta Lua bindings exist and invoke hl.plugin.karta.*
 local function trigger(combo, expected_fn, expected_arg)
@@ -295,6 +306,28 @@ assert(joined:find("karta-launch-tour-workspace", 1, true), "autostart missing t
             )
             res = subprocess.run([lua_bin, "-e", harness], env=env, capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"Lua preset-loaded mock test failed:\n{res.stderr}\n{res.stdout}")
+
+        # Verify ISO kitty.conf disables remember_window_size so terminals never start maximized.
+        iso_kitty = (AIROOTFS / "etc/skel/.config/kitty/kitty.conf").read_text(encoding="utf-8")
+        self.assertIn("remember_window_size no", iso_kitty)
+
+        # If real Hyprland binary is installed, verify ISO hyprland.lua parses with zero errors.
+        if shutil.which("Hyprland"):
+            with tempfile.TemporaryDirectory(prefix="karta-iso-hv-") as td:
+                xdg = Path(td) / "x"
+                xdg.mkdir(mode=0o700)
+                hv_env = os.environ.copy()
+                hv_env["XDG_RUNTIME_DIR"] = str(xdg)
+                hv_env["KARTA_PRESET_PATH"] = str(REPO_ROOT / "examples/karta-preset.lua")
+                hv_env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+                hv = subprocess.run(
+                    ["Hyprland", "--verify-config", "-c", str(hypr_lua)],
+                    env=hv_env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(hv.returncode, 0, f"Hyprland --verify-config failed on ISO hyprland.lua:\n{hv.stdout}\n{hv.stderr}")
+                self.assertIn("config ok", hv.stdout)
 
     def test_waybar_jsonc_valid(self) -> None:
         waybar_cfg = AIROOTFS / "etc/skel/.config/waybar/config.jsonc"

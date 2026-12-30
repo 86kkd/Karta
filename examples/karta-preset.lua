@@ -271,6 +271,28 @@ local function merge_options(opts)
   return cfg
 end
 
+local function karta_plugin_loaded()
+  return type(hl) == "table" and type(hl.plugin) == "table" and type(hl.plugin.karta) == "table"
+end
+
+local function call_karta(method, arg)
+  local plugin_tbl = hl.plugin and hl.plugin.karta
+  local fn = plugin_tbl and plugin_tbl[method]
+  if type(fn) ~= "function" then
+    if hl.notification and type(hl.notification.create) == "function" then
+      hl.notification.create({
+        text = "Karta plugin is not loaded (hl.plugin.karta." .. tostring(method) .. " unavailable). Load karta.so or run `hyprpm reload`.",
+        timeout = 4000,
+      })
+    end
+    return
+  end
+  if arg ~= nil then
+    return fn(arg)
+  end
+  return fn()
+end
+
 function M.setup(opts)
   assert(
     type(hl) == "table" and type(hl.bind) == "function",
@@ -293,16 +315,22 @@ function M.setup(opts)
 
   if cfg.apply_config and (not cfg.layout_guard or use_karta) then
     assert(type(hl.config) == "function", "karta-preset: apply_config requires hl.config")
-    hl.config({
+    local config_tbl = {
       general = { layout = "karta" },
-      plugin = {
+    }
+    -- Hyprland 0.57 registers `plugin:karta:*` keys only after karta.so loads
+    -- (then automatically reloads config). Guarding avoids false `unknown config
+    -- key` errors during `--verify-config` or before `hyprpm reload -n` runs.
+    if karta_plugin_loaded() then
+      config_tbl.plugin = {
         karta = {
           column_default_width = cfg.column_default_width,
           focus_wrap = cfg.focus_wrap,
           karta_map = cfg.karta_map,
         },
-      },
-    })
+      }
+    end
+    hl.config(config_tbl)
   end
 
   local active_chords = {}
@@ -341,35 +369,35 @@ function M.setup(opts)
     local key, dir, native = spec[1], spec[2], spec[3]
     layout_bind(
       chord(mods.base, key),
-      function() hl.plugin.karta.move_focus(dir) end,
+      function() call_karta("move_focus", dir) end,
       "focus window " .. native .. " (karta)",
       hl.dsp and hl.dsp.focus and hl.dsp.focus({ direction = native }) or nil,
       "focus window " .. native
     )
     layout_bind(
       chord(mods.move, key),
-      function() hl.plugin.karta.move_window(dir) end,
+      function() call_karta("move_window", dir) end,
       "move window " .. native .. " (karta)",
       hl.dsp and hl.dsp.window and hl.dsp.window.swap and hl.dsp.window.swap({ direction = native }) or nil,
       "swap window " .. native
     )
     layout_bind(
       chord(mods.swap, key),
-      function() hl.plugin.karta.swap_window(dir) end,
+      function() call_karta("swap_window", dir) end,
       "swap window " .. native .. " (karta)",
       nil,
       nil
     )
     layout_bind(
       chord(mods.monitor, key),
-      function() hl.plugin.karta.focus_monitor(dir) end,
+      function() call_karta("focus_monitor", dir) end,
       "focus monitor " .. native .. " (karta)",
       hl.dsp and hl.dsp.window and hl.dsp.window.move and hl.dsp.window.move({ direction = native }) or nil,
       "move window " .. native
     )
     layout_bind(
       chord(mods.monitor_move, key),
-      function() hl.plugin.karta.move_window_to_monitor(dir) end,
+      function() call_karta("move_window_to_monitor", dir) end,
       "move window to monitor " .. native .. " (karta)",
       nil,
       nil
@@ -387,14 +415,14 @@ function M.setup(opts)
     local key, dir, native = spec[1], spec[2], spec[3]
     layout_bind(
       chord(mods.space, key),
-      function() hl.plugin.karta.switch_workspace(dir) end,
+      function() call_karta("switch_workspace", dir) end,
       "switch karta workspace " .. native,
       native_space_defaults[key],
       native_space_defaults[key] and ("switch workspace " .. native) or nil
     )
     layout_bind(
       chord(mods.space_move, key),
-      function() hl.plugin.karta.move_window_to_workspace(dir) end,
+      function() call_karta("move_window_to_workspace", dir) end,
       "move window to karta workspace " .. native,
       nil,
       nil
@@ -407,21 +435,21 @@ function M.setup(opts)
   -- 3. Overview & stack expand/restore.
   layout_bind(
     chord(mods.base, "I"),
-    function() hl.plugin.karta.toggle_overview() end,
+    function() call_karta("toggle_overview") end,
     "toggle overview (karta)",
     nil,
     nil
   )
   layout_bind(
     chord(mods.base, "ESCAPE"),
-    function() hl.plugin.karta.cancel_overview() end,
+    function() call_karta("cancel_overview") end,
     "cancel overview (karta)",
     nil,
     nil
   )
   layout_bind(
     chord(mods.base, "F"),
-    function() hl.plugin.karta.toggle_fullscreen() end,
+    function() call_karta("toggle_fullscreen") end,
     "expand / restore stack (karta)",
     hl.dsp
       and hl.dsp.window
@@ -435,28 +463,28 @@ function M.setup(opts)
   if cfg.enable_tab_and_wheel then
     layout_bind(
       chord(mods.base, "tab"),
-      function() hl.plugin.karta.switch_workspace("r") end,
+      function() call_karta("switch_workspace", "r") end,
       "next karta workspace",
       hl.dsp and hl.dsp.focus and hl.dsp.focus({ workspace = "m+1" }) or nil,
       "next workspace on monitor"
     )
     layout_bind(
       chord(mods.tab_prev, "tab"),
-      function() hl.plugin.karta.switch_workspace("l") end,
+      function() call_karta("switch_workspace", "l") end,
       "previous karta workspace",
       hl.dsp and hl.dsp.focus and hl.dsp.focus({ workspace = "m-1" }) or nil,
       "previous workspace on monitor"
     )
     layout_bind(
       chord(mods.base, "mouse_down"),
-      function() hl.plugin.karta.switch_workspace("r") end,
+      function() call_karta("switch_workspace", "r") end,
       "next karta workspace (wheel)",
       hl.dsp and hl.dsp.focus and hl.dsp.focus({ workspace = "e+1" }) or nil,
       "next existing workspace"
     )
     layout_bind(
       chord(mods.base, "mouse_up"),
-      function() hl.plugin.karta.switch_workspace("l") end,
+      function() call_karta("switch_workspace", "l") end,
       "previous karta workspace (wheel)",
       hl.dsp and hl.dsp.focus and hl.dsp.focus({ workspace = "e-1" }) or nil,
       "previous existing workspace"
@@ -467,10 +495,15 @@ function M.setup(opts)
   if cfg.enable_numbered_workspaces then
     for number = 1, 10 do
       local target = tostring(number)
+      local digit = tostring(number % 10)
       local code = "code:" .. tostring(number + 9)
+      -- Hyprland 0.57's default config binds `MOD + 1..0` and `MOD + SHIFT + 1..0`,
+      -- which `hl.unbind("MOD + code:10..19")` does not remove. Unbind digit chords
+      -- explicitly so default numbered bindings never double-fire or bypass Karta.
+      safe_unbind(chord(mods.base, digit))
       layout_bind(
         chord(mods.base, code),
-        function() hl.plugin.karta.switch_workspace(target) end,
+        function() call_karta("switch_workspace", target) end,
         "switch to karta workspace " .. target,
         hl.dsp and hl.dsp.focus and hl.dsp.focus({ workspace = target }) or nil,
         "focus workspace " .. target
@@ -479,8 +512,12 @@ function M.setup(opts)
       -- Karta and restore clean native transfers when guarded on other layouts.
       if use_karta then
         safe_unbind(chord(mods.numbered_move_follow, code))
+        safe_unbind(chord(mods.numbered_move_follow, digit))
         safe_unbind(chord(mods.numbered_move_silent, code))
+        safe_unbind(chord(mods.numbered_move_silent, digit))
       else
+        safe_unbind(chord(mods.numbered_move_follow, digit))
+        safe_unbind(chord(mods.numbered_move_silent, digit))
         if hl.dsp and hl.dsp.window and hl.dsp.window.move then
           bind_key(
             chord(mods.numbered_move_follow, code),

@@ -20,6 +20,7 @@ local function make_mock_hl(initial_layout)
     config_calls = {},
     exec_calls = {},
     unbind_calls = {},
+    notifications = {},
   }
 
   local function dispatcher(name)
@@ -54,6 +55,11 @@ local function make_mock_hl(initial_layout)
     exec_cmd = function(cmd)
       state.exec_calls[#state.exec_calls + 1] = cmd
     end,
+    notification = {
+      create = function(opts)
+        state.notifications[#state.notifications + 1] = opts
+      end,
+    },
     dsp = {
       focus = dispatcher("focus"),
       exec_cmd = dispatcher("exec"),
@@ -159,20 +165,34 @@ do
   print("PASS: direct load safety (dofile & require) & zero global pollution")
 end
 
--- 1b. Lazy plugin loading: setup() succeeds even before hl.plugin.karta exists.
+-- 1b. Lazy plugin loading: setup() succeeds even before hl.plugin.karta exists,
+-- skips plugin.karta.* config keys until loaded (avoiding unknown config key errors),
+-- notifies cleanly if invoked while unloaded, and applies plugin options on reload.
 do
-  local mock, st = make_mock_hl("karta")
+  local mock, st = make_mock_hl("dwindle")
   local saved_karta = mock.plugin.karta
   mock.plugin.karta = nil
   hl = mock
 
   local preset = dofile(PRESET_PATH)
-  preset.setup({ apply_config = false })
-  -- Simulate plugin loading later on hyprland.start.
+  preset.setup({ apply_config = true, column_default_width = "3" })
+  assert(#st.config_calls == 1)
+  assert(st.config_calls[1].general.layout == "karta")
+  assert(st.config_calls[1].plugin == nil, "must omit plugin.karta config before plugin loads")
+
+  -- Pressing a shortcut while plugin is unloaded should notify instead of throwing.
+  local h_bind = st.bindings[normalize("SUPER + H")][1]
+  h_bind.action()
+  assert(#st.notifications == 1 and st.notifications[1].text:find("not loaded", 1, true))
+
+  -- Simulate plugin loading later on hyprland.start / Pass 2 reload.
   mock.plugin.karta = saved_karta
+  preset.setup({ apply_config = true, column_default_width = "3" })
+  assert(#st.config_calls == 2)
+  assert(st.config_calls[2].plugin.karta.column_default_width == "3")
   st.press("SUPER + H", "move_focus", "l")
   st.press("SUPER + I", "toggle_overview")
-  print("PASS: lazy hl.plugin.karta lookup after hyprland.start")
+  print("PASS: lazy hl.plugin.karta lookup & unloaded-plugin safety")
 end
 
 -- 2. Default setup (hjkl, SUPER, nm, apply_config=true, numbered, tab/wheel, unbind conflicts).
@@ -188,6 +208,10 @@ do
   end
   for number = 1, 10 do
     local code = "code:" .. tostring(number + 9)
+    local digit = tostring(number % 10)
+    hl.bind("SUPER + " .. digit, function() error("stale default digit") end)
+    hl.bind("SUPER + SHIFT + " .. digit, function() error("stale default shift digit") end)
+    hl.bind("SUPER + CTRL + " .. digit, function() error("stale default ctrl digit") end)
     hl.bind("SUPER + SHIFT + " .. code, function() error("stale shift move") end)
     hl.bind("SUPER + CTRL + " .. code, function() error("stale ctrl move") end)
   end
@@ -240,9 +264,13 @@ do
 
   for number = 1, 10 do
     local code = "code:" .. tostring(number + 9)
+    local digit = tostring(number % 10)
     st.press("SUPER + " .. code, "switch_workspace", tostring(number))
+    st.assert_unbound("SUPER + " .. digit)
     st.assert_unbound("SUPER + SHIFT + " .. code)
+    st.assert_unbound("SUPER + SHIFT + " .. digit)
     st.assert_unbound("SUPER + CTRL + " .. code)
+    st.assert_unbound("SUPER + CTRL + " .. digit)
   end
 
   st.assert_unbound("SUPER + CTRL + S")
