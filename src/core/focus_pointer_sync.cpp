@@ -89,6 +89,8 @@ void shutdown() {
 }
 
 void request(const PHLWINDOW& window, Policy policy) {
+    if (!stateSlot().hasInstance())
+        return;
     cancelIfActive();
     if (!window || policy == Policy::Preserve)
         return;
@@ -122,6 +124,8 @@ void request(const PHLWINDOW& window, Policy policy) {
 }
 
 void requestMonitor(const PHLMONITOR& monitor, Policy policy) {
+    if (!stateSlot().hasInstance())
+        return;
     cancelIfActive();
     if (!monitor || policy == Policy::Preserve)
         return;

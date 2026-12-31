@@ -32,6 +32,7 @@ KartaWorkspaceRecord from_snapshot(const SnapshotKarta& karta) {
     record.tileX = karta.tileX;
     record.tileY = karta.tileY;
     record.ephemeral = karta.ephemeral;
+    record.lastActiveOrder = karta.lastActiveOrder;
     record.members.reserve(karta.members.size());
     for (const auto& member : karta.members) {
         record.members.push_back({
@@ -52,6 +53,7 @@ SnapshotKarta to_snapshot(const KartaWorkspaceRecord& karta) {
     snapshot.tileX = karta.tileX;
     snapshot.tileY = karta.tileY;
     snapshot.ephemeral = karta.ephemeral;
+    snapshot.lastActiveOrder = karta.lastActiveOrder;
     snapshot.members.reserve(karta.members.size());
     for (const auto& member : karta.members)
         snapshot.members.push_back({
@@ -334,10 +336,23 @@ void KartaWorkspaceRepository::handleVisibleWorkspaceChange(const PHLWORKSPACE& 
     }
 }
 
-void KartaWorkspaceRepository::recordActiveKarta(int kartaId) {
+bool KartaWorkspaceRepository::recordActiveKarta(int kartaId) {
     if (kartaId < 0)
-        return;
-    lastActiveOrderByKarta_[kartaId] = ++activeOrderSeq_;
+        return false;
+    if (activeOrderSeq_ > 0) {
+        if (const auto it = lastActiveOrderByKarta_.find(kartaId);
+            it != lastActiveOrderByKarta_.end() && it->second == activeOrderSeq_)
+            return false;
+    }
+    const auto seq = ++activeOrderSeq_;
+    lastActiveOrderByKarta_[kartaId] = seq;
+    for (auto& karta : snapshot_.kartas) {
+        if (karta.kartaId == kartaId) {
+            karta.lastActiveOrder = seq;
+            break;
+        }
+    }
+    return true;
 }
 
 void KartaWorkspaceRepository::pruneActiveOrderHistory() {
@@ -431,14 +446,14 @@ int KartaWorkspaceRepository::ensureCurrentVisibleKarta() {
             const auto id = karta.kartaId;
             const bool activeChanged = snapshot_.activeKartaId != id;
             snapshot_.activeKartaId = id;
-            recordActiveKarta(id);
+            const bool orderChanged = recordActiveKarta(id);
             // Imported native workspace combinations may share an entire
             // monitor. Preserve what is visible and give older groups their
             // own empty backing workspaces before exposing the karta graph.
             const bool exclusiveChanged = KartaRepoSnapshot::make_members_exclusive(
                 snapshot_, id, static_cast<int>(next_workspace_id(snapshot_)));
             const bool reconciled = reconcileEmptyKartas(true, nullptr, std::nullopt, false);
-            if (activeChanged || exclusiveChanged || reconciled)
+            if (activeChanged || orderChanged || exclusiveChanged || reconciled)
                 scheduleFlush();
             return id;
         }
@@ -551,9 +566,9 @@ void KartaWorkspaceRepository::markActive(int kartaId) {
     initialize();
     const bool activeChanged = snapshot_.activeKartaId != kartaId;
     snapshot_.activeKartaId = kartaId;
-    recordActiveKarta(kartaId);
+    const bool orderChanged = recordActiveKarta(kartaId);
     const bool reconciled = reconcileEmptyKartas(true, nullptr, std::nullopt, false);
-    if (activeChanged || reconciled)
+    if (activeChanged || orderChanged || reconciled)
         scheduleFlush();
 }
 
@@ -586,7 +601,14 @@ bool KartaWorkspaceRepository::applyRestoredRepository(KartaRepoSnapshot::Reposi
     snapshot_ = std::move(snapshot);
     activeOrderSeq_ = 0;
     lastActiveOrderByKarta_.clear();
-    recordActiveKarta(snapshot_.activeKartaId);
+    for (const auto& karta : snapshot_.kartas) {
+        if (karta.lastActiveOrder > 0) {
+            lastActiveOrderByKarta_[karta.kartaId] = karta.lastActiveOrder;
+            activeOrderSeq_ = std::max(activeOrderSeq_, karta.lastActiveOrder);
+        }
+    }
+    if (snapshot_.activeKartaId >= 0 && activeOrderFor(snapshot_.activeKartaId) == 0)
+        recordActiveKarta(snapshot_.activeKartaId);
     cancelPendingFlush();
     dirty_ = true;
     flushToDisk();
@@ -625,7 +647,14 @@ void KartaWorkspaceRepository::loadFromDisk() {
     snapshot_ = *parsed;
     activeOrderSeq_ = 0;
     lastActiveOrderByKarta_.clear();
-    recordActiveKarta(snapshot_.activeKartaId);
+    for (const auto& karta : snapshot_.kartas) {
+        if (karta.lastActiveOrder > 0) {
+            lastActiveOrderByKarta_[karta.kartaId] = karta.lastActiveOrder;
+            activeOrderSeq_ = std::max(activeOrderSeq_, karta.lastActiveOrder);
+        }
+    }
+    if (snapshot_.activeKartaId >= 0 && activeOrderFor(snapshot_.activeKartaId) == 0)
+        recordActiveKarta(snapshot_.activeKartaId);
     if (KartaRepoSnapshot::compact_karta_tiles(snapshot_))
         scheduleFlush();
     spdlog::info("karta_repository: loaded karta_count={} path={}", snapshot_.kartas.size(), repositoryPath());

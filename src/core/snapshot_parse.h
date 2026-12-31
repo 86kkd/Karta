@@ -85,6 +85,14 @@ inline bool parse_key_token(std::string_view token, uintptr_t& out) {
     return true;
 }
 
+inline bool parse_u64_token(std::string_view token, uint64_t& out) {
+    unsigned long long value = 0;
+    if (!parse_token(token, value) || value > std::numeric_limits<uint64_t>::max())
+        return false;
+    out = static_cast<uint64_t>(value);
+    return true;
+}
+
 inline bool parse_bool_token(std::string_view token, bool& out) {
     int value = 0;
     if (!parse_token(token, value))

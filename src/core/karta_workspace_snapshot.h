@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,6 +26,7 @@ struct KartaWorkspaceSnapshot {
     int                               tileY = 0;
     std::vector<MonitorMemberSnapshot> members;
     bool                              ephemeral = false;
+    uint64_t                          lastActiveOrder = 0;
 };
 
 struct RepositorySnapshot {

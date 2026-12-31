@@ -851,6 +851,53 @@ void test_karta_workspace_snapshot_hardening() {
     }
 }
 
+void test_karta_workspace_snapshot_last_active_order_round_trip() {
+    using namespace KartaRepoSnapshot;
+
+    RepositorySnapshot repo;
+    repo.activeKartaId = 2;
+    repo.kartas = {
+        {0, 0, 0, {{0, 1, false}, {1, 2, false}}, false, 12},
+        {1, 1, 0, {{0, 3, false}, {1, 4, false}}, false, 47},
+        {2, 0, 1, {{0, 5, false}, {1, 6, false}}, false, 48},
+    };
+
+    const auto serialized = serialize_repository(repo);
+    const auto parsed = deserialize_repository(serialized);
+    expect_true(parsed.has_value(), "karta workspace snapshot with lastActiveOrder round-trips cleanly");
+    if (!parsed)
+        return;
+
+    expect_eq(parsed->activeKartaId, 2, "round-trip keeps activeKartaId");
+    expect_eq(parsed->kartas.size(), size_t{3}, "round-trip keeps all kartas");
+    expect_eq(parsed->kartas[0].lastActiveOrder, uint64_t{12}, "karta 0 keeps lastActiveOrder");
+    expect_eq(parsed->kartas[1].lastActiveOrder, uint64_t{47}, "karta 1 keeps lastActiveOrder");
+    expect_eq(parsed->kartas[2].lastActiveOrder, uint64_t{48}, "karta 2 keeps lastActiveOrder");
+
+    // Backward compatibility: 5-token and 6-token KARTA lines default lastActiveOrder to 0.
+    const auto legacy6 = deserialize_repository(
+        "VERSION 1\n"
+        "ACTIVE 0\n"
+        "KARTA 0 0 0 1 0\n"
+        "MEMBER 0 1 0\n"
+        "KARTA 1 1 0 1 1\n"
+        "MEMBER 0 2 0\n");
+    expect_true(legacy6.has_value(), "6-token KARTA lines without lastActiveOrder parse cleanly");
+    if (legacy6) {
+        expect_eq(legacy6->kartas[0].lastActiveOrder, uint64_t{0}, "6-token KARTA defaults lastActiveOrder to 0");
+        expect_true(legacy6->kartas[1].ephemeral, "6-token KARTA keeps ephemeral flag");
+        expect_eq(legacy6->kartas[1].lastActiveOrder, uint64_t{0}, "6-token ephemeral KARTA defaults lastActiveOrder to 0");
+    }
+
+    // Reject negative, non-numeric, or extra tokens for lastActiveOrder.
+    expect_true(!deserialize_repository("VERSION 1\nACTIVE 0\nKARTA 0 0 0 0 0 -1\n").has_value(),
+                "negative lastActiveOrder is rejected");
+    expect_true(!deserialize_repository("VERSION 1\nACTIVE 0\nKARTA 0 0 0 0 0 abc\n").has_value(),
+                "non-numeric lastActiveOrder is rejected");
+    expect_true(!deserialize_repository("VERSION 1\nACTIVE 0\nKARTA 0 0 0 0 0 1 2\n").has_value(),
+                "extra tokens after lastActiveOrder are rejected");
+}
+
 } // namespace
 
 void run_layout_snapshot_tests() {
@@ -872,4 +919,5 @@ void run_layout_snapshot_tests() {
     test_karta_workspace_snapshot_rejects_missing_active_line();
     test_layout_snapshot_hardening();
     test_karta_workspace_snapshot_hardening();
+    test_karta_workspace_snapshot_last_active_order_round_trip();
 }

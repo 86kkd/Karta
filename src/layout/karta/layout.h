@@ -117,7 +117,7 @@ private:
     bool maybeRestoreWorkspaceSnapshot();
     bool restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snapshot,
                          bool preserveRestoredGeometry = true,
-                         bool focusActiveWindow = true);
+                         bool adoptLiveFocusedWindow = true);
     // Disconnect listeners and drop all per-workspace model state.
     void resetRuntimeState();
     // Ensure workspace-bound listeners are attached for this layout's workspace.

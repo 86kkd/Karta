@@ -110,7 +110,7 @@ class KartaWorkspaceRepository {
                               std::optional<WORKSPACEID> includingWorkspaceId = std::nullopt,
                               bool persist = true);
     void handleVisibleWorkspaceChange(const PHLWORKSPACE& workspace);
-    void recordActiveKarta(int kartaId);
+    bool recordActiveKarta(int kartaId);
     void pruneActiveOrderHistory();
     uint64_t activeOrderFor(int kartaId) const;
     void loadFromDisk();

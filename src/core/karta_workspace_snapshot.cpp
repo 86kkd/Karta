@@ -588,7 +588,8 @@ std::string serialize_repository(const RepositorySnapshot& snapshot) {
     out << "VERSION " << snapshot.version << '\n';
     out << "ACTIVE " << snapshot.activeKartaId << '\n';
     for (const auto& karta : snapshot.kartas) {
-        out << "KARTA " << karta.kartaId << ' ' << karta.tileX << ' ' << karta.tileY << ' ' << karta.members.size() << ' ' << (karta.ephemeral ? 1 : 0) << '\n';
+        out << "KARTA " << karta.kartaId << ' ' << karta.tileX << ' ' << karta.tileY << ' '
+            << karta.members.size() << ' ' << (karta.ephemeral ? 1 : 0) << ' ' << karta.lastActiveOrder << '\n';
         for (const auto& member : karta.members)
             out << "MEMBER " << member.monitorId << ' ' << member.workspaceId << ' ' << (member.special ? 1 : 0) << '\n';
     }
@@ -645,8 +646,9 @@ std::optional<RepositorySnapshot> deserialize_repository(std::string_view data) 
 
             KartaWorkspaceSnapshot karta;
             int memberCount = 0;
-            if ((tokens.size() != 5 && tokens.size() != 6) ||
-                (tokens.size() == 6 && !parse_bool_token(tokens[5], karta.ephemeral)) ||
+            if ((tokens.size() != 5 && tokens.size() != 6 && tokens.size() != 7) ||
+                (tokens.size() >= 6 && !parse_bool_token(tokens[5], karta.ephemeral)) ||
+                (tokens.size() == 7 && !parse_u64_token(tokens[6], karta.lastActiveOrder)) ||
                 !parse_token(tokens[1], karta.kartaId) ||
                 !parse_token(tokens[2], karta.tileX) ||
                 !parse_token(tokens[3], karta.tileY) ||

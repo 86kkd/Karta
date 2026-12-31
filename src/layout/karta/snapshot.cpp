@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <hyprland/src/Compositor.hpp>
+#include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <spdlog/spdlog.h>
 
@@ -142,7 +143,7 @@ void KartaLayout::clearPersistedSnapshot() {
 
 bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snapshot,
                                   bool preserveRestoredGeometry,
-                                  bool focusActiveWindow) {
+                                  bool adoptLiveFocusedWindow) {
     const auto workspace = getLayoutWorkspace();
     if (!workspace || snapshot.workspaceId != KartaCore::HyprlandRuntime::workspaceId(workspace))
         return false;
@@ -267,15 +268,36 @@ bool KartaLayout::restoreSnapshot(const KartaLayoutSnapshot::KartaSnapshot &snap
         addedUnmatchedWindows = true;
     }
 
-    const auto restoredActiveWindow = activeLane && activeLane->data() ? activeLane->data()->get_active_window() : nullptr;
-    const bool effectivePreserveRestoredGeometry = preserveRestoredGeometry && !addedUnmatchedWindows;
+    // Snapshot restoration runs for every workspace when the plugin loads or
+    // when general:layout switches back to karta. Never actively call Hyprland
+    // focus here: focusing a background workspace switches its monitor away
+    // from the active karta, steals keyboard focus, and decouples multi-monitor
+    // karta bindings. Keep workspace-local focus passive instead.
+    bool adoptedDifferentFocus = false;
+    PHLWINDOW rememberedWindow = activeLane && activeLane->data() ? activeLane->data()->get_active_window() : nullptr;
+    if (adoptLiveFocusedWindow) {
+        const auto liveFocused = Desktop::focusState() ? Desktop::focusState()->window() : nullptr;
+        if (liveFocused &&
+            KartaCore::HyprlandRuntime::windowWorkspaceId(liveFocused) == KartaCore::HyprlandRuntime::workspaceId(workspace)) {
+            if (auto *liveLane = getLaneForWindow(liveFocused)) {
+                const auto *previousLane = activeLane ? activeLane->data().get() : nullptr;
+                if (liveLane != previousLane || !liveLane->is_active(liveFocused)) {
+                    adoptedDifferentFocus = true;
+                    setActiveLane(liveLane);
+                    liveLane->focus_window(liveFocused, false);
+                }
+                rememberedWindow = liveFocused;
+            }
+        }
+    }
+
+    const bool effectivePreserveRestoredGeometry =
+        preserveRestoredGeometry && !addedUnmatchedWindows && !adoptedDifferentFocus;
     if (!effectivePreserveRestoredGeometry)
         clearRestoredGeometryState();
     relayoutKarta(fallbackMonitor, !KartaCore::HyprlandRuntime::isSpecialWorkspace(workspace), effectivePreserveRestoredGeometry);
-    if (focusActiveWindow && restoredActiveWindow)
-        focusManagedWindow(restoredActiveWindow, false, "restoreSnapshot", true);
-    else if (restoredActiveWindow)
-        workspace->rememberFocusedWindow(restoredActiveWindow);
+    if (rememberedWindow)
+        workspace->rememberFocusedWindow(rememberedWindow);
 
     restoringSnapshot = false;
     persistSnapshot();

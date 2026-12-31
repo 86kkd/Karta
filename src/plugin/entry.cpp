@@ -135,15 +135,20 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     // Register karta as a custom tiled algorithm only after all config values
     // it may read during initial workspace population have been registered.
+    // Hold a repository transition guard across addTiledAlgo() so initial
+    // workspace population cannot trigger spurious visible-karta reconciliation.
     spdlog::info("pluginInit: registering tiled algorithm karta");
-    if (!HyprlandAPI::addTiledAlgo(
-            PHANDLE,
-            "karta",
-            &typeid(KartaLayout),
-            []() -> UP<Layout::ITiledAlgorithm> { return makeUnique<KartaLayout>(); })) {
-        spdlog::error("pluginInit: failed to register tiled algorithm karta");
-    } else {
-        spdlog::info("pluginInit: tiled algorithm registered");
+    {
+        const auto initTransition = KartaLayoutState::kartaRepository().beginTransition();
+        if (!HyprlandAPI::addTiledAlgo(
+                PHANDLE,
+                "karta",
+                &typeid(KartaLayout),
+                []() -> UP<Layout::ITiledAlgorithm> { return makeUnique<KartaLayout>(); })) {
+            spdlog::error("pluginInit: failed to register tiled algorithm karta");
+        } else {
+            spdlog::info("pluginInit: tiled algorithm registered");
+        }
     }
 
     spdlog::info("pluginInit: initializing overview renderer hooks");
@@ -173,12 +178,10 @@ APICALL EXPORT void PLUGIN_EXIT() {
             layout->persistCurrentSnapshot();
     }
 
-    if (!HyprlandAPI::removeAlgo(PHANDLE, "karta"))
-        spdlog::warn("pluginExit: failed to remove tiled algorithm karta");
-
+    // Disconnect event hooks and flush persisted repositories BEFORE
+    // removeAlgo() transitions workspaces back to the fallback layout, so
+    // teardown focus/workspace churn cannot mutate or overwrite saved bindings.
     KartaCore::FocusPointerSync::shutdown();
-    KartaModel::DeckPointer::shutdown();
-    KartaModel::reset_visible_stacks_override();
     Overview::shutdownRendererHooks(PHANDLE);
     Overview::sessionSlot().reset();
     Overview::renderStateSlot().reset();
@@ -186,12 +189,18 @@ APICALL EXPORT void PLUGIN_EXIT() {
         KartaLayoutState::sessionController().shutdown();
     KartaLayoutState::sessionControllerSlot().reset();
     KartaLayoutState::workspaceControllerSlot().reset();
-    if (KartaLayoutState::repositorySlot().hasInstance())
-        KartaLayoutState::repository().flush();
     if (KartaLayoutState::kartaRepositorySlot().hasInstance())
         KartaLayoutState::kartaRepository().shutdown();
     KartaLayoutState::kartaRepositorySlot().reset();
+    if (KartaLayoutState::repositorySlot().hasInstance())
+        KartaLayoutState::repository().flush();
     KartaLayoutState::repositorySlot().reset();
+
+    if (!HyprlandAPI::removeAlgo(PHANDLE, "karta"))
+        spdlog::warn("pluginExit: failed to remove tiled algorithm karta");
+
+    KartaModel::DeckPointer::shutdown();
+    KartaModel::reset_visible_stacks_override();
     KartaCore::marksSlot().reset();
     karta::plugin_config::resetConfigValues();
     spdlog::info("pluginExit");
