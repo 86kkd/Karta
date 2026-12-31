@@ -330,7 +330,8 @@ void run_minimap_tests() {
     expect_near(find(layout(attentionKartas, 10, 20, fhd, MapMode::OverviewCompact), 10).box.h, 98.0, 1e-9,
                 "1080p landscape OverviewCompact card height stays unchanged");
 
-    // Portrait outputs produce portrait-proportioned cards and preview boxes across all 3 modes.
+    // Portrait outputs produce golden-ratio (W/H = 0.618) portrait cards and portrait preview boxes across all 3 modes.
+    expect_near(kPortraitCardAspectRatio, 0.618, 1e-12, "portrait card aspect ratio constant matches saved golden ratio");
     for (const auto& portraitBounds : std::vector<KartaCore::Box>{fhdPortrait, qhdPortrait, compactPortrait, scaledPortrait, tinyPortrait}) {
         for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewFocused, MapMode::OverviewCompact}) {
             const auto portraitMap = layout(attentionKartas, 10, 20, portraitBounds, mode);
@@ -341,6 +342,8 @@ void run_minimap_tests() {
                         "portrait panel stays strictly inside monitor workarea in all modes");
             for (const auto& cell : portraitMap.cells) {
                 expect_true(cell.box.h > cell.box.w, "portrait minimap cards are taller than wide in all modes");
+                expect_near(cell.box.w / cell.box.h, 0.618, 1e-6,
+                            "portrait minimap cards maintain 0.618 golden outer aspect ratio in all modes");
                 expect_true(cell.previewBox.h > cell.previewBox.w, "portrait preview boxes are taller than wide in all modes");
                 expect_true(cell.previewBox.x >= cell.box.x && cell.previewBox.y >= cell.box.y &&
                             cell.previewBox.x + cell.previewBox.w <= cell.box.x + cell.box.w + 1e-9 &&
@@ -360,10 +363,16 @@ void run_minimap_tests() {
         const auto pFocusedCell = find(pFocused, 20);
         expect_true(pDockedCell.box.h > pDockedCell.box.w && pDockedCell.previewBox.h > pDockedCell.previewBox.w,
                     "docked portrait overview preserves portrait card and preview proportions");
+        expect_near(pDockedCell.box.w / pDockedCell.box.h, 0.618, 1e-6,
+                    "docked portrait overview preserves 0.618 card aspect ratio");
         expect_true(pMidCell.box.h > pMidCell.box.w && pMidCell.previewBox.h > pMidCell.previewBox.w,
                     "midpoint interpolated portrait overview preserves portrait proportions");
+        expect_near(pMidCell.box.w / pMidCell.box.h, 0.618, 1e-6,
+                    "midpoint interpolated portrait overview preserves 0.618 card aspect ratio");
         expect_true(pFocusedCell.box.h > pFocusedCell.box.w && pFocusedCell.previewBox.h > pFocusedCell.previewBox.w,
                     "focused portrait overview preserves portrait card and preview proportions");
+        expect_near(pFocusedCell.box.w / pFocusedCell.box.h, 0.618, 1e-6,
+                    "focused portrait overview preserves 0.618 card aspect ratio");
         expect_true(pFocused.panel.w > pDocked.panel.w && pFocused.panel.h > pDocked.panel.h,
                     "portrait focused overview panel expands larger than docked state");
         expect_true(pFocusedCell.box.w > pDockedCell.box.w * 1.25 && pFocusedCell.box.h > pDockedCell.box.h * 1.25,
@@ -383,13 +392,14 @@ void run_minimap_tests() {
                     "portrait interpolated overview hit-testing resolves exact cell");
     }
 
-    // Concrete 1440x2560 4x3 and 5x3 grid sanity checks matching real portrait multi-workspace usage.
+    // Concrete 1440x2560 4x3 and 5x3 reference checks matching tools/minimap-tuner/final-ratios.json.
     std::vector<Karta> portraitGrid4x3;
     int gridId = 1;
     for (int y = -1; y <= 1; ++y) {
         for (int x = 0; x < 4; ++x) {
             const int id = gridId++;
-            portraitGrid4x3.push_back(makeKarta(id, x, y, false, false, static_cast<uint64_t>(id)));
+            const uint64_t activeOrder = x == 1 ? 100U : static_cast<uint64_t>(id);
+            portraitGrid4x3.push_back(makeKarta(id, x, y, false, false, activeOrder));
         }
     }
     for (const auto mode : {MapMode::DesktopCenter, MapMode::OverviewFocused, MapMode::OverviewCompact}) {
@@ -400,21 +410,32 @@ void run_minimap_tests() {
                     "1440x2560 4x3 grid panel fits strictly within portrait output");
         const auto c1 = find(gridMap, 5);
         const auto c2 = find(gridMap, 6);
-        const double previewAspect = c1.previewBox.w / c1.previewBox.h;
-        expect_near(previewAspect, 1440.0 / 2560.0, 0.03,
-                    "1440x2560 4x3 previewBox matches 9:16 portrait monitor aspect ratio");
+        expect_near(c1.box.w / c1.box.h, 0.618, 1e-9,
+                    "1440x2560 4x3 portrait card aspect ratio matches saved 0.618 golden ratio");
+        expect_true(c1.previewBox.h > c1.previewBox.w,
+                    "1440x2560 4x3 portrait preview box stays taller than wide");
         expect_true(c1.box.y + c1.box.h - (c1.previewBox.y + c1.previewBox.h) >= 16.0,
                     "1440x2560 4x3 portrait cards reserve readable bottom label strip");
         expect_near(c2.box.x - (c1.box.x + c1.box.w), gridMap.cellGap, 1e-9,
                     "1440x2560 4x3 portrait cellGap matches rendered horizontal spacing");
         if (mode == MapMode::OverviewCompact) {
-            expect_true(c1.box.w >= 120.0 && c1.box.h >= 220.0,
-                        "1440x2560 4x3 compact portrait cards remain comfortably sized");
+            expect_near(c1.box.w, 130.67, 0.01, "1440x2560 4x3 compact cardW matches final-ratios.json");
+            expect_near(c1.box.h, 211.43, 0.01, "1440x2560 4x3 compact cardH matches final-ratios.json");
+            expect_near(c1.previewBox.w / c1.previewBox.h, 0.6864, 0.001,
+                        "1440x2560 4x3 compact previewRatio matches final-ratios.json");
+            expect_near(gridMap.panel.w, 600.0, 0.05, "1440x2560 4x3 compact panelW matches final-ratios.json");
+            expect_near(gridMap.panel.h, 733.0, 0.05, "1440x2560 4x3 compact panelH matches final-ratios.json");
             expect_true(gridMap.panel.y < 40.0 && gridMap.panel.x + gridMap.panel.w > qhdPortrait.w - 40.0,
                         "1440x2560 4x3 compact portrait minimap docks cleanly in top-right");
         } else {
-            expect_true(c1.box.w >= 180.0 && c1.box.h >= 340.0,
-                        "1440x2560 4x3 expanded portrait cards are generously sized");
+            expect_near(c1.box.w, 192.0, 1e-6, "1440x2560 4x3 expanded cardW matches final-ratios.json");
+            expect_near(c1.box.h, 310.68, 0.01, "1440x2560 4x3 expanded cardH matches final-ratios.json");
+            expect_near(c1.previewBox.w, 178.67, 0.01, "1440x2560 4x3 expanded previewW matches final-ratios.json");
+            expect_near(c1.previewBox.h, 265.35, 0.01, "1440x2560 4x3 expanded previewH matches final-ratios.json");
+            expect_near(c1.previewBox.w / c1.previewBox.h, 0.6733, 0.001,
+                        "1440x2560 4x3 expanded previewRatio matches final-ratios.json");
+            expect_near(gridMap.panel.w, 877.3, 0.05, "1440x2560 4x3 expanded panelW matches final-ratios.json");
+            expect_near(gridMap.panel.h, 1062.7, 0.05, "1440x2560 4x3 expanded panelH matches final-ratios.json");
         }
     }
     std::vector<Karta> portraitGrid5x3 = portraitGrid4x3;
@@ -426,7 +447,10 @@ void run_minimap_tests() {
     expect_true(grid5x3.panel.x >= 0.0 && grid5x3.panel.x + grid5x3.panel.w <= qhdPortrait.w + 1e-9 &&
                 grid5x3.panel.y >= 0.0 && grid5x3.panel.y + grid5x3.panel.h <= qhdPortrait.h + 1e-9,
                 "1440x2560 5x3 grid fits cleanly within portrait output");
-    expect_true(find(grid5x3, 6).previewBox.h > find(grid5x3, 6).previewBox.w,
+    const auto grid5x3Cell = find(grid5x3, 6);
+    expect_near(grid5x3Cell.box.w / grid5x3Cell.box.h, 0.618, 1e-6,
+                "1440x2560 5x3 grid preserves 0.618 portrait card aspect ratio");
+    expect_true(grid5x3Cell.previewBox.h > grid5x3Cell.previewBox.w,
                 "1440x2560 5x3 grid keeps portrait preview boxes");
 
     expect_true(layout({}, 1, 1, area).cells.empty(), "empty repository produces no map");

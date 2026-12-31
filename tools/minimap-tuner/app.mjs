@@ -739,13 +739,13 @@ function render() {
   // Pill & header summary
   const ratioTxt = activeConfig.aspectRatio.toFixed(3);
   const shortLabel = state.abComparing
-    ? 'A/B: 当前插件 9:16'
+    ? 'A/B: 当前插件 0.618'
     : presetObj
       ? presetObj.shortName
       : `${activeConfig.aspectTarget === 'card' ? '整卡' : '预览'} ${ratioTxt}`;
   $('pill-preset').textContent = shortLabel;
   $('active-preset-tag').textContent = state.abComparing
-    ? '对比中：当前插件 b1d321b'
+    ? '对比中：当前插件 · 黄金整卡 (0.618)'
     : presetObj
       ? presetObj.name
       : `自定义 · ${activeConfig.aspectTarget === 'card' ? '整卡' : '预览区'} ${ratioTxt}`;

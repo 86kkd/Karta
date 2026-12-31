@@ -49,36 +49,41 @@ export const BASE_SPACING_DEFAULTS = Object.freeze({
   showSummaryCount: 1,
 });
 
-/** Exact parameters of current plugin commit b1d321b on 9:16 portrait monitors (1440x2560 / 1080x1920). */
+/** Exact parameters of the current plugin (golden-ratio card W/H = 0.618, saved in final-ratios.json). */
 export const CURRENT_PLUGIN_CONFIG = Object.freeze({
-  ...BASE_SPACING_DEFAULTS,
-  aspectTarget: 'preview',
-  aspectRatio: 0.5625,
-});
-
-/** Default tuner config highlights Golden Ratio (1/φ ≈ 0.618) on the whole card. */
-export const DEFAULT_CONFIG = Object.freeze({
   ...BASE_SPACING_DEFAULTS,
   aspectTarget: 'card',
   aspectRatio: 0.618,
 });
 
+/** Legacy 9:16 preview-box aspect ratio from commit b1d321b, preserved for A/B comparison. */
+export const LEGACY_9X16_CONFIG = Object.freeze({
+  ...BASE_SPACING_DEFAULTS,
+  aspectTarget: 'preview',
+  aspectRatio: 0.5625,
+});
+
+/** Default tuner config matches the active plugin golden-card (0.618) baseline. */
+export const DEFAULT_CONFIG = Object.freeze({
+  ...CURRENT_PLUGIN_CONFIG,
+});
+
 export const PRESETS = Object.freeze([
   {
-    id: 'current-plugin',
-    name: '当前插件 (9:16 预览)',
-    shortName: '当前插件 9:16',
-    tag: 'b1d321b',
-    description: '现行逻辑：预览区锁定 9:16 (0.5625)，整卡约 0.529',
+    id: 'golden-card',
+    name: '当前插件 · 黄金整卡 (0.618)',
+    shortName: '当前插件 0.618',
+    tag: '当前',
+    description: '现行逻辑：卡片外框锁定黄金矩形 1/φ (0.618)，预览区约 0.673',
     config: { ...CURRENT_PLUGIN_CONFIG },
   },
   {
-    id: 'golden-card',
-    name: '黄金比例 · 整卡 (0.618)',
-    shortName: '黄金整卡 0.618',
-    tag: '推荐',
-    description: '卡片外框为黄金矩形 1/φ (0.618)，预览区约 0.673',
-    config: { ...DEFAULT_CONFIG },
+    id: 'portrait-9x16',
+    name: '9:16 预览比 (0.5625)',
+    shortName: '9:16 预览',
+    tag: '旧版',
+    description: '历史方案 (b1d321b)：预览区锁定 9:16 (0.5625)，整卡约 0.529',
+    config: { ...LEGACY_9X16_CONFIG },
   },
   {
     id: 'golden-preview',
@@ -765,7 +770,7 @@ function lerpBox(a, b, t) {
 
 /**
  * Exact parameterized port of `place_grid` in src/overview/minimap/logic.cpp.
- * When `config` matches `CURRENT_PLUGIN_CONFIG` on 9:16 portrait or any landscape
+ * When `config` matches `CURRENT_PLUGIN_CONFIG` on any portrait or landscape
  * workarea, every computed box matches C++ `logic.cpp` to floating-point precision.
  */
 export function placeGrid(grid, area, mode = 'DesktopCenter', config = DEFAULT_CONFIG, options = {}) {
@@ -780,7 +785,7 @@ export function placeGrid(grid, area, mode = 'DesktopCenter', config = DEFAULT_C
   const portrait = options.forcePortrait ? true : isPortraitWorkarea(area);
 
   // When portrait is active, use the parameterized portrait aspect ratio.
-  // In C++ current logic.cpp, portraitAspect = clamp(area.w / area.h, 0.50, 0.72).
+  // In C++ logic.cpp, kPortraitCardAspectRatio = 0.618 targets the whole card (W / H).
   const targetRatio = cfg.aspectRatio;
   const previewInsetBase = expanded ? cfg.previewInsetExpanded : cfg.previewInsetCompact;
   const labelStripBase = expanded ? cfg.labelStripExpanded : cfg.labelStripCompact;
@@ -1278,13 +1283,27 @@ export function generateCppSnippet(config) {
     return s.includes('.') ? s : `${s}.0`;
   };
   const ratioLiteral = fmt(cfg.aspectRatio, 4);
-  const cardHExpr =
-    cfg.aspectTarget === 'card'
-      ? `std::max(basePreviewInset * 2.0 + baseLabelStrip + 16.0, baseCardW / portraitAspect)`
-      : `std::max(16.0, baseCardW - basePreviewInset * 2.0) / portraitAspect + basePreviewInset * 2.0 + baseLabelStrip`;
+  if (cfg.aspectTarget === 'card') {
+    return [
+      `// src/overview/minimap/logic.h & logic.cpp — portrait minimap constants (card W/H = ${ratioLiteral})`,
+      `inline constexpr double kPortraitCardAspectRatio = ${ratioLiteral};`,
+      `const double baseCardW = portrait`,
+      `    ? (expanded ? ${fmt(cfg.expandedBaseW, 2)} : ${fmt(cfg.compactBaseW, 2)}) * uiScale`,
+      `    : (expanded ? 220.0 : 148.0) * uiScale;`,
+      `const double baseCardH = portrait`,
+      `    ? (baseCardW / kPortraitCardAspectRatio)`,
+      `    : (desktopCenter ? 138.0 : (overviewFocused ? 144.0 : 98.0)) * uiScale;`,
+      `const double baseGap = (expanded ? ${fmt(cfg.baseGapExpanded, 2)} : ${fmt(cfg.baseGapCompact, 2)}) * uiScale;`,
+      `const double padX = (expanded ? ${fmt(cfg.padXExpanded, 2)} : ${fmt(cfg.padXCompact, 2)}) * uiScale;`,
+      `// previewInset: expanded=${fmt(cfg.previewInsetExpanded, 2)}, compact=${fmt(cfg.previewInsetCompact, 2)}; labelStrip: expanded=${fmt(cfg.labelStripExpanded, 2)}, compact=${fmt(cfg.labelStripCompact, 2)}`,
+      `// Panel ratio caps: expandedW=${fmt(cfg.maxPanelWExpandedRatio, 3)}, desktopH=${fmt(cfg.maxPanelHDesktopRatio, 3)}, focusedH=${fmt(cfg.maxPanelHFocusedRatio, 3)}, compactW=${fmt(cfg.compactMaxPanelWRatio, 3)}, compactH=${fmt(cfg.compactMaxPanelHRatio, 3)}`,
+      `// summaryNameLimit (portrait): ${cfg.showSummaryCount}`,
+    ].join('\n');
+  }
 
+  const cardHExpr = `std::max(16.0, baseCardW - basePreviewInset * 2.0) / portraitAspect + basePreviewInset * 2.0 + baseLabelStrip`;
   return [
-    `// src/overview/minimap/logic.cpp — portrait minimap constants (${cfg.aspectTarget === 'card' ? 'card W/H' : 'preview W/H'} = ${ratioLiteral})`,
+    `// src/overview/minimap/logic.cpp — portrait minimap constants (preview W/H = ${ratioLiteral})`,
     `const double portraitAspect = portrait ? ${ratioLiteral} : 1.0;`,
     `const double basePreviewInset = (expanded ? ${fmt(cfg.previewInsetExpanded, 2)} : ${fmt(cfg.previewInsetCompact, 2)}) * uiScale;`,
     `const double baseLabelStrip = (expanded ? ${fmt(cfg.labelStripExpanded, 2)} : ${fmt(cfg.labelStripCompact, 2)}) * uiScale;`,

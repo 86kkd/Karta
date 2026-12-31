@@ -12,6 +12,9 @@
 #include "overview/ids.h"
 
 namespace Overview::Minimap {
+// Portrait minimap card outer aspect ratio (W / H = 1/phi) from tools/minimap-tuner/final-ratios.json.
+inline constexpr double kPortraitCardAspectRatio = 0.618;
+
 enum class MapMode {
     DesktopCenter,
     OverviewCompact,

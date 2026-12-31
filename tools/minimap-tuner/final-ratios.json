@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "tool": "karta-minimap-tuner",
+  "preset_id": "golden-card",
+  "portrait_config": {
+    "aspectTarget": "card",
+    "showSummaryCount": 1,
+    "aspectRatio": 0.618,
+    "expandedBaseW": 144.0,
+    "compactBaseW": 98.0,
+    "baseGapExpanded": 14.0,
+    "baseGapCompact": 10.0,
+    "padXExpanded": 20.0,
+    "padXCompact": 14.0,
+    "previewInsetExpanded": 5.0,
+    "previewInsetCompact": 3.5,
+    "labelStripExpanded": 24.0,
+    "labelStripCompact": 19.0,
+    "maxPanelWExpandedRatio": 0.86,
+    "maxPanelHDesktopRatio": 0.78,
+    "maxPanelHFocusedRatio": 0.74,
+    "compactMaxPanelWRatio": 0.56,
+    "compactMaxPanelHRatio": 0.46
+  },
+  "preview": {
+    "mode": "OverviewCompact",
+    "gridPreset": "grid-4x3",
+    "backdrop": "light-desktop",
+    "stageMode": "native",
+    "simResolution": "1440x2560",
+    "focusWeight": 0.0
+  },
+  "computed_reference_1440x2560": {
+    "desktopCenter": {
+      "cardW": 192.0,
+      "cardH": 310.68,
+      "cardRatio": 0.618,
+      "previewW": 178.67,
+      "previewH": 265.35,
+      "previewRatio": 0.6733,
+      "singleWindowFillX": 83.5,
+      "panelW": 877.3,
+      "panelH": 1062.7
+    },
+    "overviewCompact": {
+      "cardW": 130.67,
+      "cardH": 211.43,
+      "cardRatio": 0.618,
+      "previewRatio": 0.6864,
+      "panelW": 600.0,
+      "panelH": 733.0
+    }
+  },
+  "saved_at": "2026-12-31T06:23:04.565802+00:00"
+}

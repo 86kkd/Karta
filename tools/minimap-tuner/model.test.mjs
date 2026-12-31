@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import {
   CURRENT_PLUGIN_CONFIG,
   DEFAULT_CONFIG,
   GRID_PRESETS,
+  LEGACY_9X16_CONFIG,
   MAP_MODES,
   PRESETS,
   buildFooterText,
@@ -78,11 +81,10 @@ test('exact C++ logic.cpp parity on 1080x1920 and 1440x2560 portrait', () => {
   assertNear(fhdDesktop.uiScale, 1.0, 1e-9);
   assertNear(fhdDesktop.scale, 1.0, 1e-9);
   assertNear(fhdDesktop.cells[0].box.w, 144.0, 1e-9);
-  const expectedBaseCardHFhd = (144.0 - 10.0) / 0.5625 + 10.0 + 24.0;
-  assertNear(fhdDesktop.cells[0].box.h, expectedBaseCardHFhd, 1e-9);
-  assertNear(fhdDesktop.cells[0].previewBox.w / fhdDesktop.cells[0].previewBox.h, 9 / 16, 1e-9);
+  assertNear(fhdDesktop.cells[0].box.h, 144.0 / 0.618, 1e-9);
+  assertNear(fhdDesktop.cells[0].box.w / fhdDesktop.cells[0].box.h, 0.618, 1e-9);
 
-  // 1440x2560 (uiScale = 4/3), 4x3 grid matches tests/minimap_tests.cpp assertions
+  // 1440x2560 (uiScale = 4/3), 4x3 grid matches tests/minimap_tests.cpp and final-ratios.json
   const qhdPortrait = { x: 0, y: 0, w: 1440, h: 2560 };
   const grid4x3 = makeSimpleGrid(4, 3);
   for (const mode of MAP_MODES) {
@@ -92,18 +94,44 @@ test('exact C++ logic.cpp parity on 1080x1920 and 1440x2560 portrait', () => {
     assert.ok(map.panel.y + map.panel.h <= qhdPortrait.h + 1e-9);
     const c1 = map.cells[0];
     const c2 = map.cells[1];
-    assertNear(c1.previewBox.w / c1.previewBox.h, 1440 / 2560, 0.03, `${mode} preview ratio`);
+    assertNear(c1.box.w / c1.box.h, 0.618, 1e-9, `${mode} golden card ratio`);
+    assert.ok(c1.previewBox.h > c1.previewBox.w, `${mode} preview stays portrait`);
     assert.ok(c1.box.y + c1.box.h - (c1.previewBox.y + c1.previewBox.h) >= 16.0);
     assertNear(c2.box.x - (c1.box.x + c1.box.w), map.cellGap, 1e-9);
     if (mode === 'OverviewCompact') {
-      assert.ok(c1.box.w >= 120.0 && c1.box.h >= 220.0);
+      assertNear(c1.box.w, 130.67, 0.01);
+      assertNear(c1.box.h, 211.43, 0.01);
+      assertNear(c1.previewBox.w / c1.previewBox.h, 0.6864, 0.001);
+      assertNear(map.panel.w, 600.0, 0.05);
+      assertNear(map.panel.h, 733.0, 0.05);
       assert.ok(map.panel.y < 40.0 && map.panel.x + map.panel.w > qhdPortrait.w - 40.0);
     } else {
-      assert.ok(c1.box.w >= 180.0 && c1.box.h >= 340.0);
+      assertNear(c1.box.w, 192.0, 1e-6);
+      assertNear(c1.box.h, 310.68, 0.01);
+      assertNear(c1.previewBox.w, 178.67, 0.01);
+      assertNear(c1.previewBox.h, 265.35, 0.01);
+      assertNear(c1.previewBox.w / c1.previewBox.h, 0.6733, 0.001);
+      assertNear(map.panel.w, 877.3, 0.05);
+      assertNear(map.panel.h, 1062.7, 0.05);
       assertNear(map.panel.x + map.panel.w * 0.5, qhdPortrait.w * 0.5, 1e-9);
       assertNear(map.panel.y + map.panel.h * 0.5, qhdPortrait.h * 0.5, 1e-9);
     }
   }
+
+  // Legacy 9:16 preview-ratio comparison preset stays intact for A/B comparison.
+  const legacyFhd = placeGrid(grid2x2, fhdPortrait, 'DesktopCenter', LEGACY_9X16_CONFIG);
+  const expectedLegacyHFhd = (144.0 - 10.0) / 0.5625 + 10.0 + 24.0;
+  assertNear(legacyFhd.cells[0].box.h, expectedLegacyHFhd, 1e-9);
+  assertNear(legacyFhd.cells[0].previewBox.w / legacyFhd.cells[0].previewBox.h, 9 / 16, 1e-9);
+});
+
+test('saved final-ratios.json stays synchronized with CURRENT_PLUGIN_CONFIG', () => {
+  const finalRatiosPath = fileURLToPath(new URL('./final-ratios.json', import.meta.url));
+  const saved = JSON.parse(fs.readFileSync(finalRatiosPath, 'utf8'));
+  const parsed = fromPayload(saved);
+  assert.ok(parsed);
+  assert.deepEqual(parsed.config, CURRENT_PLUGIN_CONFIG);
+  assert.equal(matchPresetId(parsed.config), 'golden-card');
 });
 
 test('exact C++ logic.cpp parity on 1920x1080 and 2560x1440 landscape', () => {
@@ -236,8 +264,8 @@ test('thumbnail projection and fill metrics accurately measure pillarboxing', ()
   assert.equal(emptyThumbs.fillX, 0);
 
   const area = { x: 0, y: 0, w: 1440, h: 2560 };
-  const currentMap = computeMinimapLayout({ gridId: 'grid-4x3', area, mode: 'DesktopCenter', config: CURRENT_PLUGIN_CONFIG });
-  const goldenMap = computeMinimapLayout({ gridId: 'grid-4x3', area, mode: 'DesktopCenter', config: DEFAULT_CONFIG });
+  const legacy9x16Map = computeMinimapLayout({ gridId: 'grid-4x3', area, mode: 'DesktopCenter', config: LEGACY_9X16_CONFIG });
+  const goldenMap = computeMinimapLayout({ gridId: 'grid-4x3', area, mode: 'DesktopCenter', config: CURRENT_PLUGIN_CONFIG });
   const oldLandscapeMap = computeMinimapLayout({
     gridId: 'grid-4x3',
     area,
@@ -245,7 +273,7 @@ test('thumbnail projection and fill metrics accurately measure pillarboxing', ()
     config: PRESETS.find((p) => p.id === 'old-landscape').config,
   });
 
-  assertNear(currentMap.metrics.singleWindowFillX, 1.0, 0.01, 'current 9:16 preview has ~100% horizontal fill');
+  assertNear(legacy9x16Map.metrics.singleWindowFillX, 1.0, 0.01, 'legacy 9:16 preview has ~100% horizontal fill');
   assert.ok(
     goldenMap.metrics.singleWindowFillX > 0.80 && goldenMap.metrics.singleWindowFillX < 0.90,
     `golden card single-window fillX expected in (0.80, 0.90), got ${goldenMap.metrics.singleWindowFillX}`,
@@ -287,8 +315,8 @@ test('config normalization, payload serialization, summary, footer, and C++ snip
 
   const snippet = generateCppSnippet(DEFAULT_CONFIG);
   assert.ok(snippet.includes('0.618'));
-  assert.ok(snippet.includes('baseCardW / portraitAspect'));
-  const previewSnippet = generateCppSnippet(CURRENT_PLUGIN_CONFIG);
+  assert.ok(snippet.includes('baseCardW / kPortraitCardAspectRatio'));
+  const previewSnippet = generateCppSnippet(LEGACY_9X16_CONFIG);
   assert.ok(previewSnippet.includes('0.5625'));
   assert.ok(previewSnippet.includes('baseCardW - basePreviewInset * 2.0'));
 });

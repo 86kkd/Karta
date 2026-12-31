@@ -207,17 +207,12 @@ Map place_grid(const ProjectedGrid& grid, const KartaCore::Box& area, MapMode mo
     const bool overviewFocused = mode == MapMode::OverviewFocused;
     const bool expanded = desktopCenter || overviewFocused;
     const bool portrait = isPortraitWorkarea(area);
-    const double portraitAspect = portrait && area.h > 0.0
-        ? std::clamp(area.w / area.h, 0.50, 0.72)
-        : 1.0;
 
-    const double basePreviewInset = (expanded ? 5.0 : 3.5) * uiScale;
-    const double baseLabelStrip = (expanded ? 24.0 : 19.0) * uiScale;
     const double baseCardW = portrait
         ? (expanded ? 144.0 : 98.0) * uiScale
         : (expanded ? 220.0 : 148.0) * uiScale;
     const double baseCardH = portrait
-        ? (std::max(16.0, baseCardW - basePreviewInset * 2.0) / portraitAspect + basePreviewInset * 2.0 + baseLabelStrip)
+        ? (baseCardW / kPortraitCardAspectRatio)
         : (desktopCenter ? 138.0 : (overviewFocused ? 144.0 : 98.0)) * uiScale;
     const double baseGap = (expanded ? 14.0 : 10.0) * uiScale;
     const double padX = (expanded ? 20.0 : 14.0) * uiScale;

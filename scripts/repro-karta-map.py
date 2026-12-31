@@ -238,8 +238,11 @@ with (run / 'hyprland.log').open('w') as log:
               f'desktop HUD cards on landscape MAP-A stay landscape-proportioned (bbox={hud_bbox})')
         check(abs(((hud_bbox[1] + hud_bbox[3]) * 0.5) - 350.0) < 120.0, 'desktop HUD centers vertically on primary monitor')
         check(hud_b_count > 120 and hud_b_bbox is not None, 'switch shows desktop map simultaneously on secondary monitor')
-        check((hud_b_bbox[3] - hud_b_bbox[1]) > (hud_b_bbox[2] - hud_b_bbox[0]),
-              f'desktop HUD cards on portrait MAP-B adapt to portrait proportions (bbox={hud_b_bbox})')
+        hud_b_w = hud_b_bbox[2] - hud_b_bbox[0]
+        hud_b_h = hud_b_bbox[3] - hud_b_bbox[1]
+        hud_b_ratio = hud_b_w / max(1, hud_b_h)
+        check(hud_b_h > hud_b_w and 0.58 <= hud_b_ratio <= 0.67,
+              f'desktop HUD cards on portrait MAP-B use golden-ratio portrait proportions (bbox={hud_b_bbox}, ratio={hud_b_ratio:.3f})')
         check(abs(((hud_b_bbox[1] + hud_b_bbox[3]) * 0.5) - 600.0) < 160.0, 'desktop HUD centers vertically on secondary monitor')
         check(pink_count(desktop_a_img, MAP_A_INNER) > 80, 'desktop HUD on MAP-A renders MAP-A window thumbnail')
         check(pink_count(desktop_b_img, MAP_B_INNER) == 0, 'desktop HUD on empty MAP-B does not leak MAP-A window thumbnail')
@@ -275,8 +278,10 @@ with (run / 'hyprland.log').open('w') as log:
         docked_a_h = docked_a_bbox[3] - docked_a_bbox[1]
         docked_b_w = docked_b_bbox[2] - docked_b_bbox[0]
         docked_b_h = docked_b_bbox[3] - docked_b_bbox[1]
+        docked_b_ratio = docked_b_w / max(1, docked_b_h)
         check(docked_a_w > docked_a_h, f'docked overview cards on landscape MAP-A stay landscape-proportioned ({docked_a_w}x{docked_a_h})')
-        check(docked_b_h > docked_b_w, f'docked overview cards on portrait MAP-B adapt to portrait proportions ({docked_b_w}x{docked_b_h})')
+        check(docked_b_h > docked_b_w and 0.58 <= docked_b_ratio <= 0.67,
+              f'docked overview cards on portrait MAP-B use golden-ratio portrait proportions ({docked_b_w}x{docked_b_h}, ratio={docked_b_ratio:.3f})')
         check(docked_a_bbox[0] > 500 and docked_a_bbox[3] < 350,
               f'docked overview map anchors in top-right on primary monitor (bbox={docked_a_bbox})')
         check(docked_b_bbox[0] > 300 and docked_b_bbox[3] < 500,
@@ -296,8 +301,10 @@ with (run / 'hyprland.log').open('w') as log:
         focused_a_h = focused_a_bbox[3] - focused_a_bbox[1]
         focused_b_w = focused_b_bbox[2] - focused_b_bbox[0]
         focused_b_h = focused_b_bbox[3] - focused_b_bbox[1]
+        focused_b_ratio = focused_b_w / max(1, focused_b_h)
         check(focused_a_w > focused_a_h, f'focused overview cards on landscape MAP-A stay landscape-proportioned ({focused_a_w}x{focused_a_h})')
-        check(focused_b_h > focused_b_w, f'focused overview cards on portrait MAP-B adapt to portrait proportions ({focused_b_w}x{focused_b_h})')
+        check(focused_b_h > focused_b_w and 0.58 <= focused_b_ratio <= 0.67,
+              f'focused overview cards on portrait MAP-B use golden-ratio portrait proportions ({focused_b_w}x{focused_b_h}, ratio={focused_b_ratio:.3f})')
         focused_a_cx = (focused_a_bbox[0] + focused_a_bbox[2]) * 0.5
         focused_a_cy = (focused_a_bbox[1] + focused_a_bbox[3]) * 0.5
         focused_b_cx = (focused_b_bbox[0] + focused_b_bbox[2]) * 0.5
@@ -476,9 +483,11 @@ with (run / 'hyprland.log').open('w') as log:
         iso_desk_card_h = iso_desk_b_card[3] - iso_desk_b_card[1]
         iso_desk_thumb_w = iso_desk_b_thumb[2] - iso_desk_b_thumb[0]
         iso_desk_thumb_h = iso_desk_b_thumb[3] - iso_desk_b_thumb[1]
-        check(iso_desk_card_h > iso_desk_card_w and iso_desk_thumb_h > iso_desk_thumb_w and
+        iso_desk_card_ratio = iso_desk_card_w / max(1, iso_desk_card_h)
+        check(iso_desk_card_h > iso_desk_card_w and 0.58 <= iso_desk_card_ratio <= 0.67 and
+              iso_desk_thumb_h > iso_desk_thumb_w and
               iso_desk_thumb_w >= iso_desk_card_w * 0.65,
-              f'portrait desktop HUD thumbnail fills portrait card width cleanly (card={iso_desk_card_w}x{iso_desk_card_h}, thumb={iso_desk_thumb_w}x{iso_desk_thumb_h})')
+              f'portrait desktop HUD thumbnail fills golden-ratio portrait card cleanly (card={iso_desk_card_w}x{iso_desk_card_h} ratio={iso_desk_card_ratio:.3f}, thumb={iso_desk_thumb_w}x{iso_desk_thumb_h})')
         time.sleep(1.7)
 
         # 9b. Overview minimap (centered map-focus AND docked top-right) on empty Karta 2:
@@ -500,9 +509,11 @@ with (run / 'hyprland.log').open('w') as log:
         iso_ov_f_card_h = iso_ov_focused_b_card[3] - iso_ov_focused_b_card[1]
         iso_ov_f_thumb_w = iso_ov_focused_b_thumb[2] - iso_ov_focused_b_thumb[0]
         iso_ov_f_thumb_h = iso_ov_focused_b_thumb[3] - iso_ov_focused_b_thumb[1]
-        check(iso_ov_f_card_h > iso_ov_f_card_w and iso_ov_f_thumb_h > iso_ov_f_thumb_w and
+        iso_ov_f_card_ratio = iso_ov_f_card_w / max(1, iso_ov_f_card_h)
+        check(iso_ov_f_card_h > iso_ov_f_card_w and 0.58 <= iso_ov_f_card_ratio <= 0.67 and
+              iso_ov_f_thumb_h > iso_ov_f_thumb_w and
               iso_ov_f_thumb_w >= iso_ov_f_card_w * 0.65,
-              f'portrait focused overview thumbnail fills portrait card width cleanly (card={iso_ov_f_card_w}x{iso_ov_f_card_h}, thumb={iso_ov_f_thumb_w}x{iso_ov_f_thumb_h})')
+              f'portrait focused overview thumbnail fills golden-ratio portrait card cleanly (card={iso_ov_f_card_w}x{iso_ov_f_card_h} ratio={iso_ov_f_card_ratio:.3f}, thumb={iso_ov_f_thumb_w}x{iso_ov_f_thumb_h})')
         time.sleep(1.3)
         iso_ov_docked_a = screenshot('isolated-overview-docked-a', 'MAP-A')
         iso_ov_docked_b = screenshot('isolated-overview-docked-b', 'MAP-B')
@@ -517,9 +528,11 @@ with (run / 'hyprland.log').open('w') as log:
         iso_ov_d_card_h = iso_ov_docked_b_card[3] - iso_ov_docked_b_card[1]
         iso_ov_d_thumb_w = iso_ov_docked_b_thumb[2] - iso_ov_docked_b_thumb[0]
         iso_ov_d_thumb_h = iso_ov_docked_b_thumb[3] - iso_ov_docked_b_thumb[1]
-        check(iso_ov_d_card_h > iso_ov_d_card_w and iso_ov_d_thumb_h > iso_ov_d_thumb_w and
+        iso_ov_d_card_ratio = iso_ov_d_card_w / max(1, iso_ov_d_card_h)
+        check(iso_ov_d_card_h > iso_ov_d_card_w and 0.58 <= iso_ov_d_card_ratio <= 0.67 and
+              iso_ov_d_thumb_h > iso_ov_d_thumb_w and
               iso_ov_d_thumb_w >= iso_ov_d_card_w * 0.65,
-              f'portrait docked overview thumbnail fills portrait card width cleanly (card={iso_ov_d_card_w}x{iso_ov_d_card_h}, thumb={iso_ov_d_thumb_w}x{iso_ov_d_thumb_h})')
+              f'portrait docked overview thumbnail fills golden-ratio portrait card cleanly (card={iso_ov_d_card_w}x{iso_ov_d_card_h} ratio={iso_ov_d_card_ratio:.3f}, thumb={iso_ov_d_thumb_w}x{iso_ov_d_thumb_h})')
         command('cancel_overview')
 
         # 9c. Removing the action monitor mid-HUD preserves and cleanly expires the
