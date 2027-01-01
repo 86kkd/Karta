@@ -1081,9 +1081,22 @@ class KartaSessionCliTests(unittest.TestCase):
             out_file.parent.mkdir(parents=True)
             out_file.write_text('{"sentinel": true}\n', encoding="utf-8")
 
+            calls: list[str] = []
+
+            def fake_eval_lua(expr: str, timeout: float | None = None) -> str:
+                calls.append(expr)
+                if "session_restore_status" in expr:
+                    path_str = expr.split('"', 2)[1]
+                    self.assertTrue(path_str, "probe must pass a status JSON path because hyprctl eval returns 'ok'")
+                    Path(path_str).write_text(
+                        json.dumps({"active": True, "matched": 12, "total": 49, "unmatched": []}),
+                        encoding="utf-8",
+                    )
+                return "ok"
+
             fake_hypr = mock.Mock()
             fake_hypr.instance = "fake"
-            fake_hypr.eval_lua.return_value = "active=1 matched=12 total=49"
+            fake_hypr.eval_lua.side_effect = fake_eval_lua
 
             args = argparse.Namespace(
                 instance="fake",
@@ -1098,8 +1111,9 @@ class KartaSessionCliTests(unittest.TestCase):
                 rc = mod.cmd_save(args, cfg)
             self.assertEqual(rc, 0)
             self.assertEqual(out_file.read_text(encoding="utf-8"), '{"sentinel": true}\n')
-            # Only the restore-active probe ran; export_session was never invoked.
-            fake_hypr.eval_lua.assert_called_once_with('hl.plugin.karta.session_restore_status("")', timeout=5.0)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("session_restore_status(", calls[0])
+            self.assertNotIn("export_session", calls[0])
 
 
 if __name__ == "__main__":

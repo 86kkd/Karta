@@ -672,6 +672,42 @@ def run_regression_scenarios(run_dir: Path, plugin: Path) -> None:
             f"Scenario D: displaced generic window landed on ws 4 (got {by_title.get('Offline - Antigravity', {}).get('workspace')})",
         )
 
+        # Scenario E: `karta-session save --auto` must skip without overwriting the snapshot
+        # while `begin_session_restore` is active on live Hyprland 0.57.2!
+        sentinel_session = run_dir / "autosave-sentinel.json"
+        sentinel_payload = '{"sentinel": "preserve-during-restore"}\n'
+        sentinel_session.write_text(sentinel_payload, encoding="utf-8")
+        probe_plan = run_dir / "probe-active.plan"
+        probe_plan.write_text(
+            "KARTA_SESSION_PLAN 1\n"
+            "ACTIVE_KARTA 0\n"
+            "FOCUSED DP-LEFT 1\n"
+            "KARTA 0 0 0 0\n"
+            "MEMBER 0 DP-LEFT 1 0\n"
+            "MEMBER 1 DP-RIGHT 2 0\n",
+            encoding="utf-8",
+        )
+        h.lua(f"hl.plugin.karta.begin_session_restore({json.dumps(str(probe_plan))})")
+        try:
+            subprocess.check_call(
+                [
+                    str(KARTA_SESSION),
+                    "-i",
+                    h.instance,
+                    "save",
+                    "--auto",
+                    "-o",
+                    str(sentinel_session),
+                ],
+                env=sing_env,
+            )
+            check(
+                sentinel_session.read_text(encoding="utf-8") == sentinel_payload,
+                "Scenario E: save --auto skipped without overwriting snapshot while session_restore is active",
+            )
+        finally:
+            h.lua("hl.plugin.karta.cancel_session_restore()")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
