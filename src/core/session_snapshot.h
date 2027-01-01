@@ -185,6 +185,7 @@ class PendingRestoreState {
     std::vector<std::string> unmatched_slot_ids() const;
 
     std::optional<SlotAssignment> match_window(const WindowCandidate& candidate);
+    std::vector<TitleRematchEntry> match_window_with_rehome(const WindowCandidate& candidate);
     std::optional<SlotAssignment> dialog_target_for_token(const std::string& restoreToken) const;
     std::vector<TitleRematchEntry> rematch_on_title_change(const WindowCandidate& candidate);
     void forget_window(uintptr_t windowKey);

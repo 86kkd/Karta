@@ -197,14 +197,14 @@ class HyprClient:
             env["WAYLAND_DISPLAY"] = str(self.wl_socket)
         return env
 
-    def ctl(self, *args: str) -> str:
-        return subprocess.check_output(["hyprctl", "-i", self.instance, *args], text=True)
+    def ctl(self, *args: str, timeout: float | None = None) -> str:
+        return subprocess.check_output(["hyprctl", "-i", self.instance, *args], text=True, timeout=timeout)
 
-    def ctl_json(self, *args: str) -> Any:
-        return json.loads(self.ctl(*args, "-j"))
+    def ctl_json(self, *args: str, timeout: float | None = None) -> Any:
+        return json.loads(self.ctl(*args, "-j", timeout=timeout))
 
-    def eval_lua(self, expr: str) -> str:
-        out = self.ctl("eval", expr).strip()
+    def eval_lua(self, expr: str, timeout: float | None = None) -> str:
+        out = self.ctl("eval", expr, timeout=timeout).strip()
         if out.lower().startswith("error"):
             raise RuntimeError(f"hyprctl eval failed: {out}")
         return out
@@ -1412,9 +1412,71 @@ def hypr_notify(hypr: HyprClient, icon: int, time_ms: int, color: str, message: 
     hypr.notify(icon, time_ms, color, message)
 
 
+def eval_lua_with_retry(
+    hypr: HyprClient,
+    expr: str,
+    *,
+    attempts: int = 6,
+    retry_delay: float = 0.5,
+    timeout: float | None = 15.0,
+    context: str = "hyprctl eval",
+) -> str:
+    """Retry transient Hyprland IPC timeouts (e.g. hyprctl exit 6) during heavy startup."""
+    last_exc: Exception | None = None
+    max_tries = max(1, attempts)
+    for attempt in range(1, max_tries + 1):
+        try:
+            return hypr.eval_lua(expr, timeout=timeout)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+            last_exc = exc
+            if attempt >= max_tries:
+                break
+            print(
+                f"karta-session: transient IPC error during {context} ({exc}); "
+                f"retrying ({attempt + 1}/{max_tries})...",
+                file=sys.stderr,
+            )
+            if retry_delay > 0:
+                time.sleep(retry_delay)
+    assert last_exc is not None
+    raise last_exc
+
+
+def poll_restore_status(
+    hypr: HyprClient,
+    status_path: Path,
+    *,
+    timeout: float | None = 12.0,
+) -> dict[str, Any] | None:
+    """Poll plugin restore progress without aborting on transient compositor stalls."""
+    try:
+        hypr.eval_lua(f"hl.plugin.karta.session_restore_status({lua_quote(str(status_path))})", timeout=timeout)
+        if status_path.is_file() and status_path.stat().st_size > 0:
+            data = json.loads(status_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, RuntimeError):
+        return None
+    return None
+
+
+def is_session_restore_active(hypr: HyprClient) -> bool:
+    """Return True when the Karta plugin currently has an active restore in progress."""
+    try:
+        summary = hypr.eval_lua('hl.plugin.karta.session_restore_status("")', timeout=5.0)
+    except Exception:
+        return False
+    return "active=1" in summary.split()
+
+
 def cmd_save(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     hypr = HyprClient(args.instance)
     out_path = Path(args.output).expanduser() if args.output else default_session_path(cfg)
+
+    if args.auto and is_session_restore_active(hypr):
+        if not args.quiet:
+            print("karta-session: auto-save skipped (session restore in progress)", file=sys.stderr)
+        return 0
 
     with tempfile.NamedTemporaryFile(prefix="karta-export-", suffix=".json", delete=False) as tf:
         export_tmp = Path(tf.name)
@@ -1774,6 +1836,9 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
     restore_started = False
     spawned_procs: dict[str, subprocess.Popen[Any]] = {}
+    matched = 0
+    total = len(slot_meta)
+    unmatched_ids: list[str] = []
     try:
         removed_locks = clean_stale_kicad_lockfiles(per_window_launches)
         if removed_locks:
@@ -1782,7 +1847,14 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 file=sys.stderr,
             )
 
-        hypr.eval_lua(f"hl.plugin.karta.begin_session_restore({lua_quote(str(plan_path))})")
+        eval_lua_with_retry(
+            hypr,
+            f"hl.plugin.karta.begin_session_restore({lua_quote(str(plan_path))})",
+            attempts=4,
+            retry_delay=0.5,
+            timeout=15.0,
+            context="begin_session_restore",
+        )
         restore_started = True
 
         stagger = max(0.0, float(cfg.get("launch_stagger_ms", 120)) / 1000.0)
@@ -1822,41 +1894,73 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
         timeout = float(args.timeout) if args.timeout is not None else float(cfg.get("restore_timeout_sec", 25.0))
         settle = float(cfg.get("title_settle_sec", 3.5)) if launched_singletons > 0 else 0.8
-        deadline = time.monotonic() + max(1.0, timeout)
-        matched = 0
-        total = 0
-        unmatched_ids: list[str] = []
+        now = time.monotonic()
+        deadline = now + max(1.0, timeout)
+        hard_deadline = deadline + (15.0 if args.timeout is None else 0.0)
         all_matched_at: float | None = None
+        last_progress_at = now
+        last_ipc_warn_at = 0.0
+        ipc_timeouts = 0
 
-        while time.monotonic() < deadline:
-            hypr.eval_lua(f"hl.plugin.karta.session_restore_status({lua_quote(str(status_path))})")
-            if status_path.is_file() and status_path.stat().st_size > 0:
-                st = json.loads(status_path.read_text(encoding="utf-8"))
+        while True:
+            now = time.monotonic()
+            if now >= deadline:
+                # Under heavy cold-boot load, extend briefly while windows are still actively mapping.
+                if args.timeout is None and total > 0 and matched < total and (now - last_progress_at) < 5.0 and deadline < hard_deadline:
+                    deadline = min(hard_deadline, now + 5.0)
+                else:
+                    break
+
+            st = poll_restore_status(hypr, status_path)
+            if st is None:
+                ipc_timeouts += 1
+                if now - last_ipc_warn_at >= 2.0:
+                    print(
+                        f"karta-session: transient IPC timeout while polling restore status "
+                        f"(count={ipc_timeouts}); keeping restore active and retrying...",
+                        file=sys.stderr,
+                    )
+                    last_ipc_warn_at = now
+                time.sleep(0.5)
+                continue
+
+            new_matched = int(st.get("matched", 0))
+            if new_matched > matched:
+                last_progress_at = time.monotonic()
+            matched = new_matched
+            total = int(st.get("total", 0))
+            unmatched_ids = [str(x) for x in st.get("unmatched", [])]
+            known_dead = sum(
+                1
+                for sid in unmatched_ids
+                if sid in failures_by_slot
+                or (sid in spawned_procs and spawned_procs[sid].poll() not in (None, 0))
+            )
+            if total > 0 and (matched + known_dead) >= total:
+                if all_matched_at is None:
+                    all_matched_at = time.monotonic()
+                if time.monotonic() - all_matched_at >= settle:
+                    break
+            time.sleep(0.45)
+
+        # Final status snapshot right before finish (with transient IPC tolerance).
+        for _ in range(3):
+            st = poll_restore_status(hypr, status_path)
+            if st is not None:
                 matched = int(st.get("matched", 0))
                 total = int(st.get("total", 0))
                 unmatched_ids = [str(x) for x in st.get("unmatched", [])]
-                known_dead = sum(
-                    1
-                    for sid in unmatched_ids
-                    if sid in failures_by_slot
-                    or (sid in spawned_procs and spawned_procs[sid].poll() not in (None, 0))
-                )
-                if total > 0 and (matched + known_dead) >= total:
-                    if all_matched_at is None:
-                        all_matched_at = time.monotonic()
-                    if time.monotonic() - all_matched_at >= settle:
-                        break
-            time.sleep(0.35)
+                break
+            time.sleep(0.5)
 
-        # Final status snapshot right before finish so unmatched slots are exact.
-        hypr.eval_lua(f"hl.plugin.karta.session_restore_status({lua_quote(str(status_path))})")
-        if status_path.is_file() and status_path.stat().st_size > 0:
-            st = json.loads(status_path.read_text(encoding="utf-8"))
-            matched = int(st.get("matched", 0))
-            total = int(st.get("total", 0))
-            unmatched_ids = [str(x) for x in st.get("unmatched", [])]
-
-        hypr.eval_lua("hl.plugin.karta.finish_session_restore()")
+        eval_lua_with_retry(
+            hypr,
+            "hl.plugin.karta.finish_session_restore()",
+            attempts=6,
+            retry_delay=0.5,
+            timeout=15.0,
+            context="finish_session_restore",
+        )
         restore_started = False
 
         # Reconcile unmatched slots with spawned process exit status.
@@ -1921,8 +2025,8 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         append_restore_failure_log(
             log_path,
             path,
-            0,
-            len(slot_meta),
+            matched,
+            total or len(slot_meta),
             [
                 {
                     "slotId": "restore",

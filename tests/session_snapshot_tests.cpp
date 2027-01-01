@@ -449,6 +449,175 @@ void test_pending_restore_dialog_does_not_steal_tiled_slot() {
                 "saved floating window slot still matches its floating candidate");
 }
 
+void test_generic_initial_title_and_immediate_rehome_on_open() {
+    using namespace KartaSession;
+
+    SessionDocument plan;
+    plan.activeKartaId = 0;
+    plan.monitors = {make_monitor(0, "DP-3", 3840, 2160)};
+    KartaEntry k0{.kartaId = 0, .tileX = 0, .tileY = 0, .ephemeral = false,
+                  .members = {{.monitorId = 0, .monitorName = "DP-3", .workspaceId = 4, .special = false}}};
+    KartaEntry k1{.kartaId = 1, .tileX = 1, .tileY = 0, .ephemeral = false,
+                  .members = {{.monitorId = 0, .monitorName = "DP-3", .workspaceId = 10, .special = false}}};
+    plan.kartas = {k0, k1};
+
+    auto makeWs = [](int wsId, std::string slotId, std::string appId, std::string title, std::string initTitle) {
+        WorkspaceLayoutPlan ws;
+        ws.workspaceId = wsId;
+        LaneSlot lane;
+        StackSlot st;
+        WindowSlot slot;
+        slot.slotId = std::move(slotId);
+        slot.appId = std::move(appId);
+        slot.initialAppId = slot.appId;
+        slot.title = std::move(title);
+        slot.initialTitle = std::move(initTitle);
+        st.windows.push_back(std::move(slot));
+        lane.stacks.push_back(std::move(st));
+        ws.lanes.push_back(std::move(lane));
+        return ws;
+    };
+
+    plan.workspaces = {
+        makeWs(4, "ag1", "antigravity", "湿片模型优化 - Outside of Proje...", "Antigravity"),
+        makeWs(10, "ag2", "antigravity", "Karta Plugin - Antigravity", "Antigravity"),
+    };
+
+    const auto remapped = remap_kartas_to_monitors(plan, plan.monitors);
+    PendingRestoreState state;
+    state.start(plan, remapped.workspaceToMonitorId);
+
+    // Window 1 opens with generic startup title == appId ("Antigravity"):
+    // MUST stay tentative (AppIdFallback), NEVER lock at ExactTitle via initialTitle == initialTitle!
+    WindowCandidate w1 = make_candidate(8001, "antigravity", "Antigravity");
+    w1.initialAppId = "antigravity";
+    w1.initialTitle = "Antigravity";
+    w1.currentWorkspaceId = 1;
+    const auto r1 = state.match_window_with_rehome(w1);
+    expect_eq(r1.size(), size_t{1}, "generic Antigravity window claims one tentative slot");
+    expect_true(r1[0].assignment.slotId == "ag1" && r1[0].assignment.tier == MatchTier::AppIdFallback,
+                "generic Antigravity startup title stays AppIdFallback instead of ExactTitle lock");
+
+    // Window 2 opens ALREADY carrying its real project title for ag1 (and never emits another title event).
+    // match_window_with_rehome must immediately place Window 2 into ag1 (ws 4) and displace Window 1 into ag2 (ws 10)!
+    WindowCandidate w2 = make_candidate(8002, "antigravity", "湿片模型优化 - Outside of Proje...");
+    w2.initialAppId = "antigravity";
+    w2.initialTitle = "Antigravity";
+    w2.currentWorkspaceId = 1;
+    const auto r2 = state.match_window_with_rehome(w2);
+    expect_eq(r2.size(), size_t{2}, "exact-title arrival immediately swaps with tentative occupant");
+    expect_true(r2[0].windowKey == 8002 && r2[0].assignment.slotId == "ag1" &&
+                    r2[0].assignment.workspaceId == 4 && r2[0].assignment.tier == MatchTier::ExactTitle &&
+                    r2[0].previousWorkspaceId == 1,
+                "Window 2 moves directly from ws 1 to ag1 (ws 4) at ExactTitle");
+    expect_true(r2[1].windowKey == 8001 && r2[1].assignment.slotId == "ag2" &&
+                    r2[1].assignment.workspaceId == 10 && r2[1].assignment.tier == MatchTier::AppIdFallback &&
+                    r2[1].previousWorkspaceId == 4,
+                "Window 1 is displaced cleanly from ws 4 to ag2 (ws 10) at AppIdFallback");
+
+    // "Problem loading page" must be treated as a generic placeholder title (never locks or rematches).
+    WindowCandidate ffErr = make_candidate(8001, "antigravity", "Problem loading page — Mozilla Firefox");
+    expect_eq(state.rematch_on_title_change(ffErr).size(), size_t{0},
+              "Problem loading page placeholder does not disturb placement");
+}
+
+void test_token_reclaim_tier_upgrade_and_kicad_family_match() {
+    using namespace KartaSession;
+
+    SessionDocument plan;
+    plan.activeKartaId = 0;
+    plan.monitors = {make_monitor(0, "DP-3", 3840, 2160)};
+    plan.kartas = {{
+        .kartaId = 0,
+        .tileX = 0,
+        .tileY = 0,
+        .ephemeral = false,
+        .members = {{.monitorId = 0, .monitorName = "DP-3", .workspaceId = 10, .special = false}},
+    }};
+
+    WorkspaceLayoutPlan ws10;
+    ws10.workspaceId = 10;
+    LaneSlot lane;
+    StackSlot s0;
+    WindowSlot kicadSch;
+    kicadSch.slotId = "k1";
+    kicadSch.appId = "org.kicad.kicad";
+    kicadSch.initialAppId = "org.kicad.kicad";
+    kicadSch.title = "foc_power — Schematic Editor";
+    kicadSch.initialTitle = "KiCad";
+    s0.windows.push_back(std::move(kicadSch));
+
+    WindowSlot kicadPcb;
+    kicadPcb.slotId = "k2";
+    kicadPcb.appId = "org.kicad.kicad";
+    kicadPcb.initialAppId = "org.kicad.kicad";
+    kicadPcb.title = "foc_power — PCB Editor";
+    kicadPcb.initialTitle = "KiCad";
+    s0.windows.push_back(std::move(kicadPcb));
+
+    WindowSlot hintSlot;
+    hintSlot.slotId = "ff_hint";
+    hintSlot.appId = "firefox";
+    hintSlot.initialAppId = "firefox";
+    hintSlot.title = "Karta Session Restore Guide — Mozilla Firefox";
+    hintSlot.initialTitle = "Mozilla Firefox";
+    s0.windows.push_back(std::move(hintSlot));
+
+    WindowSlot otherFf;
+    otherFf.slotId = "ff_other";
+    otherFf.appId = "firefox";
+    otherFf.initialAppId = "firefox";
+    otherFf.title = "ArchWiki — Mozilla Firefox";
+    otherFf.initialTitle = "Mozilla Firefox";
+    s0.windows.push_back(std::move(otherFf));
+
+    lane.stacks.push_back(std::move(s0));
+    ws10.lanes.push_back(std::move(lane));
+    plan.workspaces = {ws10};
+
+    const auto remapped = remap_kartas_to_monitors(plan, plan.monitors);
+    PendingRestoreState state;
+    state.start(plan, remapped.workspaceToMonitorId);
+
+    // 1. Standalone eeschema without token matches saved org.kicad.kicad schematic slot by family + title.
+    WindowCandidate schNoToken = make_candidate(9101, "org.kicad.eeschema", "foc_power — Schematic Editor");
+    schNoToken.initialAppId = "org.kicad.eeschema";
+    const auto rSch = state.match_window_with_rehome(schNoToken);
+    expect_eq(rSch.size(), size_t{1}, "standalone org.kicad.eeschema matches saved org.kicad.kicad slot");
+    expect_true(rSch[0].assignment.slotId == "k1" && rSch[0].assignment.tier == MatchTier::ExactTitle,
+                "KiCad family equivalence matches exact schematic slot");
+
+    // 2. Token-bearing window reclaims its exact slot if a tentative fallback window previously took it.
+    WindowCandidate strayKicad = make_candidate(9102, "org.kicad.kicad", "KiCad");
+    const auto rStray = state.match_window_with_rehome(strayKicad);
+    expect_true(rStray.size() == 1 && rStray[0].assignment.slotId == "k2" &&
+                    rStray[0].assignment.tier == MatchTier::AppIdFallback,
+                "stray KiCad takes unclaimed k2 at AppIdFallback");
+
+    WindowCandidate realK2 = make_candidate(9103, "org.kicad.pcbnew", "foc_power — PCB Editor", "k2");
+    const auto rToken = state.match_window_with_rehome(realK2);
+    expect_true(!rToken.empty() && rToken[0].windowKey == 9103 &&
+                    rToken[0].assignment.slotId == "k2" && rToken[0].assignment.tier == MatchTier::Token,
+                "token-bearing window reclaims k2 from tentative fallback occupant");
+
+    // 3. ExactTitle displaces a weaker TitleHint occupant cleanly.
+    WindowCandidate weakHint = make_candidate(9201, "firefox", "Karta — Mozilla Firefox");
+    const auto rWeak = state.match_window_with_rehome(weakHint);
+    expect_true(rWeak.size() == 1 && rWeak[0].assignment.slotId == "ff_hint" &&
+                    rWeak[0].assignment.tier == MatchTier::TitleHint,
+                "substring title claims ff_hint at TitleHint");
+
+    WindowCandidate exactFf = make_candidate(9202, "firefox", "Karta Session Restore Guide — Mozilla Firefox");
+    const auto rExact = state.match_window_with_rehome(exactFf);
+    expect_eq(rExact.size(), size_t{2}, "ExactTitle displaces weaker TitleHint occupant");
+    expect_true(rExact[0].windowKey == 9202 && rExact[0].assignment.slotId == "ff_hint" &&
+                    rExact[0].assignment.tier == MatchTier::ExactTitle,
+                "ExactTitle window takes ff_hint");
+    expect_true(rExact[1].windowKey == 9201 && rExact[1].assignment.slotId == "ff_other" &&
+                    rExact[1].assignment.tier == MatchTier::AppIdFallback,
+                "displaced TitleHint window demotes to AppIdFallback on ff_other");
+}
+
 } // namespace
 
 void run_session_snapshot_tests() {
@@ -458,4 +627,6 @@ void run_session_snapshot_tests() {
     test_pending_restore_out_of_order_projection();
     test_pending_restore_firefox_title_rematch_and_swap();
     test_pending_restore_dialog_does_not_steal_tiled_slot();
+    test_generic_initial_title_and_immediate_rehome_on_open();
+    test_token_reclaim_tier_upgrade_and_kicad_family_match();
 }

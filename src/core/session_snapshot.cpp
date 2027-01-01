@@ -178,10 +178,16 @@ std::string trim_copy(std::string_view input) {
     return std::string(input.substr(first, last - first + 1));
 }
 
-bool app_ids_match(const std::string& slotAppId,
-                   const std::string& slotInitialAppId,
-                   const std::string& candAppId,
-                   const std::string& candInitialAppId) {
+bool is_kicad_app_id(const std::string& lowered) {
+    return lowered == "org.kicad.kicad" || lowered == "kicad" ||
+           lowered == "org.kicad.eeschema" || lowered == "eeschema" ||
+           lowered == "org.kicad.pcbnew" || lowered == "pcbnew";
+}
+
+bool app_ids_exact_match(const std::string& slotAppId,
+                         const std::string& slotInitialAppId,
+                         const std::string& candAppId,
+                         const std::string& candInitialAppId) {
     const auto s1 = to_lower_ascii(slotAppId);
     const auto s2 = to_lower_ascii(slotInitialAppId);
     const auto c1 = to_lower_ascii(candAppId);
@@ -190,6 +196,21 @@ bool app_ids_match(const std::string& slotAppId,
         return !a.empty() && !b.empty() && a == b;
     };
     return nonEmptyEq(s1, c1) || nonEmptyEq(s1, c2) || nonEmptyEq(s2, c1) || nonEmptyEq(s2, c2);
+}
+
+bool app_ids_match(const std::string& slotAppId,
+                   const std::string& slotInitialAppId,
+                   const std::string& candAppId,
+                   const std::string& candInitialAppId) {
+    if (app_ids_exact_match(slotAppId, slotInitialAppId, candAppId, candInitialAppId))
+        return true;
+    const auto s1 = to_lower_ascii(slotAppId);
+    const auto s2 = to_lower_ascii(slotInitialAppId);
+    const auto c1 = to_lower_ascii(candAppId);
+    const auto c2 = to_lower_ascii(candInitialAppId);
+    const bool slotIsKicad = is_kicad_app_id(s1) || is_kicad_app_id(s2);
+    const bool candIsKicad = is_kicad_app_id(c1) || is_kicad_app_id(c2);
+    return slotIsKicad && candIsKicad;
 }
 
 // Strip common trailing browser/app suffixes so title hints compare the actual
@@ -202,7 +223,12 @@ std::string strip_common_app_suffix(std::string_view title) {
         " - Chromium",
         " - Brave",
         " - Visual Studio Code",
+        " — Visual Studio Code",
         " - Antigravity",
+        " — Antigravity",
+        " - Cursor",
+        " — Cursor",
+        " - Obsidian",
         " - WPS Office",
     };
     std::string trimmed = trim_copy(title);
@@ -216,26 +242,66 @@ std::string strip_common_app_suffix(std::string_view title) {
     return trimmed;
 }
 
-bool is_generic_placeholder_title(std::string_view title) {
+bool is_generic_placeholder_title(std::string_view title,
+                                  std::string_view appId = {},
+                                  std::string_view initialAppId = {}) {
     const auto lowered = to_lower_ascii(trim_copy(title));
     if (lowered.empty())
         return true;
+    const auto core = to_lower_ascii(strip_common_app_suffix(title));
+    if (core.empty())
+        return true;
+
+    const auto lowerApp = to_lower_ascii(trim_copy(appId));
+    const auto lowerInitApp = to_lower_ascii(trim_copy(initialAppId));
+    if ((!lowerApp.empty() && (lowered == lowerApp || core == lowerApp)) ||
+        (!lowerInitApp.empty() && (lowered == lowerInitApp || core == lowerInitApp)))
+        return true;
+
+    if (core.starts_with("untitled [unsaved]"))
+        return true;
+
     static constexpr std::string_view kPlaceholders[] = {
         "mozilla firefox",
         "firefox",
+        "firefox nightly",
+        "zen",
+        "zen browser",
         "new tab",
         "untitled",
+        "untitled [unsaved]",
         "chromium",
         "google chrome",
+        "brave",
+        "brave browser",
+        "vivaldi",
+        "microsoft edge",
         "about:blank",
         "loading...",
+        "problem loading page",
+        "server not found",
+        "antigravity",
+        "visual studio code",
+        "code",
+        "cursor",
+        "obsidian",
+        "wechat",
+        "weixin",
+        "wps office",
+        "telegram",
+        "discord",
+        "spotify",
+        "slack",
+        "kicad",
         "kitty",
         "alacritty",
         "foot",
         "ghostty",
+        "wezterm",
+        "konsole",
     };
     for (const auto candidate : kPlaceholders) {
-        if (lowered == candidate)
+        if (lowered == candidate || core == candidate)
             return true;
     }
     return false;
@@ -243,26 +309,40 @@ bool is_generic_placeholder_title(std::string_view title) {
 
 MatchTier evaluate_title_match(const std::string& slotTitle,
                                const std::string& slotInitialTitle,
+                               const std::string& slotAppId,
+                               const std::string& slotInitialAppId,
                                const std::string& candTitle,
-                               const std::string& candInitialTitle) {
+                               const std::string& candInitialTitle,
+                               const std::string& candAppId,
+                               const std::string& candInitialAppId) {
     const auto st = trim_copy(slotTitle);
     const auto sit = trim_copy(slotInitialTitle);
     const auto ct = trim_copy(candTitle);
     const auto cit = trim_copy(candInitialTitle);
 
-    const bool candTitleMeaningful = !is_generic_placeholder_title(ct);
-    const bool candInitMeaningful = !is_generic_placeholder_title(cit);
+    const bool slotTitleMeaningful = !is_generic_placeholder_title(st, slotAppId, slotInitialAppId);
+    const bool candTitleMeaningful = !is_generic_placeholder_title(ct, candAppId, candInitialAppId);
+    const bool candInitMeaningful = !is_generic_placeholder_title(cit, candAppId, candInitialAppId);
 
-    if (candTitleMeaningful && !is_generic_placeholder_title(st) && ct == st)
+    if (candTitleMeaningful && slotTitleMeaningful && ct == st)
         return MatchTier::ExactTitle;
-    if (candInitMeaningful && !is_generic_placeholder_title(sit) && cit == sit)
+
+    // Only match on initialTitle when the saved window's initialTitle was itself
+    // a distinguishing non-generic title (not a shared splash/app title superseded
+    // by a real document/project title like "Antigravity" -> "Project X - Antigravity").
+    const bool slotInitDistinguishing =
+        !is_generic_placeholder_title(sit, slotAppId, slotInitialAppId) &&
+        (!slotTitleMeaningful || st == sit);
+    if (candInitMeaningful && slotInitDistinguishing && cit == sit)
         return MatchTier::ExactTitle;
-    if (candTitleMeaningful && !is_generic_placeholder_title(sit) && ct == sit)
+    if (candTitleMeaningful && slotInitDistinguishing && ct == sit)
         return MatchTier::ExactTitle;
 
     const auto stCore = to_lower_ascii(strip_common_app_suffix(st));
     const auto ctCore = to_lower_ascii(strip_common_app_suffix(ct));
-    if (candTitleMeaningful && !is_generic_placeholder_title(stCore) && !is_generic_placeholder_title(ctCore)) {
+    if (candTitleMeaningful && slotTitleMeaningful &&
+        !is_generic_placeholder_title(stCore, slotAppId, slotInitialAppId) &&
+        !is_generic_placeholder_title(ctCore, candAppId, candInitialAppId)) {
         if (stCore == ctCore)
             return MatchTier::ExactTitle;
         if (stCore.size() >= 4 && ctCore.size() >= 4 &&
@@ -948,12 +1028,16 @@ std::optional<SlotAssignment> PendingRestoreState::match_window(const WindowCand
         if (!app_ids_match(slot.appId, slot.initialAppId, candidate.appId, candidate.initialAppId))
             continue;
 
-        const auto titleTier = evaluate_title_match(slot.title, slot.initialTitle, candidate.title, candidate.initialTitle);
+        const auto titleTier = evaluate_title_match(
+            slot.title, slot.initialTitle, slot.appId, slot.initialAppId,
+            candidate.title, candidate.initialTitle, candidate.appId, candidate.initialAppId);
         const MatchTier tier = titleTier != MatchTier::None ? titleTier : MatchTier::AppIdFallback;
 
         int score = static_cast<int>(tier) * 100;
         if (slot.floating == candidate.floating)
             score += 20;
+        if (app_ids_exact_match(slot.appId, slot.initialAppId, candidate.appId, candidate.initialAppId))
+            score += 15;
         if (candidate.currentWorkspaceId > 0 && slot.workspaceId == candidate.currentWorkspaceId)
             score += 5;
 
@@ -974,6 +1058,109 @@ std::optional<SlotAssignment> PendingRestoreState::match_window(const WindowCand
     return make_assignment(*bestSlot, bestTier);
 }
 
+std::vector<TitleRematchEntry> PendingRestoreState::match_window_with_rehome(const WindowCandidate& candidate) {
+    if (!active_ || candidate.windowKey == 0)
+        return {};
+
+    if (const auto existing = slotIdByWindowKey_.find(candidate.windowKey); existing != slotIdByWindowKey_.end()) {
+        if (const auto* slot = find_slot(existing->second)) {
+            const auto claimIt = claimBySlotId_.find(existing->second);
+            const auto tier = claimIt != claimBySlotId_.end() ? claimIt->second.tier : MatchTier::AppIdFallback;
+            return {{
+                .windowKey = candidate.windowKey,
+                .previousWorkspaceId = candidate.currentWorkspaceId,
+                .assignment = make_assignment(*slot, tier),
+            }};
+        }
+    }
+
+    // Tier 1: exact KARTA_RESTORE_TOKEN can reclaim its slot if a weaker
+    // tentative (non-token) occupant previously claimed it.
+    if (!candidate.restoreToken.empty()) {
+        if (const auto* slot = find_slot(candidate.restoreToken)) {
+            if (!slot->floating && candidate.dialogLike)
+                return {};
+            const auto existingClaim = claimBySlotId_.find(slot->slotId);
+            if (existingClaim == claimBySlotId_.end()) {
+                claimBySlotId_[slot->slotId] = {.windowKey = candidate.windowKey, .tier = MatchTier::Token};
+                slotIdByWindowKey_[candidate.windowKey] = slot->slotId;
+                if (!slot->floating && !slot->special)
+                    touchedWorkspaces_.insert(slot->workspaceId);
+                return {{
+                    .windowKey = candidate.windowKey,
+                    .previousWorkspaceId = candidate.currentWorkspaceId,
+                    .assignment = make_assignment(*slot, MatchTier::Token),
+                }};
+            }
+            if (existingClaim->second.tier < MatchTier::Token) {
+                const uintptr_t displacedKey = existingClaim->second.windowKey;
+                const int displacedOldWs = slot->workspaceId;
+
+                claimBySlotId_[slot->slotId] = {.windowKey = candidate.windowKey, .tier = MatchTier::Token};
+                slotIdByWindowKey_.erase(displacedKey);
+                slotIdByWindowKey_[candidate.windowKey] = slot->slotId;
+                if (!slot->floating && !slot->special)
+                    touchedWorkspaces_.insert(slot->workspaceId);
+
+                std::vector<TitleRematchEntry> changes;
+                changes.push_back({
+                    .windowKey = candidate.windowKey,
+                    .previousWorkspaceId = candidate.currentWorkspaceId,
+                    .assignment = make_assignment(*slot, MatchTier::Token),
+                });
+
+                // Relocate the displaced tentative window into an unclaimed compatible slot if one exists.
+                for (const auto& altSlot : flatSlots_) {
+                    if (claimBySlotId_.contains(altSlot.slotId))
+                        continue;
+                    if (altSlot.floating != slot->floating)
+                        continue;
+                    if (!app_ids_match(altSlot.appId, altSlot.initialAppId, slot->appId, slot->initialAppId))
+                        continue;
+                    claimBySlotId_[altSlot.slotId] = {.windowKey = displacedKey, .tier = MatchTier::AppIdFallback};
+                    slotIdByWindowKey_[displacedKey] = altSlot.slotId;
+                    if (!altSlot.floating && !altSlot.special)
+                        touchedWorkspaces_.insert(altSlot.workspaceId);
+                    changes.push_back({
+                        .windowKey = displacedKey,
+                        .previousWorkspaceId = displacedOldWs,
+                        .assignment = make_assignment(altSlot, MatchTier::AppIdFallback),
+                    });
+                    break;
+                }
+                return changes;
+            }
+        }
+    }
+
+    const auto assigned = match_window(candidate);
+    if (!assigned)
+        return {};
+
+    // If a window arrives already carrying its final non-generic title (e.g.
+    // Electron/IDE or fast-loading browser window) and landed in a fallback slot
+    // because an earlier placeholder window tentatively took its real slot,
+    // immediately swap before moving so it goes straight to its true workspace
+    // even if it never emits another title-change event.
+    if (assigned->tier < MatchTier::ExactTitle &&
+        !is_generic_placeholder_title(candidate.title, candidate.appId, candidate.initialAppId)) {
+        auto rematched = rematch_on_title_change(candidate);
+        if (!rematched.empty()) {
+            for (auto& entry : rematched) {
+                if (entry.windowKey == candidate.windowKey)
+                    entry.previousWorkspaceId = candidate.currentWorkspaceId;
+            }
+            return rematched;
+        }
+    }
+
+    return {{
+        .windowKey = candidate.windowKey,
+        .previousWorkspaceId = candidate.currentWorkspaceId,
+        .assignment = *assigned,
+    }};
+}
+
 std::optional<SlotAssignment> PendingRestoreState::dialog_target_for_token(const std::string& restoreToken) const {
     if (!active_ || restoreToken.empty())
         return std::nullopt;
@@ -988,20 +1175,14 @@ std::optional<SlotAssignment> PendingRestoreState::dialog_target_for_token(const
 }
 
 std::vector<TitleRematchEntry> PendingRestoreState::rematch_on_title_change(const WindowCandidate& candidate) {
-    if (!active_ || candidate.windowKey == 0 || is_generic_placeholder_title(candidate.title))
+    if (!active_ || candidate.windowKey == 0 ||
+        is_generic_placeholder_title(candidate.title, candidate.appId, candidate.initialAppId))
         return {};
 
     const auto existingIt = slotIdByWindowKey_.find(candidate.windowKey);
     if (existingIt == slotIdByWindowKey_.end()) {
         // Window wasn't matched at open time (e.g., delayed appID/title); try matching now.
-        if (const auto assigned = match_window(candidate)) {
-            return {{
-                .windowKey = candidate.windowKey,
-                .previousWorkspaceId = candidate.currentWorkspaceId,
-                .assignment = *assigned,
-            }};
-        }
-        return {};
+        return match_window_with_rehome(candidate);
     }
 
     const std::string currentSlotId = existingIt->second;
@@ -1016,14 +1197,15 @@ std::vector<TitleRematchEntry> PendingRestoreState::rematch_on_title_change(cons
 
     // Check if the window already matches its current slot by title — upgrade its tier in place!
     const auto currentTitleMatch = evaluate_title_match(
-        currentSlot->title, currentSlot->initialTitle, candidate.title, candidate.initialTitle);
+        currentSlot->title, currentSlot->initialTitle, currentSlot->appId, currentSlot->initialAppId,
+        candidate.title, candidate.initialTitle, candidate.appId, candidate.initialAppId);
     if (currentTitleMatch == MatchTier::ExactTitle) {
         currentClaimIt->second.tier = MatchTier::ExactTitle;
         return {};
     }
 
-    // Look for a better slot of the same appId that is either unclaimed or only
-    // tentatively claimed (AppIdFallback).
+    // Look for a strictly better slot of the same appId that is either unclaimed
+    // or occupied at a strictly weaker (< ExactTitle) tier.
     const FlatSlot* targetSlot = nullptr;
     MatchTier targetTier = currentTitleMatch;
     int bestScore = static_cast<int>(currentTitleMatch) * 100 + 1;
@@ -1031,16 +1213,20 @@ std::vector<TitleRematchEntry> PendingRestoreState::rematch_on_title_change(cons
     for (const auto& slot : flatSlots_) {
         if (slot.slotId == currentSlotId)
             continue;
+        if (!slot.floating && candidate.dialogLike)
+            continue;
         if (!app_ids_match(slot.appId, slot.initialAppId, candidate.appId, candidate.initialAppId))
+            continue;
+
+        const auto titleTier = evaluate_title_match(
+            slot.title, slot.initialTitle, slot.appId, slot.initialAppId,
+            candidate.title, candidate.initialTitle, candidate.appId, candidate.initialAppId);
+        if (titleTier <= currentTitleMatch)
             continue;
 
         const auto claimIt = claimBySlotId_.find(slot.slotId);
         const bool isClaimed = claimIt != claimBySlotId_.end();
-        if (isClaimed && claimIt->second.tier > MatchTier::AppIdFallback)
-            continue;
-
-        const auto titleTier = evaluate_title_match(slot.title, slot.initialTitle, candidate.title, candidate.initialTitle);
-        if (titleTier == MatchTier::None)
+        if (isClaimed && (claimIt->second.tier >= MatchTier::ExactTitle || titleTier <= claimIt->second.tier))
             continue;
 
         int score = static_cast<int>(titleTier) * 100;
@@ -1048,6 +1234,8 @@ std::vector<TitleRematchEntry> PendingRestoreState::rematch_on_title_change(cons
             score += 30; // Prefer unclaimed slots over swapping.
         if (slot.floating == candidate.floating)
             score += 10;
+        if (app_ids_exact_match(slot.appId, slot.initialAppId, candidate.appId, candidate.initialAppId))
+            score += 5;
 
         if (score > bestScore) {
             bestScore = score;
@@ -1083,8 +1271,10 @@ std::vector<TitleRematchEntry> PendingRestoreState::rematch_on_title_change(cons
         });
     } else {
         // Swap tentatively placed window in targetSlot back into currentSlot.
+        // Demote displaced occupant to AppIdFallback on its new fallback slot so
+        // it never carries a stale TitleHint from targetSlot.
         const uintptr_t displacedKey = targetClaimIt->second.windowKey;
-        const MatchTier displacedTier = targetClaimIt->second.tier;
+        const MatchTier displacedTier = MatchTier::AppIdFallback;
 
         claimBySlotId_[targetSlot->slotId] = {.windowKey = candidate.windowKey, .tier = targetTier};
         claimBySlotId_[currentSlotId] = {.windowKey = displacedKey, .tier = displacedTier};

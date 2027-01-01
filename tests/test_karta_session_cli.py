@@ -837,6 +837,270 @@ class KartaSessionCliTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual(len(calls), 1)
 
+    def test_cmd_restore_survives_transient_hyprctl_exit_6_and_finishes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = dict(mod.DEFAULT_CONFIG)
+            cfg["state_dir"] = str(root / "state")
+            cfg["launch_stagger_ms"] = 0
+            cfg["title_settle_sec"] = 0.0
+
+            session_file = root / "session.json"
+            doc = {
+                "version": 1,
+                "activeKartaId": 0,
+                "focusedMonitorName": "DP-3",
+                "focusedWorkspaceId": 2,
+                "kartas": [
+                    {
+                        "kartaId": 0,
+                        "tileX": 0,
+                        "tileY": 0,
+                        "ephemeral": False,
+                        "members": [{"monitorId": 0, "monitorName": "DP-3", "workspaceId": 2, "special": False}],
+                    }
+                ],
+                "workspaces": [
+                    {
+                        "workspaceId": 2,
+                        "activeLaneIndex": 0,
+                        "lanes": [
+                            {
+                                "mode": 0,
+                                "ephemeral": False,
+                                "activeStackIndex": 0,
+                                "stacks": [
+                                    {
+                                        "width": 2,
+                                        "fullscreened": False,
+                                        "maximized": False,
+                                        "geom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                        "memGeom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                        "activeWindowIndex": 0,
+                                        "windows": [
+                                            {
+                                                "slotId": "t0",
+                                                "appId": "kitty",
+                                                "initialAppId": "kitty",
+                                                "title": "shell",
+                                                "initialTitle": "kitty",
+                                                "marks": [],
+                                                "launch": {"mode": "per_window", "kind": "generic", "argv": ["/bin/true"], "cwd": str(root)},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "floatingWindows": [],
+            }
+            session_file.write_text(json.dumps(doc), encoding="utf-8")
+
+            status_calls = 0
+            finish_calls = 0
+            cancelled = False
+
+            def fake_eval_lua(expr: str, timeout: float | None = None) -> str:
+                nonlocal status_calls, finish_calls, cancelled
+                if "cancel_session_restore" in expr:
+                    cancelled = True
+                    return "true"
+                if "begin_session_restore" in expr:
+                    return "true"
+                if "session_restore_status" in expr:
+                    status_calls += 1
+                    if status_calls in (1, 2):
+                        raise mod.subprocess.CalledProcessError(6, ["hyprctl", "eval", expr])
+                    if status_calls == 3:
+                        raise mod.subprocess.TimeoutExpired(["hyprctl", "eval", expr], timeout=12.0)
+                    # Extract status JSON path inside quotes and write matched=1/1.
+                    path_str = expr.split('"', 2)[1]
+                    Path(path_str).write_text(
+                        json.dumps({"active": True, "matched": 1, "total": 1, "unmatched": []}),
+                        encoding="utf-8",
+                    )
+                    return "active=1 matched=1 total=1"
+                if "finish_session_restore" in expr:
+                    finish_calls += 1
+                    if finish_calls == 1:
+                        raise mod.subprocess.CalledProcessError(6, ["hyprctl", "eval", expr])
+                    return "true"
+                return "ok"
+
+            fake_hypr = mock.Mock()
+            fake_hypr.target_env.return_value = {}
+            fake_hypr.ctl_json.return_value = []
+            fake_hypr.eval_lua.side_effect = fake_eval_lua
+
+            fake_proc = mock.Mock()
+            fake_proc.poll.return_value = None
+
+            args = argparse.Namespace(
+                instance="fake",
+                input=str(session_file),
+                dry_run=False,
+                timeout=10.0,
+                include_commands=False,
+                no_ai_resume=True,
+                force_relaunch=False,
+                no_notify=True,
+            )
+
+            with (
+                mock.patch.object(mod, "HyprClient", return_value=fake_hypr),
+                mock.patch.object(mod, "spawn_detached", return_value=(fake_proc, None)),
+                mock.patch.object(mod.time, "sleep", return_value=None),
+            ):
+                rc = mod.cmd_restore(args, cfg)
+
+            self.assertEqual(rc, 0)
+            self.assertFalse(cancelled, "transient exit-6 timeouts must never cancel session restore")
+            self.assertGreaterEqual(status_calls, 4)
+            self.assertEqual(finish_calls, 2)
+            self.assertFalse((Path(cfg["state_dir"]) / "restore-failures.log").exists())
+
+    def test_cmd_restore_fatal_error_logs_actual_matched_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = dict(mod.DEFAULT_CONFIG)
+            cfg["state_dir"] = str(root / "state")
+            cfg["launch_stagger_ms"] = 0
+
+            session_file = root / "session.json"
+            doc = {
+                "version": 1,
+                "activeKartaId": 0,
+                "focusedMonitorName": "DP-3",
+                "focusedWorkspaceId": 2,
+                "kartas": [
+                    {
+                        "kartaId": 0,
+                        "tileX": 0,
+                        "tileY": 0,
+                        "ephemeral": False,
+                        "members": [{"monitorId": 0, "monitorName": "DP-3", "workspaceId": 2, "special": False}],
+                    }
+                ],
+                "workspaces": [
+                    {
+                        "workspaceId": 2,
+                        "activeLaneIndex": 0,
+                        "lanes": [
+                            {
+                                "mode": 0,
+                                "ephemeral": False,
+                                "activeStackIndex": 0,
+                                "stacks": [
+                                    {
+                                        "width": 2,
+                                        "fullscreened": False,
+                                        "maximized": False,
+                                        "geom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                        "memGeom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                        "activeWindowIndex": 0,
+                                        "windows": [
+                                            {
+                                                "slotId": f"t{i}",
+                                                "appId": "kitty",
+                                                "initialAppId": "kitty",
+                                                "title": f"s{i}",
+                                                "initialTitle": "kitty",
+                                                "marks": [],
+                                                "launch": {"mode": "per_window", "kind": "generic", "argv": ["/bin/true"], "cwd": str(root)},
+                                            }
+                                            for i in range(3)
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "floatingWindows": [],
+            }
+            session_file.write_text(json.dumps(doc), encoding="utf-8")
+
+            def fake_eval_lua(expr: str, timeout: float | None = None) -> str:
+                if "session_restore_status" in expr:
+                    path_str = expr.split('"', 2)[1]
+                    Path(path_str).write_text(
+                        json.dumps({"active": True, "matched": 2, "total": 3, "unmatched": ["t2"]}),
+                        encoding="utf-8",
+                    )
+                    return "active=1 matched=2 total=3"
+                if "finish_session_restore" in expr:
+                    raise mod.subprocess.CalledProcessError(6, ["hyprctl", "eval", expr])
+                return "true"
+
+            fake_hypr = mock.Mock()
+            fake_hypr.target_env.return_value = {}
+            fake_hypr.ctl_json.return_value = []
+            fake_hypr.eval_lua.side_effect = fake_eval_lua
+
+            fake_proc = mock.Mock()
+            fake_proc.poll.return_value = None
+
+            args = argparse.Namespace(
+                instance="fake",
+                input=str(session_file),
+                dry_run=False,
+                timeout=1.0,
+                include_commands=False,
+                no_ai_resume=True,
+                force_relaunch=False,
+                no_notify=True,
+            )
+
+            # Advance monotonic clock past deadline after first poll so we hit finish_session_restore failure.
+            clock = {"t": 100.0}
+
+            def tick() -> float:
+                clock["t"] += 0.6
+                return clock["t"]
+
+            with (
+                mock.patch.object(mod, "HyprClient", return_value=fake_hypr),
+                mock.patch.object(mod, "spawn_detached", return_value=(fake_proc, None)),
+                mock.patch.object(mod.time, "sleep", return_value=None),
+                mock.patch.object(mod.time, "monotonic", side_effect=tick),
+            ):
+                with self.assertRaises(mod.subprocess.CalledProcessError):
+                    mod.cmd_restore(args, cfg)
+
+            log_text = (Path(cfg["state_dir"]) / "restore-failures.log").read_text(encoding="utf-8")
+            self.assertIn("matched=2/3", log_text)
+
+    def test_cmd_save_auto_skips_while_session_restore_active(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = dict(mod.DEFAULT_CONFIG)
+            cfg["state_dir"] = str(root / "state")
+            out_file = root / "state" / "session.json"
+            out_file.parent.mkdir(parents=True)
+            out_file.write_text('{"sentinel": true}\n', encoding="utf-8")
+
+            fake_hypr = mock.Mock()
+            fake_hypr.instance = "fake"
+            fake_hypr.eval_lua.return_value = "active=1 matched=12 total=49"
+
+            args = argparse.Namespace(
+                instance="fake",
+                output=str(out_file),
+                keep=None,
+                auto=True,
+                allow_empty=False,
+                quiet=True,
+                notify=False,
+            )
+            with mock.patch.object(mod, "HyprClient", return_value=fake_hypr):
+                rc = mod.cmd_save(args, cfg)
+            self.assertEqual(rc, 0)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), '{"sentinel": true}\n')
+            # Only the restore-active probe ran; export_session was never invoked.
+            fake_hypr.eval_lua.assert_called_once_with('hl.plugin.karta.session_restore_status("")', timeout=5.0)
+
 
 if __name__ == "__main__":
     unittest.main()

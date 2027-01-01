@@ -29,6 +29,8 @@ class NestedHyprland:
         self.run_dir = run_dir
         self.plugin = plugin
         self.name = name
+        self.fake_home = run_dir / f"home-{name}"
+        self.fake_home.mkdir(parents=True, exist_ok=True)
         self.process: subprocess.Popen[str] | None = None
         self.instance: str | None = None
         self.wl_socket: str | None = None
@@ -43,12 +45,17 @@ class NestedHyprland:
         )
         env = dict(os.environ)
         env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        env["HOME"] = str(self.fake_home)
         log_path = self.run_dir / f"hyprland-{self.name}.log"
         self._log = log_path.open("w", encoding="utf-8")
         self.process = subprocess.Popen(["Hyprland", "-c", str(cfg)], env=env, stdout=self._log, stderr=self._log)
 
         for _ in range(120):
-            instances = json.loads(subprocess.check_output(["hyprctl", "instances", "-j"], text=True))
+            try:
+                raw = subprocess.check_output(["hyprctl", "instances", "-j"], text=True)
+                instances = json.loads(raw)
+            except (subprocess.CalledProcessError, ValueError):
+                instances = []
             found = next((i for i in instances if i["pid"] == self.process.pid), None)
             if found:
                 self.instance = found["instance"]
@@ -180,6 +187,492 @@ def check(cond: bool, msg: str) -> None:
     print(f"PASS {msg}", flush=True)
 
 
+def read_workspace_active_lanes(instance: str) -> dict[int, int]:
+    """Return workspaceId -> activeLaneIndex from karta-layout-<instance>.state."""
+    path = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / f"karta-layout-{instance}.state"
+    active_lanes: dict[int, int] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "WORKSPACE":
+            active_lanes[int(parts[1])] = int(parts[2])
+    return active_lanes
+
+
+def make_slot(
+    slot_id: str,
+    app_id: str,
+    title: str,
+    launch: dict,
+    *,
+    initial_app_id: str | None = None,
+    initial_title: str | None = None,
+) -> dict:
+    return {
+        "slotId": slot_id,
+        "stableKey": 1000 + abs(hash(slot_id)) % 100000,
+        "pid": -1,
+        "appId": app_id,
+        "initialAppId": initial_app_id if initial_app_id is not None else app_id,
+        "title": title,
+        "initialTitle": initial_title if initial_title is not None else title,
+        "heightMode": 3,
+        "geomY": 0,
+        "geomH": 600,
+        "memY": 0,
+        "memH": 600,
+        "marks": [],
+        "launch": launch,
+    }
+
+
+def run_regression_scenarios(run_dir: Path, plugin: Path) -> None:
+    """Live regressions reproducing the exact cross-reboot bugs seen in host logs."""
+    # --- Scenario B + C: Transient hyprctl exit-6 IPC read timeout + delayed windows
+    #     AND multi-lane background workspace activeLaneIndex preservation ---
+    with NestedHyprland(run_dir, plugin, "regressions") as h:
+        h.setup_monitors([("DP-LEFT", "0x0"), ("DP-RIGHT", "800x0")])
+        time.sleep(0.3)
+
+        reg_state = run_dir / "reg-state"
+        reg_cfg = run_dir / "reg-rules.toml"
+        reg_cfg.write_text(f'state_dir = {json.dumps(str(reg_state))}\n', encoding="utf-8")
+
+        work_l0_a = run_dir / "reg_l0_a"
+        work_l0_b = run_dir / "reg_l0_b"
+        work_l1_late = run_dir / "reg_l1_late"
+        work_k1_active = run_dir / "reg_k1_active"
+        for d in (work_l0_a, work_l0_b, work_l1_late, work_k1_active):
+            d.mkdir(exist_ok=True)
+
+        # Build a tiny delayed launcher script that preserves KARTA_RESTORE_TOKEN via exec!
+        delayed_launcher = run_dir / "delayed-kitty.sh"
+        delayed_launcher.write_text(
+            "#!/bin/sh\n"
+            'delay="$1"\n'
+            'workdir="$2"\n'
+            'title="$3"\n'
+            'sleep "$delay"\n'
+            'exec kitty --directory "$workdir" --title "$title" sh -c "sleep 60"\n',
+            encoding="utf-8",
+        )
+        delayed_launcher.chmod(0o755)
+
+        # Build a hyprctl wrapper that injects TWO realistic exit-6 ("Couldn't read (6)")
+        # timeouts on `session_restore_status` while delayed windows are still starting!
+        fake_bin = run_dir / "fake-bin"
+        fake_bin.mkdir(exist_ok=True)
+        real_hyprctl = subprocess.check_output(["which", "hyprctl"], text=True).strip()
+        counter_file = run_dir / "status-poll-count.txt"
+        counter_file.write_text("0\n", encoding="utf-8")
+        hyprctl_wrapper = fake_bin / "hyprctl"
+        hyprctl_wrapper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            f"REAL = {real_hyprctl!r}\n"
+            f"COUNTER = {str(counter_file)!r}\n"
+            'joined = " ".join(sys.argv[1:])\n'
+            'if "session_restore_status" in joined:\n'
+            "    with open(COUNTER, 'r+') as fh:\n"
+            "        n = int(fh.read().strip() or '0') + 1\n"
+            "        fh.seek(0); fh.write(f'{n}\\n'); fh.truncate()\n"
+            "    if n in (1, 2):\n"
+            '        sys.stderr.write("Couldn\'t read (6)\\n")\n'
+            "        sys.exit(6)\n"
+            "os.execv(REAL, [REAL, *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        hyprctl_wrapper.chmod(0o755)
+
+        # Karta 0 (ws 1 on DP-LEFT, ws 2 on DP-RIGHT):
+        #   ws 2 has 2 lanes, activeLaneIndex = 0 (L0 active: l0_a + l0_b; L1 inactive: l1_late).
+        #   l1_late maps LAST (after the two injected exit-6 IPC timeouts!).
+        # Karta 1 (ws 3 on DP-LEFT, ws 4 on DP-RIGHT) is activeKartaId = 1 (focused DP-RIGHT ws 4).
+        reg_doc = {
+            "version": 1,
+            "activeKartaId": 1,
+            "focusedMonitorName": "DP-RIGHT",
+            "focusedWorkspaceId": 4,
+            "monitors": [
+                {"monitorId": 0, "name": "DP-LEFT", "description": "", "x": 0, "y": 0, "w": 800, "h": 600, "scale": 1.0},
+                {"monitorId": 1, "name": "DP-RIGHT", "description": "", "x": 800, "y": 0, "w": 800, "h": 600, "scale": 1.0},
+            ],
+            "kartas": [
+                {
+                    "kartaId": 0,
+                    "tileX": 0,
+                    "tileY": 0,
+                    "ephemeral": False,
+                    "members": [
+                        {"monitorId": 0, "monitorName": "DP-LEFT", "workspaceId": 1, "special": False},
+                        {"monitorId": 1, "monitorName": "DP-RIGHT", "workspaceId": 2, "special": False},
+                    ],
+                },
+                {
+                    "kartaId": 1,
+                    "tileX": 1,
+                    "tileY": 0,
+                    "ephemeral": False,
+                    "members": [
+                        {"monitorId": 0, "monitorName": "DP-LEFT", "workspaceId": 3, "special": False},
+                        {"monitorId": 1, "monitorName": "DP-RIGHT", "workspaceId": 4, "special": False},
+                    ],
+                },
+            ],
+            "workspaces": [
+                {
+                    "workspaceId": 2,
+                    "activeLaneIndex": 0,
+                    "lanes": [
+                        {
+                            "mode": 0,
+                            "ephemeral": False,
+                            "activeStackIndex": 1,
+                            "stacks": [
+                                {
+                                    "width": 2,
+                                    "fullscreened": False,
+                                    "maximized": False,
+                                    "geom": {"x": 800, "y": 0, "w": 400, "h": 600},
+                                    "memGeom": {"x": 800, "y": 0, "w": 400, "h": 600},
+                                    "activeWindowIndex": 0,
+                                    "windows": [
+                                        make_slot(
+                                            "t_l0_a",
+                                            "kitty",
+                                            "L0-A",
+                                            {
+                                                "mode": "per_window",
+                                                "kind": "override",
+                                                "argv": [str(delayed_launcher), "0.1", str(work_l0_a), "L0-A"],
+                                                "cwd": str(work_l0_a),
+                                            },
+                                        )
+                                    ],
+                                },
+                                {
+                                    "width": 2,
+                                    "fullscreened": False,
+                                    "maximized": False,
+                                    "geom": {"x": 1200, "y": 0, "w": 400, "h": 600},
+                                    "memGeom": {"x": 1200, "y": 0, "w": 400, "h": 600},
+                                    "activeWindowIndex": 0,
+                                    "windows": [
+                                        make_slot(
+                                            "t_l0_b",
+                                            "kitty",
+                                            "L0-B",
+                                            {
+                                                "mode": "per_window",
+                                                "kind": "override",
+                                                "argv": [str(delayed_launcher), "0.2", str(work_l0_b), "L0-B"],
+                                                "cwd": str(work_l0_b),
+                                            },
+                                        )
+                                    ],
+                                },
+                            ],
+                        },
+                        {
+                            "mode": 0,
+                            "ephemeral": False,
+                            "activeStackIndex": 0,
+                            "stacks": [
+                                {
+                                    "width": 2,
+                                    "fullscreened": False,
+                                    "maximized": False,
+                                    "geom": {"x": 800, "y": 600, "w": 800, "h": 600},
+                                    "memGeom": {"x": 800, "y": 600, "w": 800, "h": 600},
+                                    "activeWindowIndex": 0,
+                                    "windows": [
+                                        make_slot(
+                                            "t_l1_late",
+                                            "kitty",
+                                            "L1-LATE",
+                                            {
+                                                "mode": "per_window",
+                                                "kind": "override",
+                                                "argv": [str(delayed_launcher), "2.2", str(work_l1_late), "L1-LATE"],
+                                                "cwd": str(work_l1_late),
+                                            },
+                                        )
+                                    ],
+                                }
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "workspaceId": 4,
+                    "activeLaneIndex": 0,
+                    "lanes": [
+                        {
+                            "mode": 0,
+                            "ephemeral": False,
+                            "activeStackIndex": 0,
+                            "stacks": [
+                                {
+                                    "width": 2,
+                                    "fullscreened": False,
+                                    "maximized": False,
+                                    "geom": {"x": 800, "y": 0, "w": 800, "h": 600},
+                                    "memGeom": {"x": 800, "y": 0, "w": 800, "h": 600},
+                                    "activeWindowIndex": 0,
+                                    "windows": [
+                                        make_slot(
+                                            "t_k1_active",
+                                            "kitty",
+                                            "K1-ACTIVE",
+                                            {
+                                                "mode": "per_window",
+                                                "kind": "override",
+                                                "argv": [str(delayed_launcher), "0.3", str(work_k1_active), "K1-ACTIVE"],
+                                                "cwd": str(work_k1_active),
+                                            },
+                                        )
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            ],
+            "floatingWindows": [],
+        }
+        reg_session = run_dir / "reg-session.json"
+        reg_session.write_text(json.dumps(reg_doc), encoding="utf-8")
+
+        restore_env = dict(os.environ)
+        restore_env["PATH"] = f"{fake_bin}:{restore_env.get('PATH', '')}"
+        restore_env["HOME"] = str(h.fake_home)
+        subprocess.check_call(
+            [
+                str(KARTA_SESSION),
+                "-i",
+                h.instance,
+                "-c",
+                str(reg_cfg),
+                "restore",
+                "-f",
+                str(reg_session),
+                "--timeout",
+                "12",
+                "--no-notify",
+            ],
+            env=restore_env,
+        )
+        time.sleep(0.5)
+
+        clients = json.loads(h.ctl("clients", "-j"))
+        by_title = {c["title"]: c for c in clients}
+        check(
+            int(counter_file.read_text(encoding="utf-8").strip()) >= 3,
+            "Scenario B: hyprctl wrapper injected exit-6 timeouts and restore retried cleanly",
+        )
+        check(
+            not (reg_state / "restore-failures.log").exists(),
+            "Scenario B: no restore-failures.log written after transient exit-6 recovery",
+        )
+        check(
+            by_title.get("L1-LATE", {}).get("workspace", {}).get("id") == 2,
+            f"Scenario B: late-mapping window L1-LATE placed on ws 2 (got {by_title.get('L1-LATE', {}).get('workspace')})",
+        )
+        active_karta, _ = read_karta_state(h.instance)
+        check(
+            active_karta == 1,
+            f"Scenario B: activeKartaId restored to 1 after transient exit-6 (got {active_karta})",
+        )
+
+        # Scenario C: switch left to Karta 0 (ws 2) and verify Hyprland focuses L0-B (activeLane 0),
+        # NOT the late-arrived L1-LATE (lane 1)!
+        h.karta("switch_workspace", "l")
+        time.sleep(0.3)
+        active_win = json.loads(h.ctl("activewindow", "-j"))
+        check(
+            active_win.get("title") == "L0-B",
+            f"Scenario C: switching to background multi-lane ws 2 focused L0-B, not late L1-LATE (got {active_win.get('title')!r})",
+        )
+        ws_active_lanes = read_workspace_active_lanes(h.instance)
+        check(
+            ws_active_lanes.get(2) == 0,
+            f"Scenario C: ws 2 preserved activeLaneIndex=0 after switch (got {ws_active_lanes.get(2)})",
+        )
+
+    # --- Scenario D: Multi-window singleton with generic startup title == appId ("Antigravity")
+    #     where Window 1 opens first with "Antigravity" and later renames to "Beta Project - Antigravity",
+    #     while Window 2 opens second ALREADY carrying "Alpha Project - Antigravity" (no title change after map) ---
+    with NestedHyprland(run_dir, plugin, "singleton-title") as h:
+        h.setup_monitors([("DP-LEFT", "0x0"), ("DP-RIGHT", "800x0")])
+        time.sleep(0.3)
+
+        # Script named "Antigravity" so kitty's initialTitle is literally "Antigravity",
+        # then after 1.0s it sets a non-matching title ("Offline - Antigravity"),
+        # proving Window 2 (which maps already carrying "Alpha Project - Antigravity"
+        # and never changes title again) MUST displace Window 1 at open time!
+        generic_cmd = run_dir / "Antigravity"
+        generic_cmd.write_text(
+            "#!/bin/sh\n"
+            'printf "\\033]0;Antigravity\\007"\n'
+            "sleep 1.0\n"
+            'printf "\\033]0;Offline - Antigravity\\007"\n'
+            "sleep 60\n",
+            encoding="utf-8",
+        )
+        generic_cmd.chmod(0o755)
+
+        singleton_launcher = run_dir / "launch-antigravity-singleton.sh"
+        singleton_launcher.write_text(
+            "#!/bin/sh\n"
+            # Window 1 (actually Beta) maps FIRST with generic title "Antigravity", then updates to Beta.
+            f'kitty --class antigravity {json.dumps(str(generic_cmd))} &\n'
+            "sleep 0.6\n"
+            # Window 2 (actually Alpha) maps SECOND ALREADY carrying its final title (and never changes title again!).
+            'kitty --class antigravity --title "Alpha Project - Antigravity" sh -c "sleep 60" &\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        singleton_launcher.chmod(0o755)
+
+        sing_doc = {
+            "version": 1,
+            "activeKartaId": 0,
+            "focusedMonitorName": "DP-LEFT",
+            "focusedWorkspaceId": 1,
+            "monitors": [
+                {"monitorId": 0, "name": "DP-LEFT", "description": "", "x": 0, "y": 0, "w": 800, "h": 600, "scale": 1.0},
+                {"monitorId": 1, "name": "DP-RIGHT", "description": "", "x": 800, "y": 0, "w": 800, "h": 600, "scale": 1.0},
+            ],
+            "kartas": [
+                {
+                    "kartaId": 0,
+                    "tileX": 0,
+                    "tileY": 0,
+                    "ephemeral": False,
+                    "members": [
+                        {"monitorId": 0, "monitorName": "DP-LEFT", "workspaceId": 1, "special": False},
+                        {"monitorId": 1, "monitorName": "DP-RIGHT", "workspaceId": 2, "special": False},
+                    ],
+                },
+                {
+                    "kartaId": 1,
+                    "tileX": 1,
+                    "tileY": 0,
+                    "ephemeral": False,
+                    "members": [
+                        {"monitorId": 0, "monitorName": "DP-LEFT", "workspaceId": 3, "special": False},
+                        {"monitorId": 1, "monitorName": "DP-RIGHT", "workspaceId": 4, "special": False},
+                    ],
+                },
+            ],
+            "workspaces": [
+                {
+                    "workspaceId": 1,
+                    "activeLaneIndex": 0,
+                    "lanes": [
+                        {
+                            "mode": 0,
+                            "ephemeral": False,
+                            "activeStackIndex": 0,
+                            "stacks": [
+                                {
+                                    "width": 2,
+                                    "fullscreened": False,
+                                    "maximized": False,
+                                    "geom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                    "memGeom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                    "activeWindowIndex": 0,
+                                    "windows": [
+                                        make_slot(
+                                            "t_alpha",
+                                            "antigravity",
+                                            "Alpha Project - Antigravity",
+                                            {
+                                                "mode": "singleton",
+                                                "singleton_key": "antigravity",
+                                                "kind": "singleton",
+                                                "argv": [str(singleton_launcher)],
+                                                "cwd": str(run_dir),
+                                            },
+                                            initial_title="Antigravity",
+                                        )
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "workspaceId": 4,
+                    "activeLaneIndex": 0,
+                    "lanes": [
+                        {
+                            "mode": 0,
+                            "ephemeral": False,
+                            "activeStackIndex": 0,
+                            "stacks": [
+                                {
+                                    "width": 2,
+                                    "fullscreened": False,
+                                    "maximized": False,
+                                    "geom": {"x": 800, "y": 0, "w": 800, "h": 600},
+                                    "memGeom": {"x": 800, "y": 0, "w": 800, "h": 600},
+                                    "activeWindowIndex": 0,
+                                    "windows": [
+                                        make_slot(
+                                            "t_beta",
+                                            "antigravity",
+                                            "Beta Project - Antigravity",
+                                            {
+                                                "mode": "singleton",
+                                                "singleton_key": "antigravity",
+                                                "kind": "singleton",
+                                                "argv": [str(singleton_launcher)],
+                                                "cwd": str(run_dir),
+                                            },
+                                            initial_title="Antigravity",
+                                        )
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            ],
+            "floatingWindows": [],
+        }
+        sing_session = run_dir / "singleton-session.json"
+        sing_session.write_text(json.dumps(sing_doc), encoding="utf-8")
+
+        sing_env = dict(os.environ)
+        sing_env["HOME"] = str(h.fake_home)
+        subprocess.check_call(
+            [
+                str(KARTA_SESSION),
+                "-i",
+                h.instance,
+                "restore",
+                "-f",
+                str(sing_session),
+                "--timeout",
+                "12",
+                "--no-notify",
+            ],
+            env=sing_env,
+        )
+        time.sleep(0.5)
+
+        clients = json.loads(h.ctl("clients", "-j"))
+        by_title = {c["title"]: c for c in clients}
+        check(
+            by_title.get("Alpha Project - Antigravity", {}).get("workspace", {}).get("id") == 1,
+            f"Scenario D: Alpha Project - Antigravity landed on ws 1 (got {by_title.get('Alpha Project - Antigravity', {}).get('workspace')})",
+        )
+        check(
+            by_title.get("Offline - Antigravity", {}).get("workspace", {}).get("id") == 4,
+            f"Scenario D: displaced generic window landed on ws 4 (got {by_title.get('Offline - Antigravity', {}).get('workspace')})",
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plugin", type=Path, default=REPO_ROOT / "Debug" / "karta.so")
@@ -244,7 +737,8 @@ def main() -> int:
         time.sleep(0.3)
 
         subprocess.check_call(
-            [str(KARTA_SESSION), "-i", h1.instance, "save", "-o", str(session_file)]
+            [str(KARTA_SESSION), "-i", h1.instance, "save", "-o", str(session_file)],
+            env={**os.environ, "HOME": str(h1.fake_home)},
         )
         saved = json.loads(session_file.read_text(encoding="utf-8"))
         check(len(saved["kartas"]) == 2, f"saved 2 kartas (got {len(saved['kartas'])})")
@@ -275,7 +769,8 @@ def main() -> int:
                 "--timeout",
                 "15",
                 "--no-notify",
-            ]
+            ],
+            env={**os.environ, "HOME": str(h2.fake_home)},
         )
         time.sleep(0.5)
 
@@ -405,6 +900,8 @@ def main() -> int:
         )
         notify_res = h2.ctl("notify", "0", "3000", "rgb(f5a97f)", "[karta-session] verify native notify").strip()
         check(notify_res == "ok", f"native hyprctl notify accepted (got {notify_res!r})")
+
+    run_regression_scenarios(run_dir, plugin)
 
     print("ALL SESSION SAVE/RESTORE CHECKS PASSED!", flush=True)
     return 0

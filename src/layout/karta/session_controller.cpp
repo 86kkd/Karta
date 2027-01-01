@@ -385,24 +385,27 @@ bool SessionController::finishRestore() {
     const int targetKartaId = pending_.plan().activeKartaId;
     const int preferredMonitorId = focusedMonitorId_;
     const auto touched = pending_.touchedWorkspaces();
+    const auto wsToMon = pending_.workspaceToMonitorMap();
 
     disconnectListeners();
+
+    if (g_pCompositor && State::workspacePlacementController()) {
+        // Ensure every restored workspace lives on its remapped monitor BEFORE
+        // final snapshot projection so lane bounds match the target monitor.
+        for (const auto& [wsId, targetMonId] : wsToMon) {
+            const auto ws = KartaCore::HyprlandRuntime::workspaceById(wsId);
+            const auto mon = KartaCore::HyprlandRuntime::monitorById(targetMonId);
+            if (ws && mon && ws->monitorID() != mon->m_id)
+                State::workspacePlacementController()->moveWorkspaceToMonitor(ws, mon, true, false, false);
+        }
+    }
+
     reprojectWorkspaces(touched);
 
     auto& kartaRepo = kartaRepository();
     kartaRepo.finishRestoreHold();
 
     if (g_pCompositor) {
-        // Ensure every restored workspace lives on its remapped monitor before
-        // activating the final Karta desktop (handles swapped monitor IDs on boot).
-        if (State::workspacePlacementController()) {
-            for (const auto& [wsId, targetMonId] : pending_.workspaceToMonitorMap()) {
-                const auto ws = KartaCore::HyprlandRuntime::workspaceById(wsId);
-                const auto mon = KartaCore::HyprlandRuntime::monitorById(targetMonId);
-                if (ws && mon && ws->monitorID() != mon->m_id)
-                    State::workspacePlacementController()->moveWorkspaceToMonitor(ws, mon, true, false, false);
-            }
-        }
         int activateId = targetKartaId;
         if (!kartaRepo.find(activateId)) {
             const auto all = kartaRepo.kartas();
@@ -410,10 +413,9 @@ bool SessionController::finishRestore() {
         }
         if (activateId >= 0) {
             const auto& controller = workspaceController();
-            (void)controller.activateKarta(activateId, preferredMonitorId, true, {}, "session_restore_finish");
-            kartaRepo.markActive(activateId);
+            WORKSPACEID focusWs = WORKSPACE_INVALID;
+            PHLWINDOW focusWin = nullptr;
             if (const auto karta = kartaRepo.find(activateId)) {
-                WORKSPACEID focusWs = WORKSPACE_INVALID;
                 for (const auto& member : karta->members) {
                     if (member.monitorId == preferredMonitorId && !member.special) {
                         focusWs = member.workspaceId;
@@ -422,13 +424,26 @@ bool SessionController::finishRestore() {
                 }
                 if (focusWs == WORKSPACE_INVALID && !karta->members.empty())
                     focusWs = karta->members.front().workspaceId;
+                // Capture the intended active window BEFORE activateKarta() so a
+                // stale Hyprland workspace focus tracker cannot flip activeLane first.
                 if (auto* layout = KartaLayoutInternal::get_karta_for_workspace(focusWs)) {
-                    if (const auto candidate = layout->getNextCandidate(nullptr)) {
-                        if (const auto win = candidate->window())
-                            (void)controller.finalizeKartaTarget(focusWs, win, false);
-                    }
+                    if (const auto candidate = layout->getNextCandidate(nullptr))
+                        focusWin = candidate->window();
                 }
             }
+
+            (void)controller.activateKarta(activateId, preferredMonitorId, !focusWin, {}, "session_restore_finish");
+            kartaRepo.markActive(activateId);
+            if (focusWin)
+                (void)controller.finalizeKartaTarget(focusWs, focusWin, false);
+
+            // Hyprland's CFocusState::rawWindowFocus() writes the outgoing focused
+            // window back into its workspace's rememberFocusedWindow() when focus
+            // moves away from a newly opened window that was relocated to a
+            // background workspace. Re-sync every touched workspace after live
+            // focus settles on the restored active Karta so switching to any
+            // background multi-lane workspace preserves its saved active lane.
+            syncRememberedWorkspaceFocus(touched);
         }
     }
 
@@ -596,6 +611,21 @@ void SessionController::reprojectWorkspaces(const std::unordered_set<int>& works
         reprojectWorkspace(wsId);
 }
 
+void SessionController::syncRememberedWorkspaceFocus(const std::unordered_set<int>& workspaceIds) const {
+    for (const int wsId : workspaceIds) {
+        if (wsId <= 0)
+            continue;
+        const auto workspace = KartaCore::HyprlandRuntime::workspaceById(wsId);
+        auto* layout = KartaLayoutInternal::get_karta_for_workspace(wsId);
+        if (!workspace || !layout)
+            continue;
+        if (const auto candidate = layout->getNextCandidate(nullptr)) {
+            if (const auto win = candidate->window())
+                workspace->rememberFocusedWindow(win);
+        }
+    }
+}
+
 void SessionController::applyAssignment(PHLWINDOW window, const KartaSession::SlotAssignment& assignment) {
     if (!window)
         return;
@@ -634,21 +664,28 @@ void SessionController::handleWindowOpened(PHLWINDOW window) {
 
     handlingEvent_ = true;
     const auto cand = buildCandidate(window);
-    const int previousWs = cand.currentWorkspaceId;
-    if (const auto assigned = pending_.match_window(cand)) {
-        applyAssignment(window, *assigned);
+    const auto changes = pending_.match_window_with_rehome(cand);
+    if (!changes.empty()) {
         std::unordered_set<int> toProject;
-        if (!assigned->floating && !assigned->special)
-            toProject.insert(assigned->workspaceId);
-        if (previousWs > 0 && previousWs != assigned->workspaceId)
-            toProject.insert(previousWs);
+        for (const auto& entry : changes) {
+            const auto liveWin = entry.windowKey == cand.windowKey
+                ? window
+                : findLiveWindowByKey(entry.windowKey);
+            if (!liveWin)
+                continue;
+            applyAssignment(liveWin, entry.assignment);
+            if (!entry.assignment.floating && !entry.assignment.special && entry.assignment.workspaceId > 0)
+                toProject.insert(entry.assignment.workspaceId);
+            if (entry.previousWorkspaceId > 0 && entry.previousWorkspaceId != entry.assignment.workspaceId)
+                toProject.insert(entry.previousWorkspaceId);
+            spdlog::info("session_restore: matched window={} slot={} ws={} tier={} app='{}'",
+                         static_cast<const void*>(liveWin.get()),
+                         entry.assignment.slotId,
+                         entry.assignment.workspaceId,
+                         static_cast<int>(entry.assignment.tier),
+                         liveWin->metadata().appID());
+        }
         reprojectWorkspaces(toProject);
-        spdlog::info("session_restore: matched window={} slot={} ws={} tier={} app='{}'",
-                     static_cast<const void*>(window.get()),
-                     assigned->slotId,
-                     assigned->workspaceId,
-                     static_cast<int>(assigned->tier),
-                     cand.appId);
     } else {
         // Co-locate unmatched modal/transient/child dialogs (e.g. KiCad "File Open Warning"
         // or "Auto-Save Recovery") onto their parent's restored workspace so they are never

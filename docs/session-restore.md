@@ -8,11 +8,12 @@ For the full Chinese guide, see [`session-restore-cn.md`](./session-restore-cn.m
 
 1. **Karta plugin (`src/core/session_snapshot.*`, `src/layout/karta/session_controller.*`, `src/plugin/dispatch/session_commands.cpp`)**:
    - `hl.plugin.karta.export_session(path)` exports monitor connector names, 2D Karta topology, per-workspace `Lane -> Stack -> Window` ordering/widths/fullsize flags, floating/special windows, and named marks as JSON.
-   - `hl.plugin.karta.begin_session_restore(plan_path)` remaps Karta members by monitor connector name (resilient to DRM monitor ID swaps across reboots), holds empty kartas open during restore, matches incoming windows via `KARTA_RESTORE_TOKEN` / exact title / title hints / `appId`, and dynamically re-sorts multi-window singleton apps (such as Firefox) as page titles settle.
+   - `hl.plugin.karta.begin_session_restore(plan_path)` remaps Karta members by monitor connector name (resilient to DRM monitor ID swaps across reboots), holds empty kartas open during restore, matches incoming windows via `KARTA_RESTORE_TOKEN` / exact title / title hints / `appId` (ignoring generic app-name/error placeholders and immediately re-homing windows that map with final titles), and dynamically re-sorts multi-window singleton apps (such as Firefox or Electron IDEs) as titles settle.
    - `hl.plugin.karta.finish_session_restore()`, `hl.plugin.karta.cancel_session_restore()`, `hl.plugin.karta.session_restore_status([path])`.
 2. **Companion CLI (`scripts/karta-session`)**:
    - Inspects `/proc` for live shell working directories, AI CLI sessions (`agy` conversation UUID via presence lock fd, `pi`, `codex`, `claude`), KiCad `.kicad_pro/.kicad_sch/.kicad_pcb` targets, WPS recent documents, and generic commands (stripping `(deleted)` suffixes from upgraded binaries).
    - Provides `save`, `restore`, `prompt` (`notify-send --action`, `rofi`, `fuzzel`, `yad`), `inspect`, `list`, and `reboot`.
+   - Tolerates transient Hyprland IPC read timeouts (e.g. `hyprctl` exit 6 during cold-boot launch storms) without cancelling active restores, and skips `--auto` saves while a restore is in progress.
    - Includes shrinkage/empty-desktop protection for automatic timer/shutdown saves and rotated snapshot history under `~/.local/state/karta/history/`.
    - Logs any unseen or failed-to-restore apps to `~/.local/state/karta/restore-failures.log` (with `[class_commands]` hints) and alerts via native Hyprland overlay notifications (`hyprctl notify`).
 

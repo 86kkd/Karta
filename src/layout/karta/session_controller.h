@@ -49,6 +49,7 @@ class SessionController {
     void applyMarks(PHLWINDOW window, const std::vector<std::string>& marks) const;
     void reprojectWorkspace(int workspaceId) const;
     void reprojectWorkspaces(const std::unordered_set<int>& workspaceIds) const;
+    void syncRememberedWorkspaceFocus(const std::unordered_set<int>& workspaceIds) const;
     PHLWINDOW findLiveWindowByKey(uintptr_t windowKey) const;
 
     KartaSession::PendingRestoreState           pending_;

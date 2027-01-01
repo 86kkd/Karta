@@ -14,14 +14,14 @@
    - `hl.plugin.karta.export_session(path)`：导出当前所有显示器连接器名（如 `DP-2`、`DP-3`）、二维 Karta 坐标与多屏绑定、每个工作区的 `Lane → Stack → 窗口槽位`（含 3+ 窗折扇卡片栈顺序、可见宽度 `width`、fullsize 展开标志、焦点槽位）、浮动/special 窗口以及命名书签（Marks）。
    - `hl.plugin.karta.begin_session_restore(plan_path)`：按**显示器连接器名**重映射 Karta 骨架（即使内核升级后 `monitorId` 顺序反转也不会错屏），在恢复窗口期内暂停空 Karta 自动回收；监听新打开窗口与标题变化：
      - **Tier 1**：按启动环境变量 `KARTA_RESTORE_TOKEN` 精确匹配（每个终端/独立进程 100% 精准归位）；
-     - **Tier 2–4 + 标题动态重排**：对单进程多窗应用（如 Firefox 一次恢复十几个窗口），先按 `appId` 暂存归位，待页面标题加载完成后自动按标题精确移动/互换到目标 Karta 工作区与卡片栈。
-   - `hl.plugin.karta.finish_session_restore()`：收尾、释放空页保护、切回重启前激活的 Karta 工作区与焦点窗口。
+     - **Tier 2–4 + 标题动态重排**：对单进程多窗应用（如 Firefox、Electron/Antigravity 等一次恢复多个窗口），避免用通用启动标题/报错标题错误锁定槽位；先按 `appId` 暂存归位，窗口带最终标题映射或后续标题加载完成后立即按标题精确移动/互换到目标 Karta 工作区与卡片栈。
+   - `hl.plugin.karta.finish_session_restore()`：收尾、同步全部后台多泳道工作区的记住焦点、释放空页保护、切回重启前激活的 Karta 工作区与焦点窗口。
    - `hl.plugin.karta.cancel_session_restore()` / `hl.plugin.karta.session_restore_status([path])`。
 
 2. **伴生工具 `scripts/karta-session`（纯 Python 标准库）**
    - 扫描 `/proc` 进程树，提取每个终端里交互式 shell（`fish`/`zsh`/`bash` 等）的真实 `cwd`、识别 `agy`（通过 `/proc/<pid>/fd` 中的 `presence/<UUID>.lock` 精确捕获会话 ID）、`pi`、`codex`、`claude`、`tmux`/`zellij`、KiCad 项目/原理图/PCB 文件、WPS 最近文档及普通应用命令；自动清理 Arch 升级残留的 `(deleted)` 路径后缀。
    - 默认不自动盲目重跑未知前台命令（防误执行破坏性命令），仅打开到原目录并打印提示；可在 `~/.config/karta/session-rules.toml` 的 `auto_run_commands` 中加入白名单（如 `"pnpm docs:dev"`）。
-   - 定时自动保存与关机前钩子（`--auto`）内置**防空桌面 / 防半关闭覆盖保护**，并在 `~/.local/state/karta/history/` 保留历史备份。
+   - 冷启动恢复期间自动容错重试瞬态 `hyprctl` IPC 读取超时（如 exit 6），不会误中断正在进行的恢复；同时定时自动保存（`--auto`）内置**恢复中跳过 + 防空桌面 / 防半关闭覆盖保护**，并在 `~/.local/state/karta/history/` 保留历史备份。
    - **恢复失败日志与 Hyprland 原生通知**：遇到未适配过的程序或启动失败/超时未匹配窗口时，自动把完整诊断信息（含 `[unseen-app]` 标记和 `[class_commands]` 配置建议）追加写入 `~/.local/state/karta/restore-failures.log`，并通过 **Hyprland 内置通知**（`hyprctl notify`，非 Waybar / 桌面通知守护进程）弹出告警提示。
 
 ---
