@@ -25,7 +25,7 @@ KARTA_SESSION = REPO_ROOT / "scripts" / "karta-session"
 
 
 class NestedHyprland:
-    def __init__(self, run_dir: Path, plugin: Path, name: str) -> None:
+    def __init__(self, run_dir: Path, plugin: Path | None, name: str) -> None:
         self.run_dir = run_dir
         self.plugin = plugin
         self.name = name
@@ -37,9 +37,10 @@ class NestedHyprland:
 
     def __enter__(self) -> NestedHyprland:
         cfg = self.run_dir / f"hyprland-{self.name}.lua"
+        plugin_line = f"hl.plugin.load({json.dumps(str(self.plugin))})\n" if self.plugin is not None else ""
         cfg.write_text(
-            f"hl.plugin.load({json.dumps(str(self.plugin))})\n"
-            'hl.config({general={layout="karta"},input={follow_mouse=0},'
+            plugin_line
+            + 'hl.config({general={layout="karta"},input={follow_mouse=0},'
             'animations={enabled=false},misc={disable_hyprland_logo=true,disable_splash_rendering=true}})\n',
             encoding="utf-8",
         )
@@ -707,6 +708,139 @@ def run_regression_scenarios(run_dir: Path, plugin: Path) -> None:
             )
         finally:
             h.lua("hl.plugin.karta.cancel_session_restore()")
+
+    # Scenario F: Live nested Hyprland WITHOUT karta.so loaded (simulates post-upgrade ABI mismatch).
+    # Verify `restore` fails fast cleanly with `plugin_abi_mismatch` (no traceback/exit-7 retry storm),
+    # `save --auto` skips cleanly with rc=0, and `prompt` surfaces the ABI error instead of a doomed menu.
+    with NestedHyprland(run_dir, None, "no_plugin") as h_no:
+        h_no.setup_monitors([("DP-LEFT", "0x0")])
+        time.sleep(0.2)
+
+        plugins = json.loads(h_no.ctl("plugin", "list", "-j"))
+        check(plugins == [], f"Scenario F: nested Hyprland started with no plugins loaded (got {plugins})")
+
+        ver = json.loads(h_no.ctl("version", "-j"))
+        running_abi = str(ver.get("abiHash") or "")
+        stale_abi = running_abi.replace("_hg_0.9_", "_hg_0.8_") if "_hg_0.9_" in running_abi else (running_abi + "_stale")
+
+        fake_pm_dir = run_dir / "fake-hyprpm-cache"
+        fake_pm_dir.mkdir(parents=True, exist_ok=True)
+        (fake_pm_dir / "state.toml").write_text(f"[state]\nhash = '{stale_abi}'\n", encoding="utf-8")
+
+        no_plugin_state = run_dir / "no-plugin-state"
+        no_plugin_cfg = run_dir / "no-plugin-rules.toml"
+        no_plugin_cfg.write_text(
+            f"state_dir = {json.dumps(str(no_plugin_state))}\nplugin_wait_sec = 0.2\n",
+            encoding="utf-8",
+        )
+        no_plugin_session = run_dir / "no-plugin-session.json"
+        no_plugin_session.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "savedAt": "2027-01-02T13:42:40+08:00",
+                    "activeKartaId": 0,
+                    "kartas": [{"kartaId": 0, "tileX": 0, "tileY": 0, "ephemeral": False, "members": []}],
+                    "workspaces": [
+                        {
+                            "workspaceId": 1,
+                            "activeLaneIndex": 0,
+                            "lanes": [
+                                {
+                                    "mode": 0,
+                                    "ephemeral": False,
+                                    "activeStackIndex": 0,
+                                    "stacks": [
+                                        {
+                                            "width": 2,
+                                            "fullscreened": False,
+                                            "maximized": False,
+                                            "geom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                            "memGeom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                            "activeWindowIndex": 0,
+                                            "windows": [
+                                                make_slot(
+                                                    "t0",
+                                                    "kitty",
+                                                    "shell",
+                                                    {"mode": "per_window", "kind": "generic", "argv": ["/bin/true"], "cwd": str(run_dir)},
+                                                )
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                    "floatingWindows": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        no_plugin_env = dict(os.environ)
+        no_plugin_env["HOME"] = str(h_no.fake_home)
+        no_plugin_env["KARTA_HYPRPM_CACHE_DIR"] = str(fake_pm_dir)
+
+        res_restore = subprocess.run(
+            [
+                str(KARTA_SESSION),
+                "-i",
+                h_no.instance,
+                "-c",
+                str(no_plugin_cfg),
+                "restore",
+                "-f",
+                str(no_plugin_session),
+            ],
+            env=no_plugin_env,
+            text=True,
+            capture_output=True,
+        )
+        check(res_restore.returncode == 1, f"Scenario F: restore exits 1 cleanly without karta plugin (got {res_restore.returncode})")
+        check("Traceback" not in res_restore.stderr, f"Scenario F: no Python traceback on missing plugin ({res_restore.stderr})")
+        check("hyprpm update -f && hyprpm reload" in res_restore.stderr, f"Scenario F: actionable hyprpm hint in stderr ({res_restore.stderr})")
+        no_plugin_log = (no_plugin_state / "restore-failures.log").read_text(encoding="utf-8")
+        check("reason=plugin_abi_mismatch" in no_plugin_log, f"Scenario F: failure log records plugin_abi_mismatch ({no_plugin_log})")
+
+        sentinel_before = no_plugin_session.read_text(encoding="utf-8")
+        res_save = subprocess.run(
+            [
+                str(KARTA_SESSION),
+                "-i",
+                h_no.instance,
+                "-c",
+                str(no_plugin_cfg),
+                "save",
+                "--auto",
+                "-o",
+                str(no_plugin_session),
+            ],
+            env=no_plugin_env,
+            text=True,
+            capture_output=True,
+        )
+        check(res_save.returncode == 0, f"Scenario F: save --auto skips cleanly with rc=0 (got {res_save.returncode}: {res_save.stderr})")
+        check(no_plugin_session.read_text(encoding="utf-8") == sentinel_before, "Scenario F: save --auto did not touch session.json")
+
+        res_prompt = subprocess.run(
+            [
+                str(KARTA_SESSION),
+                "-i",
+                h_no.instance,
+                "-c",
+                str(no_plugin_cfg),
+                "prompt",
+                "-f",
+                str(no_plugin_session),
+                "--ui",
+                "auto",
+            ],
+            env=no_plugin_env,
+            text=True,
+            capture_output=True,
+        )
+        check(res_prompt.returncode == 1, f"Scenario F: prompt exits 1 cleanly without blocking on ABI mismatch (got {res_prompt.returncode})")
+        check("hyprpm update -f && hyprpm reload" in res_prompt.stderr, f"Scenario F: prompt prints ABI fix command ({res_prompt.stderr})")
 
 
 def main() -> int:

@@ -13,6 +13,11 @@ restore_timeout_sec = 25.0
 # apps like Firefox finish loading their page titles and sort into exact slots.
 title_settle_sec = 3.5
 
+# Max seconds to wait for the Karta plugin to finish loading (e.g. startup
+# `hyprpm reload`) before failing with an actionable error. Fails fast without
+# waiting if a Hyprland ABI mismatch is detected in hyprpm's cache.
+plugin_wait_sec = 5.0
+
 # Delay between spawning per-window processes (milliseconds).
 launch_stagger_ms = 120
 

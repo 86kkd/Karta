@@ -932,6 +932,7 @@ class KartaSessionCliTests(unittest.TestCase):
             fake_hypr = mock.Mock()
             fake_hypr.target_env.return_value = {}
             fake_hypr.ctl_json.return_value = []
+            fake_hypr.is_karta_plugin_loaded.return_value = True
             fake_hypr.eval_lua.side_effect = fake_eval_lua
 
             fake_proc = mock.Mock()
@@ -1037,6 +1038,7 @@ class KartaSessionCliTests(unittest.TestCase):
             fake_hypr = mock.Mock()
             fake_hypr.target_env.return_value = {}
             fake_hypr.ctl_json.return_value = []
+            fake_hypr.is_karta_plugin_loaded.return_value = True
             fake_hypr.eval_lua.side_effect = fake_eval_lua
 
             fake_proc = mock.Mock()
@@ -1096,6 +1098,7 @@ class KartaSessionCliTests(unittest.TestCase):
 
             fake_hypr = mock.Mock()
             fake_hypr.instance = "fake"
+            fake_hypr.is_karta_plugin_loaded.return_value = True
             fake_hypr.eval_lua.side_effect = fake_eval_lua
 
             args = argparse.Namespace(
@@ -1114,6 +1117,221 @@ class KartaSessionCliTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertIn("session_restore_status(", calls[0])
             self.assertNotIn("export_session", calls[0])
+
+    def test_resolve_instance_handles_empty_output_without_json_crash(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(mod.subprocess, "check_output", return_value="\n"),
+        ):
+            with self.assertRaises(mod.NoHyprlandInstanceError):
+                mod.HyprClient._resolve_instance(None)
+
+        # Explicit target still works even if `hyprctl instances -j` returns blank output.
+        with mock.patch.object(mod.subprocess, "check_output", return_value="\n"):
+            inst, sock = mod.HyprClient._resolve_instance("explicit_sig")
+        self.assertEqual((inst, sock), ("explicit_sig", None))
+
+    def test_eval_lua_exit_7_preserves_output_and_is_not_retried(self) -> None:
+        err = mod.subprocess.CalledProcessError(
+            7,
+            ["hyprctl", "-i", "fake", "eval", "hl.plugin.karta.begin_session_restore(...)"],
+            output="error: [string \"...\"]:1: attempt to index a nil value (field 'karta')\n",
+        )
+        client = object.__new__(mod.HyprClient)
+        client.instance = "fake"
+        client.wl_socket = None
+
+        with mock.patch.object(client, "ctl", side_effect=err) as ctl_mock:
+            with self.assertRaises(mod.HyprLuaError) as ctx:
+                mod.eval_lua_with_retry(client, "hl.plugin.karta.begin_session_restore(...)", attempts=4, retry_delay=0.0)
+        self.assertEqual(ctl_mock.call_count, 1, "deterministic Lua error (exit 7) must not be retried")
+        self.assertIn("attempt to index a nil value (field 'karta')", str(ctx.exception))
+
+    def test_missing_karta_plugin_abi_mismatch_diagnosis_and_fast_fail(self) -> None:
+        cached_abi = "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_aq_0.16_hu_0.14_hg_0.8_hc_0.1_hlg_0.6"
+        running_abi = "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_aq_0.16_hu_0.14_hg_0.9_hc_0.1_hlg_0.6"
+        self.assertEqual(mod.summarize_abi_diff(cached_abi, running_abi), "hyprgraphics 0.8 -> 0.9")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pm_dir = Path(tmp)
+            (pm_dir / "state.toml").write_text(f"[state]\nhash = '{cached_abi}'\n", encoding="utf-8")
+            (pm_dir / "karta").mkdir()
+            (pm_dir / "karta" / "state.toml").write_text("[karta]\nenabled = true\nfailed = false\n", encoding="utf-8")
+
+            fake_hypr = mock.Mock()
+            fake_hypr.is_karta_plugin_loaded.return_value = False
+            fake_hypr.version_info.return_value = {"abiHash": running_abi}
+
+            with mock.patch.object(mod.time, "sleep") as sleep_mock:
+                with self.assertRaises(mod.KartaPluginNotLoadedError) as ctx:
+                    mod.ensure_karta_plugin_loaded(fake_hypr, wait_sec=5.0, hyprpm_cache_dir=pm_dir)
+
+            sleep_mock.assert_not_called()
+            self.assertEqual(ctx.exception.reason, "plugin_abi_mismatch")
+            self.assertIn("hyprgraphics 0.8 -> 0.9", ctx.exception.detail)
+            self.assertIn("hyprpm update -f && hyprpm reload", ctx.exception.detail)
+            self.assertIn("hyprgraphics 0.8 -> 0.9", ctx.exception.user_message)
+
+    def test_ensure_karta_plugin_loaded_waits_for_startup_reload_when_abi_matches(self) -> None:
+        abi = "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_aq_0.16_hu_0.14_hg_0.9_hc_0.1_hlg_0.6"
+        with tempfile.TemporaryDirectory() as tmp:
+            pm_dir = Path(tmp)
+            (pm_dir / "state.toml").write_text(f"[state]\nhash = '{abi}'\n", encoding="utf-8")
+
+            fake_hypr = mock.Mock()
+            fake_hypr.is_karta_plugin_loaded.side_effect = [False, False, True]
+            fake_hypr.version_info.return_value = {"abiHash": abi}
+
+            clock = {"t": 100.0}
+
+            def fake_mono() -> float:
+                clock["t"] += 0.2
+                return clock["t"]
+
+            with (
+                mock.patch.object(mod.time, "monotonic", side_effect=fake_mono),
+                mock.patch.object(mod.time, "sleep", return_value=None) as sleep_mock,
+            ):
+                mod.ensure_karta_plugin_loaded(fake_hypr, wait_sec=5.0, poll_interval=0.5, hyprpm_cache_dir=pm_dir)
+
+            self.assertEqual(fake_hypr.is_karta_plugin_loaded.call_count, 3)
+            self.assertEqual(sleep_mock.call_count, 2)
+
+    def test_cmd_restore_and_prompt_and_save_handle_missing_karta_plugin_cleanly(self) -> None:
+        cached_abi = "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_aq_0.16_hu_0.14_hg_0.8_hc_0.1_hlg_0.6"
+        running_abi = "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_aq_0.16_hu_0.14_hg_0.9_hc_0.1_hlg_0.6"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pm_dir = root / "hyprpm"
+            pm_dir.mkdir()
+            (pm_dir / "state.toml").write_text(f"[state]\nhash = '{cached_abi}'\n", encoding="utf-8")
+
+            cfg = dict(mod.DEFAULT_CONFIG)
+            cfg["state_dir"] = str(root / "state")
+            cfg["plugin_wait_sec"] = 5.0
+
+            session_file = root / "state" / "session.json"
+            session_file.parent.mkdir(parents=True)
+            doc = {
+                "version": 1,
+                "savedAt": "2027-01-02T13:42:40+08:00",
+                "activeKartaId": 0,
+                "kartas": [{"kartaId": 0, "tileX": 0, "tileY": 0, "ephemeral": False, "members": []}],
+                "workspaces": [
+                    {
+                        "workspaceId": 1,
+                        "activeLaneIndex": 0,
+                        "lanes": [
+                            {
+                                "mode": 0,
+                                "ephemeral": False,
+                                "activeStackIndex": 0,
+                                "stacks": [
+                                    {
+                                        "width": 2,
+                                        "fullscreened": False,
+                                        "maximized": False,
+                                        "geom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                        "memGeom": {"x": 0, "y": 0, "w": 800, "h": 600},
+                                        "activeWindowIndex": 0,
+                                        "windows": [
+                                            {
+                                                "slotId": "t0",
+                                                "appId": "kitty",
+                                                "initialAppId": "kitty",
+                                                "title": "shell",
+                                                "initialTitle": "kitty",
+                                                "marks": [],
+                                                "launch": {"mode": "per_window", "kind": "generic", "argv": ["/bin/true"], "cwd": str(root)},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "floatingWindows": [],
+            }
+            session_file.write_text(json.dumps(doc), encoding="utf-8")
+
+            fake_hypr = mock.Mock()
+            fake_hypr.instance = "fake"
+            fake_hypr.is_karta_plugin_loaded.return_value = False
+            fake_hypr.version_info.return_value = {"abiHash": running_abi}
+            fake_hypr.ctl_json.return_value = []
+
+            with (
+                mock.patch.dict(os.environ, {"KARTA_HYPRPM_CACHE_DIR": str(pm_dir)}),
+                mock.patch.object(mod, "HyprClient", return_value=fake_hypr),
+                mock.patch.object(mod, "prompt_via_notify") as prompt_notify_mock,
+            ):
+                # 1. `restore` returns 1 cleanly, logs plugin_abi_mismatch, sends Hyprland toast, never calls eval_lua
+                restore_args = argparse.Namespace(
+                    instance="fake",
+                    input=str(session_file),
+                    dry_run=False,
+                    timeout=10.0,
+                    include_commands=False,
+                    no_ai_resume=True,
+                    force_relaunch=False,
+                    no_notify=False,
+                )
+                rc_restore = mod.cmd_restore(restore_args, cfg)
+                self.assertEqual(rc_restore, 1)
+                fake_hypr.eval_lua.assert_not_called()
+                fake_hypr.notify.assert_called_once()
+                self.assertIn("hyprgraphics 0.8 -> 0.9", fake_hypr.notify.call_args.args[3])
+                log_text = (root / "state" / "restore-failures.log").read_text(encoding="utf-8")
+                self.assertIn("reason=plugin_abi_mismatch", log_text)
+                self.assertIn("hyprpm update -f && hyprpm reload", log_text)
+
+                # 2. `prompt` notifies ABI mismatch and does not open a doomed restore prompt
+                fake_hypr.notify.reset_mock()
+                prompt_args = argparse.Namespace(
+                    instance="fake",
+                    input=str(session_file),
+                    ui="notify",
+                    skip_if_windows=3,
+                    force=False,
+                )
+                rc_prompt = mod.cmd_prompt(prompt_args, cfg)
+                self.assertEqual(rc_prompt, 1)
+                prompt_notify_mock.assert_not_called()
+                fake_hypr.notify.assert_called_once()
+                self.assertIn("hyprgraphics 0.8 -> 0.9", fake_hypr.notify.call_args.args[3])
+
+                # 3. `save --auto` skips cleanly with rc=0 without clobbering session.json
+                save_auto_args = argparse.Namespace(
+                    instance="fake",
+                    output=str(session_file),
+                    keep=None,
+                    auto=True,
+                    allow_empty=False,
+                    quiet=True,
+                    notify=False,
+                )
+                rc_save_auto = mod.cmd_save(save_auto_args, cfg)
+                self.assertEqual(rc_save_auto, 0)
+                fake_hypr.eval_lua.assert_not_called()
+
+                # 4. manual `save` returns 1 cleanly with diagnostic instead of exit-7 traceback
+                save_manual_args = argparse.Namespace(
+                    instance="fake",
+                    output=str(session_file),
+                    keep=None,
+                    auto=False,
+                    allow_empty=False,
+                    quiet=True,
+                    notify=False,
+                )
+                rc_save_manual = mod.cmd_save(save_manual_args, cfg)
+                self.assertEqual(rc_save_manual, 1)
+
+            # 5. `save --auto` skips cleanly with rc=0 when no Hyprland instance is running
+            with mock.patch.object(mod, "HyprClient", side_effect=mod.NoHyprlandInstanceError("No running Hyprland instance found")):
+                rc_no_hypr = mod.cmd_save(save_auto_args, cfg)
+                self.assertEqual(rc_no_hypr, 0)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "history_limit": 20,
     "restore_timeout_sec": 25.0,
     "title_settle_sec": 3.5,
+    "plugin_wait_sec": 5.0,
     "launch_stagger_ms": 120,
     "resume_ai_clis": True,
     "codex_resume_retries": 4,
@@ -171,22 +172,61 @@ def lua_quote(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
+class NoHyprlandInstanceError(RuntimeError):
+    """Raised when no running Hyprland instance can be resolved."""
+
+
+class HyprLuaError(RuntimeError):
+    """Raised when `hyprctl eval` returns a deterministic Lua error (e.g. exit 7)."""
+
+
+class KartaPluginNotLoadedError(RuntimeError):
+    """Raised when the Karta plugin is not loaded in the target Hyprland instance."""
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        user_message: str,
+        reason: str = "plugin_not_loaded",
+        running_abi: str = "",
+        cached_abi: str = "",
+    ) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.user_message = user_message
+        self.reason = reason
+        self.running_abi = running_abi
+        self.cached_abi = cached_abi
+
+
 class HyprClient:
     def __init__(self, instance: str | None = None) -> None:
         self.instance, self.wl_socket = self._resolve_instance(instance)
 
     @staticmethod
     def _resolve_instance(explicit: str | None) -> tuple[str, str | None]:
-        raw = subprocess.check_output(["hyprctl", "instances", "-j"], text=True)
-        instances = json.loads(raw)
         target = explicit or os.environ.get("KARTA_INSTANCE") or os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        instances: list[dict[str, Any]] = []
+        try:
+            raw = subprocess.check_output(["hyprctl", "instances", "-j"], text=True, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError):
+            raw = ""
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    instances = [item for item in parsed if isinstance(item, dict)]
+            except ValueError:
+                instances = []
+
         if target:
             for item in instances:
                 if str(item.get("instance")) == target:
                     return target, item.get("wl_socket")
             return target, None
         if not instances:
-            raise RuntimeError("No running Hyprland instance found")
+            raise NoHyprlandInstanceError("No running Hyprland instance found")
         instances.sort(key=lambda item: item.get("time", 0), reverse=True)
         chosen = instances[0]
         return str(chosen["instance"]), chosen.get("wl_socket")
@@ -203,10 +243,38 @@ class HyprClient:
     def ctl_json(self, *args: str, timeout: float | None = None) -> Any:
         return json.loads(self.ctl(*args, "-j", timeout=timeout))
 
+    def list_plugins(self, timeout: float | None = 5.0) -> list[dict[str, Any]]:
+        data = self.ctl_json("plugin", "list", timeout=timeout)
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+        return []
+
+    def is_karta_plugin_loaded(self, timeout: float | None = 5.0) -> bool | None:
+        """Return True if karta plugin is loaded, False if confirmed absent, None on IPC error."""
+        try:
+            plugins = self.list_plugins(timeout=timeout)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError):
+            return None
+        return any(str(item.get("name") or "").strip().lower() == "karta" for item in plugins)
+
+    def version_info(self, timeout: float | None = 5.0) -> dict[str, Any]:
+        try:
+            data = self.ctl_json("version", timeout=timeout)
+            return data if isinstance(data, dict) else {}
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError):
+            return {}
+
     def eval_lua(self, expr: str, timeout: float | None = None) -> str:
-        out = self.ctl("eval", expr, timeout=timeout).strip()
+        try:
+            out = self.ctl("eval", expr, timeout=timeout).strip()
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.output or "").strip()
+            if exc.returncode == 7 or detail.lower().startswith("error"):
+                msg = detail or f"exit status {exc.returncode}"
+                raise HyprLuaError(f"hyprctl eval failed (exit {exc.returncode}): {msg}") from exc
+            raise
         if out.lower().startswith("error"):
-            raise RuntimeError(f"hyprctl eval failed: {out}")
+            raise HyprLuaError(f"hyprctl eval failed: {out}")
         return out
 
     def notify(self, icon: int, time_ms: int, color: str, message: str) -> bool:
@@ -1412,6 +1480,181 @@ def hypr_notify(hypr: HyprClient, icon: int, time_ms: int, color: str, message: 
     hypr.notify(icon, time_ms, color, message)
 
 
+_ABI_PART_LABELS: dict[str, str] = {
+    "aq": "aquamarine",
+    "hu": "hyprutils",
+    "hg": "hyprgraphics",
+    "hc": "hyprcursor",
+    "hlg": "hyprlang",
+}
+
+
+def parse_hyprland_abi_hash(abi_hash: str) -> dict[str, str]:
+    """Parse `<commit>_aq_<v>_hu_<v>_hg_<v>_hc_<v>_hlg_<v>` into labeled fields."""
+    text = abi_hash.strip()
+    if not text:
+        return {}
+    tokens = text.split("_")
+    parts: dict[str, str] = {"commit": tokens[0]}
+    idx = 1
+    while idx + 1 < len(tokens):
+        key = tokens[idx]
+        val = tokens[idx + 1]
+        if key in _ABI_PART_LABELS:
+            parts[key] = val
+        idx += 2
+    return parts
+
+
+def summarize_abi_diff(cached_abi: str, running_abi: str) -> str:
+    """Return a concise human-readable diff between cached hyprpm ABI and live Hyprland ABI."""
+    old_parts = parse_hyprland_abi_hash(cached_abi)
+    new_parts = parse_hyprland_abi_hash(running_abi)
+    diffs: list[str] = []
+    if old_parts.get("commit") and new_parts.get("commit") and old_parts["commit"] != new_parts["commit"]:
+        diffs.append(f"hyprland {old_parts['commit'][:8]} -> {new_parts['commit'][:8]}")
+    for key, label in _ABI_PART_LABELS.items():
+        old_v = old_parts.get(key)
+        new_v = new_parts.get(key)
+        if old_v and new_v and old_v != new_v:
+            diffs.append(f"{label} {old_v} -> {new_v}")
+    if diffs:
+        return ", ".join(diffs)
+    return f"{cached_abi} -> {running_abi}"
+
+
+def default_hyprpm_cache_dir() -> Path:
+    override = os.environ.get("KARTA_HYPRPM_CACHE_DIR")
+    if override:
+        return Path(override).expanduser()
+    return Path("/var/cache/hyprpm") / getpass.getuser()
+
+
+def read_hyprpm_abi_state(hyprpm_cache_dir: Path | None = None) -> dict[str, Any]:
+    """Inspect local hyprpm cache state.toml files (read-only) to diagnose ABI mismatches."""
+    base = hyprpm_cache_dir if hyprpm_cache_dir is not None else default_hyprpm_cache_dir()
+    info: dict[str, Any] = {
+        "cached_abi": "",
+        "karta_present": False,
+        "karta_enabled": None,
+        "karta_failed": None,
+    }
+    root_toml = base / "state.toml"
+    if root_toml.is_file():
+        try:
+            with root_toml.open("rb") as fh:
+                parsed = tomllib.load(fh)
+            state = parsed.get("state")
+            if isinstance(state, dict):
+                info["cached_abi"] = str(state.get("hash") or "").strip()
+        except (OSError, ValueError):
+            pass
+
+    karta_toml = base / "karta" / "state.toml"
+    if karta_toml.is_file():
+        info["karta_present"] = True
+        try:
+            with karta_toml.open("rb") as fh:
+                parsed = tomllib.load(fh)
+            karta_cfg = parsed.get("karta")
+            if isinstance(karta_cfg, dict):
+                if "enabled" in karta_cfg:
+                    info["karta_enabled"] = bool(karta_cfg["enabled"])
+                if "failed" in karta_cfg:
+                    info["karta_failed"] = bool(karta_cfg["failed"])
+        except (OSError, ValueError):
+            pass
+    return info
+
+
+def diagnose_missing_karta_plugin(
+    hypr: HyprClient,
+    *,
+    hyprpm_cache_dir: Path | None = None,
+) -> KartaPluginNotLoadedError:
+    """Build an actionable diagnosis explaining why `karta` is not loaded in Hyprland."""
+    ver = hypr.version_info()
+    running_abi = str(ver.get("abiHash") or "").strip() if isinstance(ver, dict) else ""
+    pm = read_hyprpm_abi_state(hyprpm_cache_dir)
+    cached_abi = str(pm.get("cached_abi") or "").strip()
+
+    if running_abi and cached_abi and running_abi != cached_abi:
+        diff = summarize_abi_diff(cached_abi, running_abi)
+        detail = (
+            f"Karta plugin is not loaded: Hyprland ABI mismatch ({diff}; "
+            f"hyprpm cached={cached_abi}, running={running_abi}). "
+            "Run 'hyprpm update -f && hyprpm reload' (or load a rebuilt karta.so), then retry."
+        )
+        user_msg = (
+            f"Karta 插件未加载：Hyprland ABI 已更新 ({diff})，"
+            "请先运行 'hyprpm update -f && hyprpm reload' 后再恢复会话"
+        )
+        return KartaPluginNotLoadedError(
+            detail,
+            user_message=user_msg,
+            reason="plugin_abi_mismatch",
+            running_abi=running_abi,
+            cached_abi=cached_abi,
+        )
+
+    if pm.get("karta_present") and pm.get("karta_enabled") is False:
+        detail = "Karta plugin is disabled in hyprpm. Run 'hyprpm enable karta && hyprpm reload', then retry."
+        user_msg = "Karta 插件已在 hyprpm 中禁用，请先运行 'hyprpm enable karta && hyprpm reload' 后再恢复会话"
+        return KartaPluginNotLoadedError(
+            detail,
+            user_message=user_msg,
+            reason="plugin_disabled",
+            running_abi=running_abi,
+            cached_abi=cached_abi,
+        )
+
+    detail = (
+        "Karta plugin is not loaded in Hyprland. "
+        "Run 'hyprpm reload' (or 'hyprpm update -f && hyprpm reload' after a Hyprland upgrade), then retry."
+    )
+    user_msg = (
+        "Karta 插件未加载，请先运行 'hyprpm reload'"
+        "（若刚升级过系统请运行 'hyprpm update -f && hyprpm reload'）后再恢复会话"
+    )
+    return KartaPluginNotLoadedError(
+        detail,
+        user_message=user_msg,
+        reason="plugin_not_loaded",
+        running_abi=running_abi,
+        cached_abi=cached_abi,
+    )
+
+
+def ensure_karta_plugin_loaded(
+    hypr: HyprClient,
+    *,
+    wait_sec: float = 0.0,
+    poll_interval: float = 0.5,
+    hyprpm_cache_dir: Path | None = None,
+) -> None:
+    """Verify the Karta plugin is loaded; optionally wait briefly for startup `hyprpm reload`."""
+    loaded = hypr.is_karta_plugin_loaded()
+    if loaded is not False:
+        return
+
+    # Fail fast when a hyprpm ABI mismatch guarantees `hyprpm reload` cannot load the cached .so.
+    diag = diagnose_missing_karta_plugin(hypr, hyprpm_cache_dir=hyprpm_cache_dir)
+    if diag.reason in {"plugin_abi_mismatch", "plugin_disabled"} or wait_sec <= 0:
+        raise diag
+
+    deadline = time.monotonic() + wait_sec
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval, max(0.05, remaining)))
+        loaded = hypr.is_karta_plugin_loaded()
+        if loaded is not False:
+            return
+
+    raise diagnose_missing_karta_plugin(hypr, hyprpm_cache_dir=hyprpm_cache_dir)
+
+
 def eval_lua_with_retry(
     hypr: HyprClient,
     expr: str,
@@ -1475,8 +1718,29 @@ def is_session_restore_active(hypr: HyprClient) -> bool:
 
 
 def cmd_save(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    hypr = HyprClient(args.instance)
+    try:
+        hypr = HyprClient(args.instance)
+    except NoHyprlandInstanceError as exc:
+        if args.auto:
+            if not args.quiet:
+                print(f"karta-session: auto-save skipped ({exc})", file=sys.stderr)
+            return 0
+        print(f"karta-session: {exc}", file=sys.stderr)
+        return 1
+
     out_path = Path(args.output).expanduser() if args.output else default_session_path(cfg)
+
+    try:
+        ensure_karta_plugin_loaded(hypr, wait_sec=0.0)
+    except KartaPluginNotLoadedError as exc:
+        if args.auto:
+            if not args.quiet:
+                print(f"karta-session: auto-save skipped ({exc.detail})", file=sys.stderr)
+            return 0
+        print(f"karta-session: {exc.detail}", file=sys.stderr)
+        if args.notify:
+            hypr_notify(hypr, HYPR_ICON_ERROR, 12000, HYPR_COLOR_ERR, f"[karta-session] {exc.user_message}")
+        return 1
 
     if args.auto and is_session_restore_active(hypr):
         if not args.quiet:
@@ -1819,7 +2083,47 @@ def cmd_restore(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             print(f"[dry-run] Skipped/manual slots: {skipped_slots}")
         return 0
 
-    hypr = HyprClient(args.instance)
+    try:
+        hypr = HyprClient(args.instance)
+    except NoHyprlandInstanceError as exc:
+        print(f"karta-session: {exc}", file=sys.stderr)
+        return 1
+
+    plugin_wait = max(0.0, float(cfg.get("plugin_wait_sec", 5.0)))
+    try:
+        ensure_karta_plugin_loaded(hypr, wait_sec=plugin_wait)
+    except KartaPluginNotLoadedError as exc:
+        log_path = failure_log_path(cfg)
+        append_restore_failure_log(
+            log_path,
+            path,
+            0,
+            len(slot_meta),
+            [
+                {
+                    "slotId": "plugin",
+                    "workspaceId": -1,
+                    "appId": "karta",
+                    "title": "",
+                    "mode": "restore",
+                    "argv": [],
+                    "cwd": "",
+                    "unseen": False,
+                    "reason": exc.reason,
+                    "detail": exc.detail,
+                }
+            ],
+        )
+        print(f"karta-session: {exc.detail}", file=sys.stderr)
+        if not args.no_notify:
+            hypr_notify(
+                hypr,
+                HYPR_ICON_ERROR,
+                15000,
+                HYPR_COLOR_ERR,
+                f"[karta-session] {exc.user_message} — 详情见 {log_path}",
+            )
+        return 1
 
     # Check currently running singleton classes so we don't duplicate an already-open singleton.
     running_classes: set[str] = set()
@@ -2121,14 +2425,32 @@ def cmd_prompt(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if win_count == 0:
         return 0
 
+    try:
+        hypr = HyprClient(args.instance)
+    except NoHyprlandInstanceError:
+        return 0
+
     if not args.force:
         try:
-            hypr = HyprClient(args.instance)
             live_clients = hypr.ctl_json("clients")
             if len(live_clients) >= int(args.skip_if_windows):
                 return 0
         except Exception:
             pass
+
+    plugin_wait = max(0.0, float(cfg.get("plugin_wait_sec", 5.0)))
+    try:
+        ensure_karta_plugin_loaded(hypr, wait_sec=plugin_wait)
+    except KartaPluginNotLoadedError as exc:
+        print(f"karta-session: {exc.detail}", file=sys.stderr)
+        hypr_notify(
+            hypr,
+            HYPR_ICON_ERROR,
+            15000,
+            HYPR_COLOR_ERR,
+            f"[karta-session] 检测到上次会话（{karta_count} 个工作区 · {win_count} 个窗口），但{exc.user_message}",
+        )
+        return 1
 
     saved_at = str(doc.get("savedAt") or "未知时间").replace("T", " ")
     summary = f"{karta_count} 个工作区 · {win_count} 个窗口（保存于 {saved_at}）"

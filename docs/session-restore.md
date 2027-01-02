@@ -13,7 +13,7 @@ For the full Chinese guide, see [`session-restore-cn.md`](./session-restore-cn.m
 2. **Companion CLI (`scripts/karta-session`)**:
    - Inspects `/proc` for live shell working directories, AI CLI sessions (`agy` conversation UUID via presence lock fd, `pi`, `codex`, `claude`), KiCad `.kicad_pro/.kicad_sch/.kicad_pcb` targets, WPS recent documents, and generic commands (stripping `(deleted)` suffixes from upgraded binaries).
    - Provides `save`, `restore`, `prompt` (`notify-send --action`, `rofi`, `fuzzel`, `yad`), `inspect`, `list`, and `reboot`.
-   - Tolerates transient Hyprland IPC read timeouts (e.g. `hyprctl` exit 6 during cold-boot launch storms) without cancelling active restores, and skips `--auto` saves while a restore is in progress.
+   - Tolerates transient Hyprland IPC read timeouts (e.g. `hyprctl` exit 6 during cold-boot launch storms) without cancelling active restores; verifies `karta` plugin availability before prompting/restoring (waiting briefly for startup `hyprpm reload`, or failing fast with an actionable `hyprpm update -f && hyprpm reload` diagnostic when a Hyprland/`hyprgraphics` ABI mismatch is detected); and skips `--auto` saves cleanly when no Hyprland instance is running, `karta` is unloaded, or a restore is in progress.
    - Includes shrinkage/empty-desktop protection for automatic timer/shutdown saves and rotated snapshot history under `~/.local/state/karta/history/`.
    - Logs any unseen or failed-to-restore apps to `~/.local/state/karta/restore-failures.log` (with `[class_commands]` hints) and alerts via native Hyprland overlay notifications (`hyprctl notify`).
 
